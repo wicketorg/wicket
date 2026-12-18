@@ -173,7 +173,7 @@ type Suite interface {
   - Done when: Go module, Apache 2.0 `LICENSE`, `AGENTS.md`, `Makefile` (`gen`, `lint`, `test`, `test-e2e`, `build`, `dev`), strict `.golangci.yml`, `.npmrc` (`min-release-age=7`, `ignore-scripts=true`), minimal frontend workspace (`package.json`, TypeScript/Vite/Biome config, placeholder build output for `go:embed`), and `buf` Protobuf schemas for `AuthService`, `ClientService`, `PeerService`, and `SignedEnvelope` are in place; Go and TypeScript codegen succeeds cleanly.
   - Checks: `make gen && make lint && make test`
 
-- [ ] 2. SQLite store, embedded Goose migrations, and sqlc queries (MR)
+- [x] 2. SQLite store, embedded Goose migrations, and sqlc queries (MR)
   - Needs: 1
   - Done when: Pure-Go SQLite store runs in WAL mode (`busy_timeout=5000`, `foreign_keys=ON`) with single-writer (`BEGIN IMMEDIATE`) and multi-reader (`query_only=ON`) pools; embedded Goose migrations apply on startup for all core tables and indexes (including `auth_tokens` and indexed `key_id` on `peer_keys`); `EventBroker` interface (with no-op default), `sqlc` queries, and periodic `events` pruning pass unit tests covering concurrency and message idempotency.
   - Checks: `make gen && make lint && make test`

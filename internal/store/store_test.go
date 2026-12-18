@@ -1,0 +1,750 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+)
+
+func openTestStore(t *testing.T, opts ...Option) *Store {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "wicket.db")
+	st, err := Open(t.Context(), dbPath, opts...)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		if err := st.Close(); err != nil {
+			t.Errorf("Close(): %v", err)
+		}
+	})
+	return st
+}
+
+func queryPragmaString(t *testing.T, db *sql.DB, pragma string) string {
+	t.Helper()
+	var val string
+	if err := db.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&val); err != nil {
+		t.Fatalf("PRAGMA %s: %v", pragma, err)
+	}
+	return val
+}
+
+func queryPragmaInt(t *testing.T, db *sql.DB, pragma string) int {
+	t.Helper()
+	var val int
+	if err := db.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&val); err != nil {
+		t.Fatalf("PRAGMA %s: %v", pragma, err)
+	}
+	return val
+}
+
+func TestOpenPragmasAndPools(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "nested", "wicket.db")
+
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	})
+
+	if got := queryPragmaString(t, st.writer, "journal_mode"); got != "wal" {
+		t.Fatalf("writer journal_mode = %q, want wal", got)
+	}
+	if got := queryPragmaInt(t, st.writer, "busy_timeout"); got != 5000 {
+		t.Fatalf("writer busy_timeout = %d, want 5000", got)
+	}
+	if got := queryPragmaInt(t, st.writer, "foreign_keys"); got != 1 {
+		t.Fatalf("writer foreign_keys = %d, want 1", got)
+	}
+	if got := queryPragmaInt(t, st.writer, "query_only"); got != 0 {
+		t.Fatalf("writer query_only = %d, want 0", got)
+	}
+
+	if got := queryPragmaInt(t, st.reader, "busy_timeout"); got != 5000 {
+		t.Fatalf("reader busy_timeout = %d, want 5000", got)
+	}
+	if got := queryPragmaInt(t, st.reader, "foreign_keys"); got != 1 {
+		t.Fatalf("reader foreign_keys = %d, want 1", got)
+	}
+	if got := queryPragmaInt(t, st.reader, "query_only"); got != 1 {
+		t.Fatalf("reader query_only = %d, want 1", got)
+	}
+
+	// Attempting a write through the reader pool must fail because query_only=ON.
+	now := time.Now().UnixMilli()
+	_, err = st.Reader().UpsertServerIdentity(ctx, sqlcgen.UpsertServerIdentityParams{
+		DisplayName: "Alice",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err == nil {
+		t.Fatal("expected write on reader pool to fail under query_only=ON")
+	}
+
+	// Reopening the same DB must succeed cleanly (idempotent migrations).
+	st2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("re-Open: %v", err)
+	}
+	if err := st2.Close(); err != nil {
+		t.Fatalf("re-Open Close: %v", err)
+	}
+}
+
+func TestWithTxBeginImmediateAndRollback(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "tx.db")
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := st.Close(); closeErr != nil {
+			t.Errorf("Close: %v", closeErr)
+		}
+	})
+
+	// Rollback on error leaves no persisted state.
+	sentinel := errors.New("abort tx")
+	now := time.Now().UnixMilli()
+	err = st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if _, upsertErr := q.UpsertServerIdentity(ctx, sqlcgen.UpsertServerIdentityParams{
+			DisplayName: "RolledBack",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); upsertErr != nil {
+			return upsertErr
+		}
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("WithTx err = %v, want %v", err, sentinel)
+	}
+	if _, getErr := st.Reader().GetServerIdentity(ctx); !errors.Is(getErr, sql.ErrNoRows) {
+		t.Fatalf("GetServerIdentity after rollback = %v, want sql.ErrNoRows", getErr)
+	}
+
+	// Verify BEGIN IMMEDIATE acquires the RESERVED write lock immediately before
+	// any write statement executes, blocking another connection with busy_timeout=0.
+	other, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_busy_timeout=0&_txlock=immediate")
+	if err != nil {
+		t.Fatalf("open probe connection: %v", err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+
+	err = st.WithTx(ctx, func(_ *sqlcgen.Queries) error {
+		tx, beginErr := other.BeginTx(ctx, nil)
+		if beginErr == nil {
+			_ = tx.Rollback()
+			return errors.New("expected second BEGIN IMMEDIATE to fail while WithTx holds write lock")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("BEGIN IMMEDIATE verification failed: %v", err)
+	}
+}
+
+func TestCascadeDeletes(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	now := time.Now().UnixMilli()
+
+	var (
+		peerID      int64
+		convID      int64
+		msgID       int64
+		incomingID  int64
+		sharedMsgID = uuid.NewV7().String()
+		invPub      string
+	)
+	err := st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		peer, txErr := q.UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+			PublicID:        uuid.NewV7().String(),
+			BaseUrl:         "https://bob.example.com",
+			DisplayName:     "Bob",
+			SupportedSuites: "mldsa65-ed25519-v1",
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		peerID = peer.ID
+
+		if _, txErr = q.UpsertPeerKey(ctx, sqlcgen.UpsertPeerKeyParams{
+			PeerID:    peer.ID,
+			SuiteID:   "mldsa65-ed25519-v1",
+			KeyID:     "bob-key-1",
+			PublicKey: []byte("pubkey-bytes"),
+			CreatedAt: now,
+		}); txErr != nil {
+			return txErr
+		}
+
+		conv, txErr := q.InsertConversation(ctx, sqlcgen.InsertConversationParams{
+			PublicID:  uuid.NewV7().String(),
+			Kind:      "dm",
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		convID = conv.ID
+
+		if txErr = q.InsertConversationMember(ctx, sqlcgen.InsertConversationMemberParams{
+			ConversationID: conv.ID,
+			PeerID:         peer.ID,
+			CreatedAt:      now,
+		}); txErr != nil {
+			return txErr
+		}
+
+		msg, txErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
+			PublicID:       sharedMsgID,
+			ConversationID: conv.ID,
+			SenderPeerID:   sql.NullInt64{},
+			Direction:      "outgoing",
+			ContentType:    "text/plain",
+			Body:           "hello bob",
+			Status:         "pending",
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		msgID = msg.ID
+
+		// Incoming message sharing the same public_id as the outgoing message;
+		// deleting the peer sets sender_peer_id = NULL and must not collide
+		// with idx_messages_owner_public_id.
+		incoming, txErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
+			PublicID:       sharedMsgID,
+			ConversationID: conv.ID,
+			SenderPeerID:   sql.NullInt64{Int64: peer.ID, Valid: true},
+			Direction:      "incoming",
+			ContentType:    "text/plain",
+			Body:           "reply with colliding id",
+			Status:         "received",
+			CreatedAt:      now + 1,
+			UpdatedAt:      now + 1,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		incomingID = incoming.ID
+
+		if _, txErr = q.InsertOutbox(ctx, sqlcgen.InsertOutboxParams{
+			MessageID:     msg.ID,
+			PeerID:        peer.ID,
+			Attempts:      0,
+			NextAttemptAt: now,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}); txErr != nil {
+			return txErr
+		}
+
+		invPub = uuid.NewV7().String()
+		inv, txErr := q.InsertInvite(ctx, sqlcgen.InsertInviteParams{
+			PublicID:  invPub,
+			TokenHash: []byte("hash-1"),
+			Label:     "Bob",
+			CreatedAt: now,
+			ExpiresAt: now + 60_000,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		if _, txErr = q.ConsumeInvite(ctx, sqlcgen.ConsumeInviteParams{
+			ConsumedAt:       sql.NullInt64{Int64: now, Valid: true},
+			ConsumedByPeerID: sql.NullInt64{Int64: peer.ID, Valid: true},
+			ID:               inv.ID,
+			ExpiresAt:        now,
+		}); txErr != nil {
+			return txErr
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed fixture: %v", err)
+	}
+
+	// Deleting peer cascades to peer_keys, conversation_members, and outbox,
+	// while preserving the consumed invite row with consumed_by_peer_id = NULL.
+	if _, err = st.Writer().DeletePeerByID(ctx, peerID); err != nil {
+		t.Fatalf("DeletePeerByID: %v", err)
+	}
+
+	if _, err = st.Reader().GetPeerKeyByKeyID(ctx, "bob-key-1"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected peer_keys cascade delete, got err = %v", err)
+	}
+	members, err := st.Reader().ListConversationMemberPeerIDs(ctx, convID)
+	if err != nil {
+		t.Fatalf("ListConversationMemberPeerIDs: %v", err)
+	}
+	if len(members) != 0 {
+		t.Fatalf("expected conversation_members cascade delete, got %v", members)
+	}
+	due, err := st.Reader().ListDueOutbox(ctx, sqlcgen.ListDueOutboxParams{
+		NextAttemptAt: now + 1000,
+		Limit:         10,
+	})
+	if err != nil {
+		t.Fatalf("ListDueOutbox: %v", err)
+	}
+	if len(due) != 0 {
+		t.Fatalf("expected outbox cascade delete, got %d rows", len(due))
+	}
+	inv, err := st.Reader().GetInviteByPublicID(ctx, invPub)
+	if err != nil {
+		t.Fatalf("GetInviteByPublicID: %v", err)
+	}
+	if inv.ConsumedByPeerID.Valid {
+		t.Fatalf("expected invites.consumed_by_peer_id to be NULL after peer delete, got %+v", inv.ConsumedByPeerID)
+	}
+	incomingAfter, err := st.Reader().GetMessageByID(ctx, incomingID)
+	if err != nil {
+		t.Fatalf("GetMessageByID(incoming): %v", err)
+	}
+	if incomingAfter.SenderPeerID.Valid {
+		t.Fatalf("expected incoming message sender_peer_id to be NULL after peer delete, got %+v", incomingAfter.SenderPeerID)
+	}
+	ownerMsg, err := st.Reader().GetOwnerMessageByPublicID(ctx, sharedMsgID)
+	if err != nil {
+		t.Fatalf("GetOwnerMessageByPublicID: %v", err)
+	}
+	if ownerMsg.ID != msgID {
+		t.Fatalf("GetOwnerMessageByPublicID returned ID %d, want %d", ownerMsg.ID, msgID)
+	}
+
+	// Deleting the DM conversation cascades to its messages.
+	if _, err := st.Writer().DeleteConversationByID(ctx, convID); err != nil {
+		t.Fatalf("DeleteConversationByID: %v", err)
+	}
+	if _, err := st.Reader().GetMessageByID(ctx, msgID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected messages cascade delete, got err = %v", err)
+	}
+}
+
+func TestConcurrentReadersAndWriters(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+
+	const (
+		numWriters       = 4
+		writesPerWriter  = 25
+		numReaders       = 8
+		readsPerReader   = 40
+		expectedTotalEvt = numWriters * writesPerWriter
+	)
+
+	var (
+		wg        sync.WaitGroup
+		errCount  atomic.Int64
+		firstErr  atomic.Value
+		recordErr = func(err error) {
+			errCount.Add(1)
+			firstErr.CompareAndSwap(nil, err)
+		}
+	)
+
+	for range numWriters {
+		wg.Go(func() {
+			for range writesPerWriter {
+				if _, err := st.AppendEvent(ctx, "message_created", []byte(`{"ok":true}`), time.Now().UnixMilli()); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		})
+	}
+
+	for range numReaders {
+		wg.Go(func() {
+			for range readsPerReader {
+				if _, err := st.Reader().ListEventsAfter(ctx, sqlcgen.ListEventsAfterParams{
+					ID:    0,
+					Limit: 20,
+				}); err != nil {
+					recordErr(err)
+					return
+				}
+				if _, err := st.Reader().GetEventBounds(ctx); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if n := errCount.Load(); n != 0 {
+		t.Fatalf("concurrent readers/writers hit %d errors; first: %v", n, firstErr.Load())
+	}
+
+	bounds, err := st.Reader().GetEventBounds(ctx)
+	if err != nil {
+		t.Fatalf("GetEventBounds: %v", err)
+	}
+	if bounds.MaxID != expectedTotalEvt {
+		t.Fatalf("MaxID = %d, want %d", bounds.MaxID, expectedTotalEvt)
+	}
+}
+
+func TestMessageIdempotency(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	now := time.Now().UnixMilli()
+
+	peerA, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+		PublicID:    uuid.NewV7().String(),
+		BaseUrl:     "https://peer-a.example.com",
+		DisplayName: "Peer A",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPeer A: %v", err)
+	}
+	peerB, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+		PublicID:    uuid.NewV7().String(),
+		BaseUrl:     "https://peer-b.example.com",
+		DisplayName: "Peer B",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPeer B: %v", err)
+	}
+
+	conv, err := st.Writer().InsertConversation(ctx, sqlcgen.InsertConversationParams{
+		PublicID:  uuid.NewV7().String(),
+		Kind:      "dm",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("InsertConversation: %v", err)
+	}
+
+	// 1. Owner-sent message: duplicate public_id must be rejected.
+	ownerPubID := uuid.NewV7().String()
+	_, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       ownerPubID,
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{},
+		Direction:      "outgoing",
+		ContentType:    "text/plain",
+		Body:           "first",
+		Status:         "pending",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	})
+	if err != nil {
+		t.Fatalf("insert owner message: %v", err)
+	}
+	_, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       ownerPubID,
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{},
+		Direction:      "outgoing",
+		ContentType:    "text/plain",
+		Body:           "duplicate",
+		Status:         "pending",
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	})
+	if err == nil {
+		t.Fatal("expected duplicate owner-sent public_id to be rejected")
+	}
+
+	// 2. Received message: duplicate (sender_peer_id, public_id) must be rejected.
+	sharedPubID := uuid.NewV7().String()
+	_, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       sharedPubID,
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{Int64: peerA.ID, Valid: true},
+		Direction:      "incoming",
+		ContentType:    "text/plain",
+		Body:           "from A",
+		Status:         "received",
+		CreatedAt:      now + 1,
+		UpdatedAt:      now + 1,
+	})
+	if err != nil {
+		t.Fatalf("insert peerA message: %v", err)
+	}
+	_, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       sharedPubID,
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{Int64: peerA.ID, Valid: true},
+		Direction:      "incoming",
+		ContentType:    "text/plain",
+		Body:           "from A dup",
+		Status:         "received",
+		CreatedAt:      now + 2,
+		UpdatedAt:      now + 2,
+	})
+	if err == nil {
+		t.Fatal("expected duplicate (sender_peer_id, public_id) to be rejected")
+	}
+
+	// 3. Same public_id from a different sender_peer_id must be allowed.
+	msgB, err := st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       sharedPubID,
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
+		Direction:      "incoming",
+		ContentType:    "text/plain",
+		Body:           "from B",
+		Status:         "received",
+		CreatedAt:      now + 3,
+		UpdatedAt:      now + 3,
+	})
+	if err != nil {
+		t.Fatalf("expected same public_id from peerB to succeed, got: %v", err)
+	}
+
+	// 4. Verify newest-first cursor pagination.
+	page1, err := st.Reader().ListMessages(ctx, sqlcgen.ListMessagesParams{
+		ConversationID: conv.ID,
+		Limit:          2,
+	})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	if len(page1) != 2 || page1[0].ID != msgB.ID {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+	page2, err := st.Reader().ListMessagesBeforeID(ctx, sqlcgen.ListMessagesBeforeIDParams{
+		ConversationID: conv.ID,
+		ID:             page1[len(page1)-1].ID,
+		Limit:          2,
+	})
+	if err != nil {
+		t.Fatalf("ListMessagesBeforeID: %v", err)
+	}
+	if len(page2) != 1 || page2[0].PublicID != ownerPubID {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
+}
+
+type spyBroker struct {
+	mu      sync.Mutex
+	ids     []int64
+	onEvent func(eventID int64)
+}
+
+func (b *spyBroker) Notify(eventID int64) {
+	b.mu.Lock()
+	b.ids = append(b.ids, eventID)
+	cb := b.onEvent
+	b.mu.Unlock()
+	if cb != nil {
+		cb(eventID)
+	}
+}
+
+func TestEventsAppendNotifyAndPruning(t *testing.T) {
+	ctx := t.Context()
+	broker := &spyBroker{}
+	st := openTestStore(t, WithEventBroker(broker))
+
+	// Ensure broker.Notify runs AFTER commit so reader pool sees the row immediately.
+	var visibleOnNotify atomic.Bool
+	broker.onEvent = func(eventID int64) {
+		evts, err := st.Reader().ListEventsAfter(ctx, sqlcgen.ListEventsAfterParams{
+			ID:    eventID - 1,
+			Limit: 1,
+		})
+		if err == nil && len(evts) == 1 && evts[0].ID == eventID {
+			visibleOnNotify.Store(true)
+		}
+	}
+
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 10 {
+		ts := baseTime.Add(time.Duration(i) * time.Hour).UnixMilli()
+		if _, err := st.AppendEvent(ctx, "message_created", []byte("{}"), ts); err != nil {
+			t.Fatalf("AppendEvent %d: %v", i, err)
+		}
+	}
+	if !visibleOnNotify.Load() {
+		t.Fatal("expected event to be visible on reader pool when broker.Notify is called")
+	}
+	if len(broker.ids) != 10 {
+		t.Fatalf("broker notified %d times, want 10", len(broker.ids))
+	}
+
+	// Prune events older than 3 hours relative to baseTime+9h (cutoff = baseTime+6h),
+	// keeping at least 2 recent events. Events 0..5 (6 rows) are older than cutoff.
+	deleted, err := st.PruneEvents(ctx, PruneConfig{
+		MaxAge:  3 * time.Hour,
+		MinKeep: 2,
+		Now:     func() time.Time { return baseTime.Add(9 * time.Hour) },
+	})
+	if err != nil {
+		t.Fatalf("PruneEvents (age): %v", err)
+	}
+	if deleted != 6 {
+		t.Fatalf("deleted = %d, want 6", deleted)
+	}
+
+	bounds, err := st.Reader().GetEventBounds(ctx)
+	if err != nil {
+		t.Fatalf("GetEventBounds: %v", err)
+	}
+	if bounds.MinID != 7 || bounds.MaxID != 10 {
+		t.Fatalf("bounds = %+v, want MinID=7 MaxID=10", bounds)
+	}
+
+	// Prune excess down to MaxKeep=2.
+	deleted, err = st.PruneEvents(ctx, PruneConfig{
+		MaxKeep: 2,
+	})
+	if err != nil {
+		t.Fatalf("PruneEvents (excess): %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted excess = %d, want 2", deleted)
+	}
+	bounds, err = st.Reader().GetEventBounds(ctx)
+	if err != nil {
+		t.Fatalf("GetEventBounds after excess prune: %v", err)
+	}
+	if bounds.MinID != 9 || bounds.MaxID != 10 {
+		t.Fatalf("bounds after excess prune = %+v, want MinID=9 MaxID=10", bounds)
+	}
+
+	// Verify RunEventPruner runs periodically and stops cleanly on context cancel.
+	pruneCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		st.RunEventPruner(pruneCtx, PruneConfig{
+			Interval: 5 * time.Millisecond,
+			MaxKeep:  1,
+		})
+	})
+
+	// Wait until RunEventPruner trims the table down to the single latest event.
+	deadline := time.After(2 * time.Second)
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		b, err := st.Reader().GetEventBounds(ctx)
+		if err != nil {
+			t.Fatalf("GetEventBounds in loop: %v", err)
+		}
+		if b.MinID == 10 && b.MaxID == 10 {
+			break
+		}
+		select {
+		case <-poll.C:
+		case <-deadline:
+			t.Fatalf("timed out waiting for RunEventPruner; bounds = %+v", b)
+		}
+	}
+
+	cancel()
+	wg.Wait()
+}
+
+func TestAuthTokenExpiryAndConsumption(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	now := int64(1_700_000_000_000)
+
+	expired, err := st.Writer().InsertAuthToken(ctx, sqlcgen.InsertAuthTokenParams{
+		Kind:      "recovery",
+		TokenHash: []byte("expired-token"),
+		CreatedAt: now - 20_000,
+		ExpiresAt: sql.NullInt64{Int64: now - 1, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("InsertAuthToken(expired): %v", err)
+	}
+
+	hasUnused, err := st.Reader().HasUnusedAuthToken(ctx, sqlcgen.HasUnusedAuthTokenParams{
+		Kind:  "recovery",
+		NowMs: now,
+	})
+	if err != nil {
+		t.Fatalf("HasUnusedAuthToken(expired): %v", err)
+	}
+	if hasUnused {
+		t.Fatal("expected expired recovery token not to be reported as unused")
+	}
+
+	rows, err := st.Writer().ConsumeAuthToken(ctx, sqlcgen.ConsumeAuthTokenParams{
+		NowMs: now,
+		ID:    expired.ID,
+	})
+	if err != nil {
+		t.Fatalf("ConsumeAuthToken(expired): %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("ConsumeAuthToken(expired) affected %d rows, want 0", rows)
+	}
+
+	active, err := st.Writer().InsertAuthToken(ctx, sqlcgen.InsertAuthTokenParams{
+		Kind:      "recovery",
+		TokenHash: []byte("active-token"),
+		CreatedAt: now,
+		ExpiresAt: sql.NullInt64{Int64: now + 60_000, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("InsertAuthToken(active): %v", err)
+	}
+
+	hasUnused, err = st.Reader().HasUnusedAuthToken(ctx, sqlcgen.HasUnusedAuthTokenParams{
+		Kind:  "recovery",
+		NowMs: now,
+	})
+	if err != nil {
+		t.Fatalf("HasUnusedAuthToken(active): %v", err)
+	}
+	if !hasUnused {
+		t.Fatal("expected active recovery token to be reported as unused")
+	}
+
+	rows, err = st.Writer().ConsumeAuthToken(ctx, sqlcgen.ConsumeAuthTokenParams{
+		NowMs: now + 100,
+		ID:    active.ID,
+	})
+	if err != nil {
+		t.Fatalf("ConsumeAuthToken(active): %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("ConsumeAuthToken(active) affected %d rows, want 1", rows)
+	}
+
+	// Second consume must be rejected atomically.
+	rows, err = st.Writer().ConsumeAuthToken(ctx, sqlcgen.ConsumeAuthTokenParams{
+		NowMs: now + 200,
+		ID:    active.ID,
+	})
+	if err != nil {
+		t.Fatalf("ConsumeAuthToken(second): %v", err)
+	}
+	if rows != 0 {
+		t.Fatalf("ConsumeAuthToken(second) affected %d rows, want 0", rows)
+	}
+}

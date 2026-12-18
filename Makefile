@@ -2,7 +2,7 @@
 
 gen:
 	buf generate
-	@if [ -f sqlc.yaml ]; then sqlc generate; fi
+	@if [ -f sqlc.yaml ]; then go tool sqlc generate; fi
 
 lint:
 	buf lint
