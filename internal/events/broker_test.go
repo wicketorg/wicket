@@ -1,0 +1,532 @@
+package events_test
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+
+	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketchat/wicket/internal/events"
+	"github.com/wicketchat/wicket/internal/store"
+	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+)
+
+type streamOnlyClientHandler struct {
+	wicketv1connect.UnimplementedClientServiceHandler
+	svc *events.Service
+}
+
+func (h *streamOnlyClientHandler) SubscribeEvents(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SubscribeEventsRequest],
+	stream *connect.ServerStream[wicketv1.SubscribeEventsResponse],
+) error {
+	return h.svc.SubscribeEvents(ctx, req, stream)
+}
+
+type pipeListener struct {
+	addr   net.Addr
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		addr:   &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080},
+		conns:  make(chan net.Conn),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr {
+	return l.addr
+}
+
+func (l *pipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	c1, c2 := net.Pipe()
+	select {
+	case l.conns <- c2:
+		return c1, nil
+	case <-l.closed:
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func newTestEventServer(t *testing.T) (*store.Store, *events.Broker, wicketv1connect.ClientServiceClient) {
+	t.Helper()
+
+	broker := events.NewBroker()
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithEventBroker(broker))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		broker.Close()
+		_ = st.Close()
+	})
+
+	svc, err := events.NewService(st, broker)
+	if err != nil {
+		t.Fatalf("events.NewService: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	path, handler := wicketv1connect.NewClientServiceHandler(&streamOnlyClientHandler{svc: svc})
+	mux.Handle(path, handler)
+
+	pl := newPipeListener()
+	srv := &httptest.Server{
+		Listener: pl,
+		Config: &http.Server{
+			Handler: mux,
+		},
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	clientProtocols := new(http.Protocols)
+	clientProtocols.SetUnencryptedHTTP2(true)
+	clientTransport := &http.Transport{
+		DialContext: pl.DialContext,
+		Protocols:   clientProtocols,
+	}
+	httpClient := &http.Client{Transport: clientTransport}
+
+	client := wicketv1connect.NewClientServiceClient(httpClient, "http://wicket.local")
+	return st, broker, client
+}
+
+func waitForSubscriberCount(t *testing.T, broker *events.Broker, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if broker.SubscriberCount() == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("subscriber count = %d, want %d", broker.SubscriberCount(), want)
+}
+
+func TestBrokerFanOutSlowSubscriberAndUnsubscribe(t *testing.T) {
+	t.Parallel()
+
+	broker := events.NewBroker()
+	t.Cleanup(broker.Close)
+
+	ch1, unsub1 := broker.Subscribe()
+	ch2, unsub2 := broker.Subscribe()
+	slowCh, unsubSlow := broker.Subscribe()
+
+	if got := broker.SubscriberCount(); got != 3 {
+		t.Fatalf("SubscriberCount = %d, want 3", got)
+	}
+
+	// Notify multiple times without draining slowCh; must never block.
+	for i := range int64(25) {
+		broker.Notify(i + 1)
+	}
+
+	// Both active subscribers receive a coalesced wake-up signal.
+	for name, ch := range map[string]<-chan struct{}{"ch1": ch1, "ch2": ch2} {
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatalf("%s did not receive wake-up", name)
+		}
+	}
+
+	// Slow subscriber has exactly 1 buffered signal.
+	select {
+	case <-slowCh:
+	default:
+		t.Fatal("slowCh expected 1 buffered signal")
+	}
+	select {
+	case <-slowCh:
+		t.Fatal("slowCh should have coalesced signals to 1")
+	default:
+	}
+
+	// Unsubscribe is idempotent and cleans up registry.
+	unsub1()
+	unsub1()
+	if got := broker.SubscriberCount(); got != 2 {
+		t.Fatalf("SubscriberCount after unsub1 = %d, want 2", got)
+	}
+
+	unsub2()
+	unsubSlow()
+	if got := broker.SubscriberCount(); got != 0 {
+		t.Fatalf("SubscriberCount after all unsub = %d, want 0", got)
+	}
+
+	// Close signals Done channel idempotently.
+	broker.Close()
+	broker.Close()
+	select {
+	case <-broker.Done():
+	default:
+		t.Fatal("broker.Done() should be closed after Close()")
+	}
+}
+
+func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
+	t.Parallel()
+
+	st, broker, client := newTestEventServer(t)
+
+	// Insert historical events before subscribing.
+	baseMs := time.Now().UnixMilli()
+	if _, err := events.Append(t.Context(), st, events.ContactRemoved("old-peer", "old-conv"), baseMs); err != nil {
+		t.Fatalf("append old event: %v", err)
+	}
+	old2, err := events.Append(t.Context(), st, events.MessageStatusChanged("old-msg", "old-conv", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, ""), baseMs+1)
+	if err != nil {
+		t.Fatalf("append old event 2: %v", err)
+	}
+
+	streamCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stream, err := client.SubscribeEvents(streamCtx, connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: 0,
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	receivedCh := make(chan *wicketv1.SubscribeEventsResponse, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		for stream.Receive() {
+			receivedCh <- stream.Msg()
+		}
+		errCh <- stream.Err()
+	}()
+
+	waitForSubscriberCount(t, broker, 1)
+
+	// Append all 4 live event types in order.
+	liveEvents := []*wicketv1.SubscribeEventsResponse{
+		events.ContactAdded(&wicketv1.Contact{
+			Id:             "peer-1",
+			DisplayName:    "Alice",
+			BaseUrl:        "https://alice.example.com",
+			KeyId:          "key-1",
+			ConversationId: "conv-1",
+		}),
+		events.MessageCreated(&wicketv1.Message{
+			Id:             "msg-1",
+			ConversationId: "conv-1",
+			Direction:      wicketv1.MessageDirection_MESSAGE_DIRECTION_OUTGOING,
+			ContentType:    "text/plain",
+			Body:           "hello live",
+			Status:         wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+		}),
+		events.MessageStatusChanged("msg-1", "conv-1", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, ""),
+		events.ContactRemoved("peer-1", "conv-1"),
+	}
+
+	for i, ev := range liveEvents {
+		if _, err := events.Append(t.Context(), st, ev, baseMs+100+int64(i)); err != nil {
+			t.Fatalf("append live event %d: %v", i, err)
+		}
+	}
+
+	for i := range liveEvents {
+		select {
+		case got := <-receivedCh:
+			wantID := old2.ID + int64(i) + 1
+			if got.GetEventId() != wantID {
+				t.Fatalf("event %d: EventId = %d, want %d", i, got.GetEventId(), wantID)
+			}
+			switch i {
+			case 0:
+				if got.GetContactAdded().GetContact().GetId() != "peer-1" {
+					t.Fatalf("event 0: unexpected ContactAdded: %v", got)
+				}
+			case 1:
+				if got.GetMessageCreated().GetMessage().GetBody() != "hello live" {
+					t.Fatalf("event 1: unexpected MessageCreated: %v", got)
+				}
+			case 2:
+				if got.GetMessageStatusChanged().GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_SENT {
+					t.Fatalf("event 2: unexpected MessageStatusChanged: %v", got)
+				}
+			case 3:
+				if got.GetContactRemoved().GetContactId() != "peer-1" {
+					t.Fatalf("event 3: unexpected ContactRemoved: %v", got)
+				}
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for live event %d", i)
+		}
+	}
+
+	cancel()
+	waitForSubscriberCount(t, broker, 0)
+	<-errCh
+}
+
+func TestSubscribeEventsReplaysAfterCursorAndStreamsLive(t *testing.T) {
+	t.Parallel()
+
+	st, broker, client := newTestEventServer(t)
+
+	baseMs := time.Now().UnixMilli()
+	ev1, err := events.Append(t.Context(), st, events.ContactRemoved("p1", "c1"), baseMs)
+	if err != nil {
+		t.Fatalf("append ev1: %v", err)
+	}
+	ev2, err := events.Append(t.Context(), st, events.ContactRemoved("p2", "c2"), baseMs+1)
+	if err != nil {
+		t.Fatalf("append ev2: %v", err)
+	}
+
+	streamCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stream, err := client.SubscribeEvents(streamCtx, connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: ev1.ID,
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	// Should replay ev2 immediately.
+	if !stream.Receive() {
+		t.Fatalf("expected ev2, stream err: %v", stream.Err())
+	}
+	if stream.Msg().GetEventId() != ev2.ID || stream.Msg().GetContactRemoved().GetContactId() != "p2" {
+		t.Fatalf("unexpected replayed event: %v", stream.Msg())
+	}
+
+	// Now append live ev3 and expect it on the same stream.
+	ev3, err := events.Append(t.Context(), st, events.ContactRemoved("p3", "c3"), baseMs+2)
+	if err != nil {
+		t.Fatalf("append ev3: %v", err)
+	}
+
+	if !stream.Receive() {
+		t.Fatalf("expected ev3, stream err: %v", stream.Err())
+	}
+	if stream.Msg().GetEventId() != ev3.ID || stream.Msg().GetContactRemoved().GetContactId() != "p3" {
+		t.Fatalf("unexpected live event: %v", stream.Msg())
+	}
+
+	cancel()
+	waitForSubscriberCount(t, broker, 0)
+}
+
+func TestSubscribeEventsPrunedCursorReturnsFailedPrecondition(t *testing.T) {
+	t.Parallel()
+
+	st, _, client := newTestEventServer(t)
+
+	now := time.Now()
+	oldMs := now.Add(-48 * time.Hour).UnixMilli()
+	recentMs := now.UnixMilli()
+
+	ids := make([]int64, 0, 5)
+	for i := range 5 {
+		ts := oldMs + int64(i)
+		if i >= 3 {
+			ts = recentMs + int64(i)
+		}
+		ev, err := events.Append(t.Context(), st, events.ContactRemoved("p", "c"), ts)
+		if err != nil {
+			t.Fatalf("append event %d: %v", i, err)
+		}
+		ids = append(ids, ev.ID)
+	}
+
+	// Prune events older than 24h while keeping at least 2 recent events (removes ids[0..2], keeps ids[3..4]).
+	pruned, err := st.PruneEvents(t.Context(), store.PruneConfig{
+		MaxAge:  24 * time.Hour,
+		MinKeep: 2,
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("PruneEvents: %v", err)
+	}
+	if pruned != 3 {
+		t.Fatalf("pruned = %d, want 3", pruned)
+	}
+
+	// Cursor at ids[0] (next needed is ids[1], which was pruned) -> FailedPrecondition.
+	stream, err := client.SubscribeEvents(t.Context(), connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: ids[0],
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents call: %v", err)
+	}
+	if stream.Receive() {
+		t.Fatalf("expected FailedPrecondition, got event %v", stream.Msg())
+	}
+	if got := connect.CodeOf(stream.Err()); got != connect.CodeFailedPrecondition {
+		t.Fatalf("error code = %v, want %v (err: %v)", got, connect.CodeFailedPrecondition, stream.Err())
+	}
+	_ = stream.Close()
+
+	// Cursor at ids[2] (next needed is ids[3] == minID, which is retained) -> succeeds and replays ids[3].
+	streamCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	okStream, err := client.SubscribeEvents(streamCtx, connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: ids[2],
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents boundary call: %v", err)
+	}
+	defer func() { _ = okStream.Close() }()
+	if !okStream.Receive() {
+		t.Fatalf("expected retained event ids[3], got err: %v", okStream.Err())
+	}
+	if okStream.Msg().GetEventId() != ids[3] {
+		t.Fatalf("EventId = %d, want %d", okStream.Msg().GetEventId(), ids[3])
+	}
+	cancel()
+
+	// Prune ALL remaining rows (MinKeep: 0, future clock) -> empty table with after_event_id > 0 returns FailedPrecondition.
+	if _, pruneErr := st.PruneEvents(t.Context(), store.PruneConfig{
+		MaxAge:  time.Hour,
+		MinKeep: 0,
+		Now:     func() time.Time { return now.Add(2 * time.Hour) },
+	}); pruneErr != nil {
+		t.Fatalf("PruneEvents all: %v", pruneErr)
+	}
+
+	emptyStream, err := client.SubscribeEvents(t.Context(), connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: ids[3],
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents empty pruned call: %v", err)
+	}
+	if emptyStream.Receive() {
+		t.Fatalf("expected FailedPrecondition on empty pruned table, got %v", emptyStream.Msg())
+	}
+	if got := connect.CodeOf(emptyStream.Err()); got != connect.CodeFailedPrecondition {
+		t.Fatalf("error code = %v, want %v (err: %v)", got, connect.CodeFailedPrecondition, emptyStream.Err())
+	}
+	_ = emptyStream.Close()
+}
+
+func TestSubscribeEventsPrunedAfterEmptyTableStart(t *testing.T) {
+	t.Parallel()
+
+	st, broker, client := newTestEventServer(t)
+
+	// Subscribe on an empty table so cursor starts at 0.
+	streamCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	stream, err := client.SubscribeEvents(streamCtx, connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: 0,
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	waitForSubscriberCount(t, broker, 1)
+
+	// Insert events directly without notifying broker yet, then prune early events so MinID > 1.
+	now := time.Now()
+	oldMs := now.Add(-48 * time.Hour).UnixMilli()
+	recentMs := now.UnixMilli()
+
+	eventType, payload, err := events.Encode(events.ContactRemoved("p", "c"))
+	if err != nil {
+		t.Fatalf("events.Encode: %v", err)
+	}
+	for i := range 4 {
+		ts := oldMs + int64(i)
+		if i >= 2 {
+			ts = recentMs + int64(i)
+		}
+		if _, insertErr := st.Writer().InsertEvent(t.Context(), sqlcgen.InsertEventParams{
+			EventType: eventType,
+			Payload:   payload,
+			CreatedAt: ts,
+		}); insertErr != nil {
+			t.Fatalf("InsertEvent %d: %v", i, insertErr)
+		}
+	}
+
+	pruned, err := st.PruneEvents(t.Context(), store.PruneConfig{
+		MaxAge:  24 * time.Hour,
+		MinKeep: 2,
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("PruneEvents: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("pruned = %d, want 2", pruned)
+	}
+
+	// Wake the subscriber; cursor == 0 with MinID > 1 must return FailedPrecondition.
+	broker.Notify(0)
+
+	if stream.Receive() {
+		t.Fatalf("expected FailedPrecondition, got event %v", stream.Msg())
+	}
+	if got := connect.CodeOf(stream.Err()); got != connect.CodeFailedPrecondition {
+		t.Fatalf("error code = %v, want %v (err: %v)", got, connect.CodeFailedPrecondition, stream.Err())
+	}
+}
+
+func TestSubscribeEventsNegativeCursorInvalidArgument(t *testing.T) {
+	t.Parallel()
+
+	_, _, client := newTestEventServer(t)
+
+	stream, err := client.SubscribeEvents(t.Context(), connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+		AfterEventId: -1,
+	}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	if stream.Receive() {
+		t.Fatalf("expected InvalidArgument, got %v", stream.Msg())
+	}
+	if got := connect.CodeOf(stream.Err()); got != connect.CodeInvalidArgument {
+		t.Fatalf("error code = %v, want %v (err: %v)", got, connect.CodeInvalidArgument, stream.Err())
+	}
+	_ = stream.Close()
+}

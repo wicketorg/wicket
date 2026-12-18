@@ -198,7 +198,7 @@ type Suite interface {
   - Done when: Messaging (`SendMessage`, `RetryMessage`, `DeliverMessage`, `ListConversations`, `ListMessages`) works across two instances in tests using the shared peer client; `DeliverMessage` resolves sender keys via indexed `key_id` before parsing `payload`; sends write `messages` and `outbox` atomically with a 64 KB body cap and emit `MessageCreated`; receiver deduplicates by `(sender_peer_id, public_id)` and emits `MessageCreated`; bounded outbox worker (max 8 workers, 10s timeout, exponential backoff + jitter up to 24h) fails immediately on permanent `PeerService` errors (`Unauthenticated`, `PermissionDenied`, `InvalidArgument`), retries transient failures, emits `MessageStatusChanged`, and marks failed deliveries for manual retry (user story 7).
   - Checks: `make lint && make test`
 
-- [ ] 7. Real-time event stream and Go server runtime (MR)
+- [x] 7. Real-time event stream and Go server runtime (MR)
   - Needs: 6
   - Done when: In-memory `EventBroker` and `SubscribeEvents` stream live contact and message events (`after_event_id == 0` at tail; pruned cursor returns `FailedPrecondition`); `GET /invite` serves the static copy-friendly invite landing page and `/` serves the embedded SPA; stdlib-flag CLI (`wicket serve` calling `EnsureServerKeys`, `wicket recover --data-dir`) supports `--data-dir` (`wicket.db`, `certs/`), direct ACME TLS (`--domain`), behind-proxy/`h2c`/local TLS (`--listen`, `--public-url`, `--tls-cert`/`--tls-key`), `--allow-private-peers`, and graceful shutdown (user stories 2, 5, 6, 7, 8).
   - Checks: `make lint && make test && make build`

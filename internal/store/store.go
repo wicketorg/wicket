@@ -169,6 +169,20 @@ func (s *Store) Broker() EventBroker {
 	return s.broker
 }
 
+// WithReadTx executes fn inside a read-only transaction on the reader pool so
+// multiple queries observe a consistent WAL snapshot.
+func (s *Store) WithReadTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin read tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	return fn(sqlcgen.New(tx))
+}
+
 // WithTx executes fn inside a BEGIN IMMEDIATE write transaction on the writer
 // pool. It commits if fn returns nil and rolls back otherwise.
 func (s *Store) WithTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {

@@ -1,0 +1,172 @@
+package events
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"connectrpc.com/connect"
+
+	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	"github.com/wicketchat/wicket/internal/store"
+	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+)
+
+const eventBatchSize = int64(100)
+
+// Service implements ClientService.SubscribeEvents backed by the SQLite events
+// table and an in-process Broker.
+type Service struct {
+	store  *store.Store
+	broker *Broker
+}
+
+// NewService constructs an events Service.
+func NewService(st *store.Store, broker *Broker) (*Service, error) {
+	if st == nil {
+		return nil, errors.New("store is required")
+	}
+	if broker == nil {
+		return nil, errors.New("broker is required")
+	}
+	return &Service{
+		store:  st,
+		broker: broker,
+	}, nil
+}
+
+// SubscribeEvents streams live contact and message events starting after
+// after_event_id. When after_event_id is 0, streaming begins at the current
+// tail without replaying prior history. When after_event_id > 0 refers to a
+// pruned (or invalid) cursor, SubscribeEvents returns CodeFailedPrecondition so
+// the client refetches state.
+func (s *Service) SubscribeEvents(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SubscribeEventsRequest],
+	stream *connect.ServerStream[wicketv1.SubscribeEventsResponse],
+) error {
+	afterID := req.Msg.GetAfterEventId()
+	if afterID < 0 {
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("after_event_id must be non-negative"))
+	}
+
+	// Subscribe before reading bounds so no events committed concurrently are missed.
+	notifyCh, unsubscribe := s.broker.Subscribe()
+	defer unsubscribe()
+
+	bounds, err := s.store.Reader().GetEventBounds(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return connect.NewError(connect.CodeInternal, fmt.Errorf("read event bounds: %w", err))
+	}
+
+	var cursor int64
+	if afterID == 0 {
+		cursor = bounds.MaxID
+	} else {
+		if isCursorPrunedOrStale(afterID, bounds) {
+			return connect.NewError(
+				connect.CodeFailedPrecondition,
+				errors.New("event cursor has been pruned; refetch state"),
+			)
+		}
+		cursor = afterID
+	}
+
+	// Flush HTTP response headers so clients and reverse proxies do not block
+	// waiting for the first live event.
+	if err := stream.Send(nil); err != nil {
+		return err
+	}
+
+	for {
+		var drainErr error
+		cursor, drainErr = s.drainEvents(ctx, cursor, stream)
+		if drainErr != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return drainErr
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.broker.Done():
+			return nil
+		case <-notifyCh:
+		}
+	}
+}
+
+func (s *Service) drainEvents(
+	ctx context.Context,
+	cursor int64,
+	stream *connect.ServerStream[wicketv1.SubscribeEventsResponse],
+) (int64, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return cursor, err
+		}
+
+		var rows []sqlcgen.Event
+		err := s.store.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
+			bounds, boundsErr := q.GetEventBounds(ctx)
+			if boundsErr != nil {
+				return connect.NewError(connect.CodeInternal, fmt.Errorf("read event bounds: %w", boundsErr))
+			}
+			if (cursor > 0 && bounds.MinID == 0) || (bounds.MinID > 0 && cursor+1 < bounds.MinID) {
+				return connect.NewError(
+					connect.CodeFailedPrecondition,
+					errors.New("event cursor has been pruned; refetch state"),
+				)
+			}
+
+			var listErr error
+			rows, listErr = q.ListEventsAfter(ctx, sqlcgen.ListEventsAfterParams{
+				ID:    cursor,
+				Limit: eventBatchSize,
+			})
+			if listErr != nil {
+				return connect.NewError(connect.CodeInternal, fmt.Errorf("list events after %d: %w", cursor, listErr))
+			}
+			return nil
+		})
+		if err != nil {
+			return cursor, err
+		}
+		if len(rows) == 0 {
+			return cursor, nil
+		}
+
+		for _, row := range rows {
+			ev, decodeErr := Decode(row.ID, row.Payload)
+			if decodeErr != nil {
+				return cursor, connect.NewError(connect.CodeInternal, decodeErr)
+			}
+			if sendErr := stream.Send(ev); sendErr != nil {
+				return cursor, sendErr
+			}
+			cursor = row.ID
+		}
+
+		if int64(len(rows)) < eventBatchSize {
+			return cursor, nil
+		}
+	}
+}
+
+func isCursorPrunedOrStale(afterID int64, bounds sqlcgen.GetEventBoundsRow) bool {
+	if bounds.MinID == 0 {
+		return true
+	}
+	if afterID+1 < bounds.MinID {
+		return true
+	}
+	if afterID > bounds.MaxID {
+		return true
+	}
+	return false
+}
