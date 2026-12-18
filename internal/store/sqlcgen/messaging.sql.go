@@ -10,6 +10,19 @@ import (
 	"database/sql"
 )
 
+const countMessagesByPublicID = `-- name: CountMessagesByPublicID :one
+SELECT COUNT(*)
+FROM messages
+WHERE public_id = ?
+`
+
+func (q *Queries) CountMessagesByPublicID(ctx context.Context, publicID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countMessagesByPublicID, publicID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteConversationByID = `-- name: DeleteConversationByID :execrows
 DELETE FROM conversations
 WHERE id = ?
@@ -379,6 +392,114 @@ func (q *Queries) ListConversations(ctx context.Context) ([]Conversation, error)
 			&i.Kind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConversationsWithDetails = `-- name: ListConversationsWithDetails :many
+SELECT
+    c.id,
+    c.public_id,
+    c.kind,
+    c.created_at,
+    c.updated_at,
+    CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,
+    p.public_id AS peer_public_id,
+    p.display_name AS peer_display_name,
+    p.base_url AS peer_base_url,
+    p.created_at AS peer_created_at,
+    CAST(COALESCE((
+        SELECT pk.key_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS peer_key_id,
+    lm.public_id AS last_message_public_id,
+    lm.direction AS last_message_direction,
+    lm.content_type AS last_message_content_type,
+    lm.body AS last_message_body,
+    lm.status AS last_message_status,
+    lm.error_message AS last_message_error_message,
+    lm.created_at AS last_message_created_at
+FROM conversations c
+LEFT JOIN conversation_members cm ON cm.id = (
+    SELECT cm2.id
+    FROM conversation_members cm2
+    WHERE cm2.conversation_id = c.id
+    ORDER BY cm2.id ASC
+    LIMIT 1
+)
+LEFT JOIN peers p ON p.id = cm.peer_id
+LEFT JOIN messages lm ON lm.id = (
+    SELECT m2.id
+    FROM messages m2
+    WHERE m2.conversation_id = c.id
+    ORDER BY m2.id DESC
+    LIMIT 1
+)
+ORDER BY COALESCE(lm.created_at, c.updated_at, c.created_at) DESC, COALESCE(lm.id, 0) DESC, c.id DESC
+`
+
+type ListConversationsWithDetailsRow struct {
+	ID                      int64
+	PublicID                string
+	Kind                    string
+	CreatedAt               int64
+	UpdatedAt               int64
+	LatestActivityAt        int64
+	PeerPublicID            sql.NullString
+	PeerDisplayName         sql.NullString
+	PeerBaseUrl             sql.NullString
+	PeerCreatedAt           sql.NullInt64
+	PeerKeyID               string
+	LastMessagePublicID     sql.NullString
+	LastMessageDirection    sql.NullString
+	LastMessageContentType  sql.NullString
+	LastMessageBody         sql.NullString
+	LastMessageStatus       sql.NullString
+	LastMessageErrorMessage sql.NullString
+	LastMessageCreatedAt    sql.NullInt64
+}
+
+func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConversationsWithDetailsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listConversationsWithDetails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListConversationsWithDetailsRow{}
+	for rows.Next() {
+		var i ListConversationsWithDetailsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Kind,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.LatestActivityAt,
+			&i.PeerPublicID,
+			&i.PeerDisplayName,
+			&i.PeerBaseUrl,
+			&i.PeerCreatedAt,
+			&i.PeerKeyID,
+			&i.LastMessagePublicID,
+			&i.LastMessageDirection,
+			&i.LastMessageContentType,
+			&i.LastMessageBody,
+			&i.LastMessageStatus,
+			&i.LastMessageErrorMessage,
+			&i.LastMessageCreatedAt,
 		); err != nil {
 			return nil, err
 		}

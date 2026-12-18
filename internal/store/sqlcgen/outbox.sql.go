@@ -29,6 +29,20 @@ func (q *Queries) DeleteOutboxByMessageID(ctx context.Context, messageID int64) 
 	return err
 }
 
+const getNextOutboxAttemptAt = `-- name: GetNextOutboxAttemptAt :one
+SELECT next_attempt_at
+FROM outbox
+ORDER BY next_attempt_at ASC
+LIMIT 1
+`
+
+func (q *Queries) GetNextOutboxAttemptAt(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getNextOutboxAttemptAt)
+	var next_attempt_at int64
+	err := row.Scan(&next_attempt_at)
+	return next_attempt_at, err
+}
+
 const insertOutbox = `-- name: InsertOutbox :one
 INSERT INTO outbox (message_id, peer_id, attempts, next_attempt_at, last_error, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -137,4 +151,50 @@ func (q *Queries) UpdateOutboxRetry(ctx context.Context, arg UpdateOutboxRetryPa
 		arg.ID,
 	)
 	return err
+}
+
+const upsertOutbox = `-- name: UpsertOutbox :one
+INSERT INTO outbox (message_id, peer_id, attempts, next_attempt_at, last_error, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (message_id, peer_id) DO UPDATE SET
+    attempts = excluded.attempts,
+    next_attempt_at = excluded.next_attempt_at,
+    last_error = excluded.last_error,
+    created_at = excluded.created_at,
+    updated_at = excluded.updated_at
+RETURNING id, message_id, peer_id, attempts, next_attempt_at, last_error, created_at, updated_at
+`
+
+type UpsertOutboxParams struct {
+	MessageID     int64
+	PeerID        int64
+	Attempts      int64
+	NextAttemptAt int64
+	LastError     string
+	CreatedAt     int64
+	UpdatedAt     int64
+}
+
+func (q *Queries) UpsertOutbox(ctx context.Context, arg UpsertOutboxParams) (Outbox, error) {
+	row := q.db.QueryRowContext(ctx, upsertOutbox,
+		arg.MessageID,
+		arg.PeerID,
+		arg.Attempts,
+		arg.NextAttemptAt,
+		arg.LastError,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	var i Outbox
+	err := row.Scan(
+		&i.ID,
+		&i.MessageID,
+		&i.PeerID,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

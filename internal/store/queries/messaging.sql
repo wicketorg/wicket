@@ -29,6 +29,50 @@ SELECT id, public_id, kind, created_at, updated_at
 FROM conversations
 ORDER BY updated_at DESC, id DESC;
 
+-- name: ListConversationsWithDetails :many
+SELECT
+    c.id,
+    c.public_id,
+    c.kind,
+    c.created_at,
+    c.updated_at,
+    CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,
+    p.public_id AS peer_public_id,
+    p.display_name AS peer_display_name,
+    p.base_url AS peer_base_url,
+    p.created_at AS peer_created_at,
+    CAST(COALESCE((
+        SELECT pk.key_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS peer_key_id,
+    lm.public_id AS last_message_public_id,
+    lm.direction AS last_message_direction,
+    lm.content_type AS last_message_content_type,
+    lm.body AS last_message_body,
+    lm.status AS last_message_status,
+    lm.error_message AS last_message_error_message,
+    lm.created_at AS last_message_created_at
+FROM conversations c
+LEFT JOIN conversation_members cm ON cm.id = (
+    SELECT cm2.id
+    FROM conversation_members cm2
+    WHERE cm2.conversation_id = c.id
+    ORDER BY cm2.id ASC
+    LIMIT 1
+)
+LEFT JOIN peers p ON p.id = cm.peer_id
+LEFT JOIN messages lm ON lm.id = (
+    SELECT m2.id
+    FROM messages m2
+    WHERE m2.conversation_id = c.id
+    ORDER BY m2.id DESC
+    LIMIT 1
+)
+ORDER BY COALESCE(lm.created_at, c.updated_at, c.created_at) DESC, COALESCE(lm.id, 0) DESC, c.id DESC;
+
 -- name: TouchConversation :exec
 UPDATE conversations
 SET updated_at = ?
@@ -69,6 +113,11 @@ WHERE id = ?;
 SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing';
+
+-- name: CountMessagesByPublicID :one
+SELECT COUNT(*)
+FROM messages
+WHERE public_id = ?;
 
 -- name: GetPeerMessageByPublicID :one
 SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
