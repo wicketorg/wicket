@@ -178,7 +178,7 @@ type Suite interface {
   - Done when: Pure-Go SQLite store runs in WAL mode (`busy_timeout=5000`, `foreign_keys=ON`) with single-writer (`BEGIN IMMEDIATE`) and multi-reader (`query_only=ON`) pools; embedded Goose migrations apply on startup for all core tables and indexes (including `auth_tokens` and indexed `key_id` on `peer_keys`); `EventBroker` interface (with no-op default), `sqlc` queries, and periodic `events` pruning pass unit tests covering concurrency and message idempotency.
   - Checks: `make gen && make lint && make test`
 
-- [ ] 3. Cryptographic agility package and signed peer envelopes (MR)
+- [x] 3. Cryptographic agility package and signed peer envelopes (MR)
   - Needs: 1
   - Done when: `Suite` interface and registry ship `mldsa65-ed25519-v1` (ML-DSA-65 + Ed25519 AND-combiner with canonical public key layout); `SignedEnvelope` signs and verifies the domain-separated canonical sequence `(connect_procedure_path, direction, suite_id, key_id, timestamp_unix, payload)`, enforces the ~5 minute replay window, rejects tampered fields/cross-RPC replays/unknown suites, derives unpadded base64url `key_id` = `SHA-256(canonical_pubkey)`, and parses/formats invite links and raw codes; unit tests cover valid and failure paths.
   - Checks: `make lint && make test`
