@@ -45,6 +45,21 @@ func (q *Queries) DeletePeerKeysByPeerID(ctx context.Context, peerID int64) erro
 	return err
 }
 
+const deletePeerKeysExceptKeyID = `-- name: DeletePeerKeysExceptKeyID :exec
+DELETE FROM peer_keys
+WHERE peer_id = ? AND key_id != ?
+`
+
+type DeletePeerKeysExceptKeyIDParams struct {
+	PeerID int64
+	KeyID  string
+}
+
+func (q *Queries) DeletePeerKeysExceptKeyID(ctx context.Context, arg DeletePeerKeysExceptKeyIDParams) error {
+	_, err := q.db.ExecContext(ctx, deletePeerKeysExceptKeyID, arg.PeerID, arg.KeyID)
+	return err
+}
+
 const getPeerByBaseURL = `-- name: GetPeerByBaseURL :one
 SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
 FROM peers
@@ -171,6 +186,79 @@ func (q *Queries) GetPeerWithKeyByKeyID(ctx context.Context, keyID string) (GetP
 		&i.PublicKey,
 	)
 	return i, err
+}
+
+const listContacts = `-- name: ListContacts :many
+SELECT
+    p.id,
+    p.public_id,
+    p.base_url,
+    p.display_name,
+    p.supported_suites,
+    p.created_at,
+    p.updated_at,
+    CAST(COALESCE((
+        SELECT pk.key_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS key_id,
+    CAST(COALESCE((
+        SELECT c.public_id
+        FROM conversations c
+        JOIN conversation_members cm ON cm.conversation_id = c.id
+        WHERE c.kind = 'dm' AND cm.peer_id = p.id
+        ORDER BY c.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS conversation_id
+FROM peers p
+ORDER BY p.created_at DESC, p.id DESC
+`
+
+type ListContactsRow struct {
+	ID              int64
+	PublicID        string
+	BaseUrl         string
+	DisplayName     string
+	SupportedSuites string
+	CreatedAt       int64
+	UpdatedAt       int64
+	KeyID           string
+	ConversationID  string
+}
+
+func (q *Queries) ListContacts(ctx context.Context) ([]ListContactsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContacts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContactsRow{}
+	for rows.Next() {
+		var i ListContactsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.BaseUrl,
+			&i.DisplayName,
+			&i.SupportedSuites,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.KeyID,
+			&i.ConversationID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPeerKeysByPeerID = `-- name: ListPeerKeysByPeerID :many

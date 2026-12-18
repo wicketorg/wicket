@@ -27,6 +27,33 @@ SELECT id, public_id, base_url, display_name, supported_suites, created_at, upda
 FROM peers
 ORDER BY created_at DESC, id DESC;
 
+-- name: ListContacts :many
+SELECT
+    p.id,
+    p.public_id,
+    p.base_url,
+    p.display_name,
+    p.supported_suites,
+    p.created_at,
+    p.updated_at,
+    CAST(COALESCE((
+        SELECT pk.key_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS key_id,
+    CAST(COALESCE((
+        SELECT c.public_id
+        FROM conversations c
+        JOIN conversation_members cm ON cm.conversation_id = c.id
+        WHERE c.kind = 'dm' AND cm.peer_id = p.id
+        ORDER BY c.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS conversation_id
+FROM peers p
+ORDER BY p.created_at DESC, p.id DESC;
+
 -- name: DeletePeerByID :execrows
 DELETE FROM peers
 WHERE id = ?;
@@ -73,3 +100,7 @@ ORDER BY id ASC;
 -- name: DeletePeerKeysByPeerID :exec
 DELETE FROM peer_keys
 WHERE peer_id = ?;
+
+-- name: DeletePeerKeysExceptKeyID :exec
+DELETE FROM peer_keys
+WHERE peer_id = ? AND key_id != ?;

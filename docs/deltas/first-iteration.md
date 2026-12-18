@@ -188,7 +188,7 @@ type Suite interface {
   - Done when: First-run bootstrap token (auto-generated on boot or `WICKET_SETUP_TOKEN`, ignored once initialized) and recovery token store/service logic (`WICKET_RECOVERY_TOKEN` ignored if already consumed; recovery keeps `display_name` and deletes old passkeys/sessions) work through `BeginSetup`/`FinishSetup`; `AuthService` handles WebAuthn passkey setup, login, and logout with persistent `HttpOnly`/`Secure`/`SameSite=Lax` session cookies and `http.CrossOriginProtection`; session interceptor guards `ClientService`; profile and passkey management RPCs (refusing deletion of last passkey) pass tests (user stories 1, 2, 3).
   - Checks: `make lint && make test`
 
-- [ ] 5. Peer invites, handshake, and contact management (MR)
+- [x] 5. Peer invites, handshake, and contact management (MR)
   - Needs: 2, 3, 4
   - Done when: Idempotent `EnsureServerKeys` generates and persists the local `mldsa65-ed25519-v1` keypair; shared SSRF-checked HTTPS-only peer client (bounded HTTP/2 transport, 128 KB response cap, `--allow-private-peers` override, injectable test transport) and 128 KB inbound `PeerService` body cap are in place; invite lifecycle (`CreateInvite` storing `token_hash`, `ListInvites`, `RevokeInvite`, `RedeemInvite`, `AcceptInvite`) and contacts (`ListContacts`, `RemoveContact`) work across two instances in tests; self-invites are rejected; invite redemption verifies `SHA-256(host_pubkey) == invite_fingerprint`, consumes tokens atomically, upserts re-linked peers, eagerly creates DM conversations returning `conversation_id`, and emits `ContactAdded`; `RemoveContact` deletes `peer_keys` and the DM conversation and emits `ContactRemoved` (user stories 4, 5, 6).
   - Checks: `make lint && make test`
