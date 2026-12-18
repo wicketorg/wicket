@@ -1,0 +1,592 @@
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { act, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
+import {
+  ContactAddedSchema,
+  ContactRemovedSchema,
+  ContactSchema,
+  ConversationSchema,
+  ListContactsResponseSchema,
+  ListConversationsResponseSchema,
+  ListMessagesResponseSchema,
+  MessageCreatedSchema,
+  MessageDirection,
+  MessageSchema,
+  MessageStatus,
+  MessageStatusChangedSchema,
+  type SubscribeEventsResponse,
+  SubscribeEventsResponseSchema,
+} from "../gen/wicket/v1/client_pb";
+import { createMockClients, renderApp } from "../test/mockClients";
+
+interface ControlledStream {
+  afterEventId: bigint;
+  signal: AbortSignal | undefined;
+  aborted: boolean;
+  push: (event: SubscribeEventsResponse) => void;
+  end: () => void;
+  fail: (err: unknown) => void;
+  iterable: AsyncIterable<SubscribeEventsResponse>;
+}
+
+function createControlledStream(
+  afterEventId: bigint,
+  signal?: AbortSignal,
+): ControlledStream {
+  type QueueItem =
+    | { kind: "value"; value: SubscribeEventsResponse }
+    | { kind: "end" }
+    | { kind: "error"; error: unknown };
+
+  const queue: QueueItem[] = [];
+  let waiter: (() => void) | null = null;
+  let aborted = signal?.aborted ?? false;
+
+  const wake = () => {
+    if (waiter) {
+      const fn = waiter;
+      waiter = null;
+      fn();
+    }
+  };
+
+  signal?.addEventListener(
+    "abort",
+    () => {
+      aborted = true;
+      wake();
+    },
+    { once: true },
+  );
+
+  const iterable: AsyncIterable<SubscribeEventsResponse> = {
+    async *[Symbol.asyncIterator]() {
+      while (true) {
+        if (signal?.aborted) {
+          return;
+        }
+        const next = queue.shift();
+        if (!next) {
+          await new Promise<void>((resolve) => {
+            waiter = resolve;
+          });
+          continue;
+        }
+        if (next.kind === "end") {
+          return;
+        }
+        if (next.kind === "error") {
+          throw next.error;
+        }
+        yield next.value;
+      }
+    },
+  };
+
+  return {
+    afterEventId,
+    signal,
+    get aborted() {
+      return aborted;
+    },
+    push(value) {
+      queue.push({ kind: "value", value });
+      wake();
+    },
+    end() {
+      queue.push({ kind: "end" });
+      wake();
+    },
+    fail(error) {
+      queue.push({ kind: "error", error });
+      wake();
+    },
+    iterable,
+  };
+}
+
+describe("useEventStream live updates", () => {
+  it("appends incoming MessageCreated and updates MessageStatusChanged live in an open thread", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "conv-1",
+            kind: "dm",
+            peer: create(ContactSchema, {
+              id: "peer-bob",
+              displayName: "Bob",
+              baseUrl: "https://bob.example.com",
+              conversationId: "conv-1",
+            }),
+            updatedAtUnixMs: 1700000000000n,
+          }),
+        ],
+      }),
+    );
+
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-out-1",
+            conversationId: "conv-1",
+            direction: MessageDirection.OUTGOING,
+            body: "Hello Bob",
+            status: MessageStatus.PENDING,
+            createdAtUnixMs: 1700000100000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    const { unmount } = renderApp(clients, "/chat/conv-1", {
+      initialRetryDelayMs: 0,
+    });
+
+    expect(await screen.findByText("Hello Bob")).toBeInTheDocument();
+    expect(screen.getByText("Pending")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+    const stream = streams[0];
+    if (!stream) {
+      throw new Error("expected stream");
+    }
+    expect(stream.afterEventId).toBe(0n);
+
+    // Push incoming message event
+    act(() => {
+      stream.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 10n,
+          event: {
+            case: "messageCreated",
+            value: create(MessageCreatedSchema, {
+              message: create(MessageSchema, {
+                id: "msg-in-1",
+                conversationId: "conv-1",
+                direction: MessageDirection.INCOMING,
+                body: "Hi Alice! Live reply.",
+                status: MessageStatus.RECEIVED,
+                createdAtUnixMs: 1700000200000n,
+              }),
+            }),
+          },
+        }),
+      );
+    });
+
+    expect(
+      await screen.findByText("Hi Alice! Live reply."),
+    ).toBeInTheDocument();
+
+    // Push status change for outgoing message
+    act(() => {
+      stream.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 11n,
+          event: {
+            case: "messageStatusChanged",
+            value: create(MessageStatusChangedSchema, {
+              messageId: "msg-out-1",
+              conversationId: "conv-1",
+              status: MessageStatus.SENT,
+              errorMessage: "",
+            }),
+          },
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Sent")).toBeInTheDocument();
+    expect(screen.queryByText("Pending")).not.toBeInTheDocument();
+
+    // Verify clean abort on unmount
+    unmount();
+    expect(stream.aborted).toBe(true);
+  });
+
+  it("refreshes contacts and conversations on ContactAdded and clears thread on ContactRemoved", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    let contacts = [] as ReturnType<typeof create<typeof ContactSchema>>[];
+    let conversations = [] as ReturnType<
+      typeof create<typeof ConversationSchema>
+    >[];
+
+    client.listContacts.mockImplementation(async () =>
+      create(ListContactsResponseSchema, { contacts }),
+    );
+    client.listConversations.mockImplementation(async () =>
+      create(ListConversationsResponseSchema, { conversations }),
+    );
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", { initialRetryDelayMs: 0 });
+
+    expect(
+      await screen.findByText(/no conversations yet/i),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+    const stream = streams[0];
+    if (!stream) {
+      throw new Error("expected stream");
+    }
+
+    const bobContact = create(ContactSchema, {
+      id: "peer-bob",
+      displayName: "Bob",
+      baseUrl: "https://bob.example.com",
+      conversationId: "conv-bob",
+    });
+    contacts = [bobContact];
+    conversations = [
+      create(ConversationSchema, {
+        id: "conv-bob",
+        kind: "dm",
+        peer: bobContact,
+        updatedAtUnixMs: 1700000100000n,
+      }),
+    ];
+
+    act(() => {
+      stream.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 5n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, { contact: bobContact }),
+          },
+        }),
+      );
+    });
+
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
+
+    // Now remove Bob via ContactRemoved
+    contacts = [];
+    conversations = [];
+
+    act(() => {
+      stream.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 6n,
+          event: {
+            case: "contactRemoved",
+            value: create(ContactRemovedSchema, {
+              contactId: "peer-bob",
+              conversationId: "conv-bob",
+            }),
+          },
+        }),
+      );
+    });
+
+    expect(
+      await screen.findByText(/no conversations yet/i),
+    ).toBeInTheDocument();
+  });
+
+  it("auto-reconnects after a transient drop passing the last eventId and backs off exponentially", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const recordedDelays: number[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 100,
+      maxRetryDelayMs: 400,
+      wait: async (ms) => {
+        recordedDelays.push(ms);
+      },
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    // Deliver an event with eventId 42n, then fail with a transient Unavailable error
+    act(() => {
+      streams[0]?.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 42n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, {}),
+          },
+        }),
+      );
+      streams[0]?.fail(new ConnectError("stream reset", Code.Unavailable));
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect(streams[1]?.afterEventId).toBe(42n);
+    expect(recordedDelays).toEqual([100]);
+
+    // Fail again immediately without receiving an event -> delay should double
+    act(() => {
+      streams[1]?.end();
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(3);
+    });
+    expect(streams[2]?.afterEventId).toBe(42n);
+    expect(recordedDelays).toEqual([100, 200]);
+
+    // Receive an event on stream 3 -> backoff resets to initialRetryDelayMs on next drop
+    act(() => {
+      streams[2]?.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 43n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, {}),
+          },
+        }),
+      );
+      streams[2]?.end();
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(4);
+    });
+    expect(streams[3]?.afterEventId).toBe(43n);
+    expect(recordedDelays).toEqual([100, 200, 100]);
+  });
+
+  it("resets cursor to 0n and refetches queries on FailedPrecondition", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "conv-1",
+            kind: "dm",
+            peer: create(ContactSchema, {
+              id: "peer-bob",
+              displayName: "Bob",
+              baseUrl: "https://bob.example.com",
+              conversationId: "conv-1",
+            }),
+            updatedAtUnixMs: 1700000000000n,
+          }),
+        ],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, { messages: [], hasMore: false }),
+    );
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chat/conv-1", { initialRetryDelayMs: 0 });
+
+    expect(
+      await screen.findByRole("heading", { name: "Bob" }),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    const initialMessagesCalls = client.listMessages.mock.calls.length;
+    const initialConversationsCalls =
+      client.listConversations.mock.calls.length;
+
+    // Advance cursor to 99n, then simulate pruned cursor error
+    act(() => {
+      streams[0]?.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 99n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, {}),
+          },
+        }),
+      );
+      streams[0]?.fail(
+        new ConnectError("event cursor pruned", Code.FailedPrecondition),
+      );
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect(streams[1]?.afterEventId).toBe(0n);
+
+    await waitFor(() => {
+      expect(client.listMessages.mock.calls.length).toBeGreaterThan(
+        initialMessagesCalls,
+      );
+      expect(client.listConversations.mock.calls.length).toBeGreaterThan(
+        initialConversationsCalls,
+      );
+    });
+  });
+
+  it("resyncs after disconnecting at cursor 0n, invalidates invites on ContactAdded, and skips duplicate event IDs", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/contacts", { initialRetryDelayMs: 0 });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    const invitesBeforeDrop = client.listInvites.mock.calls.length;
+    const contactsBeforeDrop = client.listContacts.mock.calls.length;
+
+    // Disconnect before receiving any event (afterEventId === 0n) -> reconnect should resync
+    act(() => {
+      streams[0]?.fail(new ConnectError("transient error", Code.Unavailable));
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect(streams[1]?.afterEventId).toBe(0n);
+
+    await waitFor(() => {
+      expect(client.listInvites.mock.calls.length).toBeGreaterThan(
+        invitesBeforeDrop,
+      );
+      expect(client.listContacts.mock.calls.length).toBeGreaterThan(
+        contactsBeforeDrop,
+      );
+    });
+
+    const invitesBeforeEvent = client.listInvites.mock.calls.length;
+
+    // Deliver ContactAdded at eventId 15n, then a duplicate/stale eventId 15n and 14n
+    act(() => {
+      streams[1]?.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 15n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, {}),
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(client.listInvites.mock.calls.length).toBeGreaterThan(
+        invitesBeforeEvent,
+      );
+    });
+
+    const contactsAfter15 = client.listContacts.mock.calls.length;
+
+    act(() => {
+      streams[1]?.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 15n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, {}),
+          },
+        }),
+      );
+      streams[1]?.push(
+        create(SubscribeEventsResponseSchema, {
+          eventId: 14n,
+          event: {
+            case: "contactAdded",
+            value: create(ContactAddedSchema, {}),
+          },
+        }),
+      );
+    });
+
+    // Wait a microtask flush and verify duplicate/stale events did not re-invalidate
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.listContacts.mock.calls.length).toBe(contactsAfter15);
+  });
+
+  it("stops reconnecting and redirects to login on Unauthenticated", async () => {
+    const { clients, auth, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const waitSpy = vi.fn(async () => undefined);
+
+    let authed = true;
+    auth.getAuthStatus.mockImplementation(async () =>
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: false,
+        recoveryAvailable: false,
+        authenticated: authed,
+      }),
+    );
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 0,
+      wait: waitSpy,
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    authed = false;
+    act(() => {
+      streams[0]?.fail(
+        new ConnectError("session expired", Code.Unauthenticated),
+      );
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to Wicket" }),
+    ).toBeInTheDocument();
+    expect(streams).toHaveLength(1);
+    expect(waitSpy).not.toHaveBeenCalled();
+  });
+});

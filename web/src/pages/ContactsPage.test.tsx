@@ -190,7 +190,12 @@ describe("ContactsPage", () => {
     expect(
       await screen.findByRole("heading", { name: "Bob" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("conv-bob-1")).toBeInTheDocument();
+    expect(
+      screen.getByRole("textbox", { name: /message/i }),
+    ).toBeInTheDocument();
+    expect(client.listMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: "conv-bob-1" }),
+    );
   });
 
   it("lists contacts with chat links and removes a contact after confirmation", async () => {

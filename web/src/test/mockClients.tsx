@@ -24,13 +24,18 @@ import {
   ListContactsResponseSchema,
   ListConversationsResponseSchema,
   ListInvitesResponseSchema,
+  ListMessagesResponseSchema,
   ListPasskeysResponseSchema,
   RedeemInviteResponseSchema,
   RemoveContactResponseSchema,
+  RetryMessageResponseSchema,
   RevokeInviteResponseSchema,
+  SendMessageResponseSchema,
+  type SubscribeEventsResponse,
   UpdateDisplayNameResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import type { AuthClient, ClientApiClient, WicketClients } from "../lib/api";
+import type { EventStreamOptions } from "../lib/events";
 
 const encoder = new TextEncoder();
 
@@ -169,6 +174,43 @@ export function createMockClients() {
     listConversations: vi.fn(async () =>
       create(ListConversationsResponseSchema, { conversations: [] }),
     ),
+    listMessages: vi.fn(
+      async (_req: {
+        conversationId?: string;
+        beforeId?: string;
+        limit?: number;
+      }) =>
+        create(ListMessagesResponseSchema, {
+          messages: [],
+          hasMore: false,
+        }),
+    ),
+    sendMessage: vi.fn(
+      async (_req: {
+        conversationId?: string;
+        contentType?: string;
+        body?: string;
+      }) => create(SendMessageResponseSchema, {}),
+    ),
+    retryMessage: vi.fn(async (_req: { messageId?: string }) =>
+      create(RetryMessageResponseSchema, {}),
+    ),
+    subscribeEvents: vi.fn(
+      (
+        _req: { afterEventId?: bigint },
+        options?: { signal?: AbortSignal },
+      ): AsyncIterable<SubscribeEventsResponse> => ({
+        async *[Symbol.asyncIterator]() {
+          const signal = options?.signal;
+          if (!signal || signal.aborted) {
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+      }),
+    ),
   };
 
   const webauthn = {
@@ -185,10 +227,17 @@ export function createMockClients() {
   return { clients, auth, client, webauthn };
 }
 
-export function renderApp(clients: WicketClients, initialRoute = "/") {
+export function renderApp(
+  clients: WicketClients,
+  initialRoute = "/",
+  eventStreamOptions?: Pick<
+    EventStreamOptions,
+    "initialRetryDelayMs" | "maxRetryDelayMs" | "wait"
+  >,
+) {
   return render(
     <MemoryRouter initialEntries={[initialRoute]}>
-      <WicketApp clients={clients} />
+      <WicketApp clients={clients} eventStreamOptions={eventStreamOptions} />
     </MemoryRouter>,
   );
 }

@@ -208,7 +208,7 @@ type Suite interface {
   - Done when: Installable mobile-first React 19 PWA renders first-run setup and recovery token flow, passkey login, profile/passkey settings, invite creation (Web Share / Copy), pending invites with Revoke, "Add Contact" (full URL or raw code, "Connecting to ..." state, plain-English error messages, immediate chat open on success), and Remove Contact; component tests and Biome lint pass (user stories 1, 2, 3, 4, 5, 6, 8).
   - Checks: `make lint && make test && make build`
 
-- [ ] 9. Chat list, 1-on-1 message thread, and live updates UI (MR)
+- [x] 9. Chat list, 1-on-1 message thread, and live updates UI (MR)
   - Needs: 8
   - Done when: Conversation list and 1-on-1 message thread support cursor pagination, delivery status indicators (`pending`, `sent`, `failed`), manual Retry on failed messages, and auto-reconnecting `SubscribeEvents` live updates for incoming messages and newly linked contacts; component tests and Biome lint pass (user stories 6, 7, 8).
   - Checks: `make lint && make test && make build`

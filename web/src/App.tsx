@@ -3,8 +3,9 @@ import {
   type QueryClient,
   QueryClientProvider,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AppShell } from "./components/AppShell";
 import {
@@ -20,14 +21,71 @@ import {
   type WicketClients,
 } from "./lib/api";
 import { formatConnectError } from "./lib/errors";
-import { ChatPlaceholderPage } from "./pages/ChatPlaceholderPage";
-import { ChatsPlaceholderPage } from "./pages/ChatsPlaceholderPage";
+import { type EventStreamOptions, useEventStream } from "./lib/events";
+import { ChatPage } from "./pages/ChatPage";
+import { ChatsPage } from "./pages/ChatsPage";
 import { ContactsPage } from "./pages/ContactsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SetupPage } from "./pages/SetupPage";
 
-function AuthGate() {
+type AppEventStreamOptions = Pick<
+  EventStreamOptions,
+  "initialRetryDelayMs" | "maxRetryDelayMs" | "wait"
+>;
+
+function handleUnauthenticated(qc: QueryClient): void {
+  const prev = qc.getQueryData<GetAuthStatusResponse>(queryKeys.authStatus);
+  if (prev?.authenticated) {
+    qc.setQueryData(
+      queryKeys.authStatus,
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: false,
+        recoveryAvailable: prev.recoveryAvailable,
+        authenticated: false,
+      }),
+    );
+    qc.removeQueries({
+      predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
+    });
+    void qc.invalidateQueries({ queryKey: queryKeys.authStatus });
+  }
+}
+
+function AuthenticatedApp({
+  eventStreamOptions,
+}: {
+  eventStreamOptions?: AppEventStreamOptions;
+}) {
+  const queryClient = useQueryClient();
+  const onUnauthenticated = useCallback(() => {
+    handleUnauthenticated(queryClient);
+  }, [queryClient]);
+
+  useEventStream({
+    enabled: true,
+    onUnauthenticated,
+    ...eventStreamOptions,
+  });
+
+  return (
+    <AppShell>
+      <Routes>
+        <Route path="/chats" element={<ChatsPage />} />
+        <Route path="/chat/:conversationId" element={<ChatPage />} />
+        <Route path="/contacts" element={<ContactsPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="*" element={<Navigate to="/chats" replace />} />
+      </Routes>
+    </AppShell>
+  );
+}
+
+function AuthGate({
+  eventStreamOptions,
+}: {
+  eventStreamOptions?: AppEventStreamOptions;
+}) {
   const { auth } = useWicketClients();
 
   const authStatusQuery = useQuery({
@@ -94,27 +152,19 @@ function AuthGate() {
     );
   }
 
-  return (
-    <AppShell>
-      <Routes>
-        <Route path="/chats" element={<ChatsPlaceholderPage />} />
-        <Route path="/chat/:conversationId" element={<ChatPlaceholderPage />} />
-        <Route path="/contacts" element={<ContactsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/chats" replace />} />
-      </Routes>
-    </AppShell>
-  );
+  return <AuthenticatedApp eventStreamOptions={eventStreamOptions} />;
 }
 
 export interface WicketAppProps {
   clients?: WicketClients;
   queryClient?: QueryClient;
+  eventStreamOptions?: AppEventStreamOptions;
 }
 
 export function WicketApp({
   clients: providedClients,
   queryClient: providedQueryClient,
+  eventStreamOptions,
 }: WicketAppProps) {
   const [clients] = useState<WicketClients>(
     () => providedClients ?? createWicketClients(),
@@ -124,21 +174,7 @@ export function WicketApp({
       return providedQueryClient;
     }
     const qc: QueryClient = createAppQueryClient(() => {
-      const prev = qc.getQueryData<GetAuthStatusResponse>(queryKeys.authStatus);
-      if (prev?.authenticated) {
-        qc.setQueryData(
-          queryKeys.authStatus,
-          create(GetAuthStatusResponseSchema, {
-            needsSetup: false,
-            recoveryAvailable: prev.recoveryAvailable,
-            authenticated: false,
-          }),
-        );
-        qc.removeQueries({
-          predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
-        });
-        void qc.invalidateQueries({ queryKey: queryKeys.authStatus });
-      }
+      handleUnauthenticated(qc);
     });
     return qc;
   });
@@ -146,7 +182,7 @@ export function WicketApp({
   return (
     <ApiProvider clients={clients}>
       <QueryClientProvider client={queryClient}>
-        <AuthGate />
+        <AuthGate eventStreamOptions={eventStreamOptions} />
       </QueryClientProvider>
     </ApiProvider>
   );
