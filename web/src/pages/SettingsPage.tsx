@@ -1,0 +1,422 @@
+import { create } from "@bufbuild/protobuf";
+import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useState } from "react";
+import { useNavigate } from "react-router";
+import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
+import { queryKeys, useWicketClients } from "../lib/api";
+import { formatConnectError, formatTimestamp } from "../lib/errors";
+import {
+  decodeWebAuthnOptions,
+  encodeWebAuthnCredential,
+} from "../lib/webauthn";
+
+export function SettingsPage() {
+  const { auth, client, webauthn } = useWicketClients();
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+
+  const profileQuery = useQuery({
+    queryKey: queryKeys.profile,
+    queryFn: () => client.getProfile({}),
+  });
+
+  const passkeysQuery = useQuery({
+    queryKey: queryKeys.passkeys,
+    queryFn: () => client.listPasskeys({}),
+  });
+
+  const [displayName, setDisplayName] = useState("");
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  const [newPasskeyName, setNewPasskeyName] = useState("");
+  const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (profileQuery.data?.displayName !== undefined) {
+      setDisplayName(profileQuery.data.displayName);
+    }
+  }, [profileQuery.data?.displayName]);
+
+  const updateNameMutation = useMutation({
+    mutationFn: (name: string) =>
+      client.updateDisplayName({ displayName: name }),
+    onSuccess: async (resp) => {
+      setDisplayName(resp.displayName);
+      setProfileError(null);
+      setProfileNotice("Display name updated.");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.profile });
+    },
+    onError: (err) => {
+      setProfileNotice(null);
+      setProfileError(
+        formatConnectError(err, "Could not update display name."),
+      );
+    },
+  });
+
+  const addPasskeyMutation = useMutation({
+    mutationFn: async (name: string) => {
+      const beginResp = await client.beginAddPasskey({});
+      const optionsJSON =
+        decodeWebAuthnOptions<PublicKeyCredentialCreationOptionsJSON>(
+          beginResp.creationOptionsJson,
+        );
+      const credential = await webauthn.startRegistration(optionsJSON);
+      return client.finishAddPasskey({
+        challengeId: beginResp.challengeId,
+        name,
+        credentialJson: encodeWebAuthnCredential(credential),
+      });
+    },
+    onSuccess: async () => {
+      setNewPasskeyName("");
+      setPasskeyError(null);
+      setPasskeyNotice("Passkey added.");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.passkeys });
+    },
+    onError: (err) => {
+      setPasskeyNotice(null);
+      setPasskeyError(formatConnectError(err, "Could not add passkey."));
+    },
+  });
+
+  const deletePasskeyMutation = useMutation({
+    mutationFn: (id: string) => client.deletePasskey({ id }),
+    onSuccess: async () => {
+      setConfirmDeleteId(null);
+      setPasskeyError(null);
+      setPasskeyNotice("Passkey deleted.");
+      await queryClient.invalidateQueries({ queryKey: queryKeys.passkeys });
+    },
+    onError: (err) => {
+      setConfirmDeleteId(null);
+      setPasskeyNotice(null);
+      setPasskeyError(formatConnectError(err, "Could not delete passkey."));
+    },
+  });
+
+  const logoutMutation = useMutation({
+    mutationFn: () => auth.logout({}),
+    onSuccess: () => {
+      queryClient.setQueryData(
+        queryKeys.authStatus,
+        create(GetAuthStatusResponseSchema, {
+          needsSetup: false,
+          recoveryAvailable: false,
+          authenticated: false,
+        }),
+      );
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.authStatus });
+      navigate("/login", { replace: true });
+    },
+  });
+
+  const handleSaveName = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = displayName.trim();
+    if (!trimmed) {
+      setProfileNotice(null);
+      setProfileError("Display name cannot be empty.");
+      return;
+    }
+    setProfileNotice(null);
+    setProfileError(null);
+    updateNameMutation.mutate(trimmed);
+  };
+
+  const handleAddPasskey = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setPasskeyNotice(null);
+    setPasskeyError(null);
+    addPasskeyMutation.mutate(newPasskeyName.trim());
+  };
+
+  const passkeys = passkeysQuery.data?.passkeys ?? [];
+  const isLastPasskey = passkeys.length <= 1;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          Settings
+        </h1>
+        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+          Manage your profile, registered passkeys, and active session.
+        </p>
+      </div>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          Profile
+        </h2>
+
+        {profileQuery.isLoading ? (
+          <p className="mt-3 text-sm text-slate-500">Loading profile...</p>
+        ) : profileQuery.isError ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {formatConnectError(profileQuery.error, "Could not load profile.")}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-4">
+            <form
+              onSubmit={handleSaveName}
+              className="flex flex-col gap-3 sm:flex-row sm:items-end"
+            >
+              <div className="flex-1">
+                <label
+                  htmlFor="profile-display-name"
+                  className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Display name
+                </label>
+                <input
+                  id="profile-display-name"
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  disabled={updateNameMutation.isPending}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={updateNameMutation.isPending}
+                className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+              >
+                {updateNameMutation.isPending ? "Saving..." : "Save"}
+              </button>
+            </form>
+
+            {profileNotice ? (
+              <p
+                role="status"
+                className="text-sm font-medium text-teal-700 dark:text-teal-400"
+              >
+                {profileNotice}
+              </p>
+            ) : null}
+
+            {profileError ? (
+              <div
+                role="alert"
+                className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+              >
+                {profileError}
+              </div>
+            ) : null}
+
+            {profileQuery.data ? (
+              <dl className="grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-2 dark:border-slate-800">
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                    Server URL
+                  </dt>
+                  <dd className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200">
+                    {profileQuery.data.publicUrl || "-"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                    Identity key fingerprint
+                  </dt>
+                  <dd className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200">
+                    {profileQuery.data.keyId || "-"}
+                  </dd>
+                </div>
+              </dl>
+            ) : null}
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Passkeys
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Register passkeys on multiple devices so you never lose access.
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleAddPasskey}
+          className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
+        >
+          <div className="flex-1">
+            <label
+              htmlFor="new-passkey-label"
+              className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              New passkey label{" "}
+              <span className="font-normal text-slate-500">(optional)</span>
+            </label>
+            <input
+              id="new-passkey-label"
+              type="text"
+              value={newPasskeyName}
+              onChange={(e) => setNewPasskeyName(e.target.value)}
+              disabled={addPasskeyMutation.isPending}
+              placeholder="e.g. Work laptop"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={addPasskeyMutation.isPending}
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+          >
+            {addPasskeyMutation.isPending
+              ? "Waiting for passkey..."
+              : "Add passkey"}
+          </button>
+        </form>
+
+        {passkeyNotice ? (
+          <p
+            role="status"
+            className="mt-3 text-sm font-medium text-teal-700 dark:text-teal-400"
+          >
+            {passkeyNotice}
+          </p>
+        ) : null}
+
+        {passkeyError ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {passkeyError}
+          </div>
+        ) : null}
+
+        {passkeysQuery.isLoading ? (
+          <p className="mt-4 text-sm text-slate-500">Loading passkeys...</p>
+        ) : passkeysQuery.isError ? (
+          <div
+            role="alert"
+            className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {formatConnectError(
+              passkeysQuery.error,
+              "Could not load passkeys.",
+            )}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-2.5">
+            {isLastPasskey && passkeys.length === 1 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                At least one passkey must remain registered.
+              </p>
+            ) : null}
+            <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {passkeys.map((pk) => {
+                const isConfirming = confirmDeleteId === pk.id;
+                const isDeletingThis =
+                  deletePasskeyMutation.isPending &&
+                  deletePasskeyMutation.variables === pk.id;
+                return (
+                  <li
+                    key={pk.id}
+                    className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {pk.name || "Passkey"}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Added {formatTimestamp(pk.createdAtUnixMs)} - Last used{" "}
+                        {formatTimestamp(pk.lastUsedAtUnixMs)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => deletePasskeyMutation.mutate(pk.id)}
+                            disabled={isDeletingThis}
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                          >
+                            {isDeletingThis ? "Deleting..." : "Confirm delete"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            disabled={isDeletingThis}
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasskeyError(null);
+                            setPasskeyNotice(null);
+                            setConfirmDeleteId(pk.id);
+                          }}
+                          disabled={
+                            isLastPasskey || deletePasskeyMutation.isPending
+                          }
+                          title={
+                            isLastPasskey
+                              ? "Cannot delete your last remaining passkey"
+                              : `Delete ${pk.name || "Passkey"}`
+                          }
+                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Session
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Sign out on this browser. You can sign back in with your passkey.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => logoutMutation.mutate()}
+            disabled={logoutMutation.isPending}
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            {logoutMutation.isPending ? "Signing out..." : "Sign out"}
+          </button>
+        </div>
+        {logoutMutation.isError ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {formatConnectError(logoutMutation.error, "Could not sign out.")}
+          </div>
+        ) : null}
+      </section>
+    </div>
+  );
+}

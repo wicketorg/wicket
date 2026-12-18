@@ -203,7 +203,7 @@ type Suite interface {
   - Done when: In-memory `EventBroker` and `SubscribeEvents` stream live contact and message events (`after_event_id == 0` at tail; pruned cursor returns `FailedPrecondition`); `GET /invite` serves the static copy-friendly invite landing page and `/` serves the embedded SPA; stdlib-flag CLI (`wicket serve` calling `EnsureServerKeys`, `wicket recover --data-dir`) supports `--data-dir` (`wicket.db`, `certs/`), direct ACME TLS (`--domain`), behind-proxy/`h2c`/local TLS (`--listen`, `--public-url`, `--tls-cert`/`--tls-key`), `--allow-private-peers`, and graceful shutdown (user stories 2, 5, 6, 7, 8).
   - Checks: `make lint && make test && make build`
 
-- [ ] 8. React PWA shell, Passkey setup/login, and Contact Linking UI (MR)
+- [x] 8. React PWA shell, Passkey setup/login, and Contact Linking UI (MR)
   - Needs: 7
   - Done when: Installable mobile-first React 19 PWA renders first-run setup and recovery token flow, passkey login, profile/passkey settings, invite creation (Web Share / Copy), pending invites with Revoke, "Add Contact" (full URL or raw code, "Connecting to ..." state, plain-English error messages, immediate chat open on success), and Remove Contact; component tests and Biome lint pass (user stories 1, 2, 3, 4, 5, 6, 8).
   - Checks: `make lint && make test && make build`
