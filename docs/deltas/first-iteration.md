@@ -183,7 +183,7 @@ type Suite interface {
   - Done when: `Suite` interface and registry ship `mldsa65-ed25519-v1` (ML-DSA-65 + Ed25519 AND-combiner with canonical public key layout); `SignedEnvelope` signs and verifies the domain-separated canonical sequence `(connect_procedure_path, direction, suite_id, key_id, timestamp_unix, payload)`, enforces the ~5 minute replay window, rejects tampered fields/cross-RPC replays/unknown suites, derives unpadded base64url `key_id` = `SHA-256(canonical_pubkey)`, and parses/formats invite links and raw codes; unit tests cover valid and failure paths.
   - Checks: `make lint && make test`
 
-- [ ] 4. Passkey authentication, bootstrap setup, and session middleware (MR)
+- [x] 4. Passkey authentication, bootstrap setup, and session middleware (MR)
   - Needs: 2
   - Done when: First-run bootstrap token (auto-generated on boot or `WICKET_SETUP_TOKEN`, ignored once initialized) and recovery token store/service logic (`WICKET_RECOVERY_TOKEN` ignored if already consumed; recovery keeps `display_name` and deletes old passkeys/sessions) work through `BeginSetup`/`FinishSetup`; `AuthService` handles WebAuthn passkey setup, login, and logout with persistent `HttpOnly`/`Secure`/`SameSite=Lax` session cookies and `http.CrossOriginProtection`; session interceptor guards `ClientService`; profile and passkey management RPCs (refusing deletion of last passkey) pass tests (user stories 1, 2, 3).
   - Checks: `make lint && make test`

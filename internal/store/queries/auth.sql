@@ -85,3 +85,8 @@ SET used_at = CAST(sqlc.arg(now_ms) AS INTEGER)
 WHERE id = sqlc.arg(id)
   AND used_at IS NULL
   AND (expires_at IS NULL OR expires_at > CAST(sqlc.arg(now_ms) AS INTEGER));
+
+-- name: DeleteUnusedAuthTokensByKind :exec
+DELETE FROM auth_tokens
+WHERE kind = ?
+  AND used_at IS NULL;

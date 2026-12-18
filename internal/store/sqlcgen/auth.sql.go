@@ -97,6 +97,17 @@ func (q *Queries) DeleteSessionByTokenHash(ctx context.Context, tokenHash []byte
 	return err
 }
 
+const deleteUnusedAuthTokensByKind = `-- name: DeleteUnusedAuthTokensByKind :exec
+DELETE FROM auth_tokens
+WHERE kind = ?
+  AND used_at IS NULL
+`
+
+func (q *Queries) DeleteUnusedAuthTokensByKind(ctx context.Context, kind string) error {
+	_, err := q.db.ExecContext(ctx, deleteUnusedAuthTokensByKind, kind)
+	return err
+}
+
 const getAuthTokenByHash = `-- name: GetAuthTokenByHash :one
 SELECT id, kind, token_hash, created_at, expires_at, used_at
 FROM auth_tokens

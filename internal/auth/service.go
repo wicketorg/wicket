@@ -1,0 +1,257 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/wicketchat/wicket/internal/store"
+)
+
+const (
+	defaultRPDisplayName    = "Wicket"
+	defaultSessionTTL       = 30 * 24 * time.Hour
+	defaultChallengeTTL     = 5 * time.Minute
+	defaultRecoveryTokenTTL = 15 * time.Minute
+	defaultCookieName       = "wicket_session"
+	sessionTouchIntervalMs  = int64(5 * time.Minute / time.Millisecond)
+)
+
+var ownerWebAuthnID = []byte("wicket-owner")
+
+// Config configures the auth Service.
+type Config struct {
+	// PublicURL is the external origin of this Wicket instance (e.g. "https://alice.example.com").
+	// Its hostname is used as the WebAuthn RPID and scheme://host as the allowed RPOrigin.
+	PublicURL string
+
+	// RPDisplayName is shown by browsers during passkey prompts. Defaults to "Wicket".
+	RPDisplayName string
+
+	// SessionTTL controls persistent session cookie lifetime. Defaults to 30 days.
+	SessionTTL time.Duration
+
+	// ChallengeTTL controls in-memory WebAuthn ceremony lifetime. Defaults to 5 minutes.
+	ChallengeTTL time.Duration
+
+	// RecoveryTokenTTL controls CLI-generated recovery token lifetime. Defaults to 15 minutes.
+	RecoveryTokenTTL time.Duration
+
+	// CookieName sets the session cookie name. Defaults to "wicket_session".
+	CookieName string
+
+	// Now overrides time.Now for deterministic testing.
+	Now func() time.Time
+}
+
+// Service implements passkey authentication, bootstrap/recovery token lifecycle,
+// session validation, and owner profile/passkey management.
+type Service struct {
+	store      *store.Store
+	webauthn   *webauthn.WebAuthn
+	challenges *challengeStore
+	cfg        Config
+	publicURL  string
+}
+
+// NewService creates a new auth Service backed by st.
+func NewService(st *store.Store, cfg Config) (*Service, error) {
+	if st == nil {
+		return nil, errors.New("store is required")
+	}
+
+	rawURL := strings.TrimSpace(cfg.PublicURL)
+	if rawURL == "" {
+		return nil, errors.New("public URL is required")
+	}
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse public URL: %w", err)
+	}
+	if (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Hostname() == "" {
+		return nil, fmt.Errorf("public URL must include http(s) scheme and host: %q", rawURL)
+	}
+
+	scheme := strings.ToLower(parsedURL.Scheme)
+	hostname := strings.ToLower(parsedURL.Hostname())
+	host := hostname
+	port := parsedURL.Port()
+	isDefaultPort := (scheme == "https" && port == "443") || (scheme == "http" && port == "80")
+	if port != "" && !isDefaultPort {
+		host = net.JoinHostPort(hostname, port)
+	}
+	origin := scheme + "://" + host
+
+	if cfg.RPDisplayName == "" {
+		cfg.RPDisplayName = defaultRPDisplayName
+	}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = defaultSessionTTL
+	}
+	if cfg.ChallengeTTL <= 0 {
+		cfg.ChallengeTTL = defaultChallengeTTL
+	}
+	if cfg.RecoveryTokenTTL <= 0 {
+		cfg.RecoveryTokenTTL = defaultRecoveryTokenTTL
+	}
+	if cfg.CookieName == "" {
+		cfg.CookieName = defaultCookieName
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+
+	wa, err := webauthn.New(&webauthn.Config{
+		RPID:          hostname,
+		RPDisplayName: cfg.RPDisplayName,
+		RPOrigins:     []string{origin},
+		Timeouts: webauthn.TimeoutsConfig{
+			Login: webauthn.TimeoutConfig{
+				Enforce: false,
+				Timeout: cfg.ChallengeTTL,
+			},
+			Registration: webauthn.TimeoutConfig{
+				Enforce: false,
+				Timeout: cfg.ChallengeTTL,
+			},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize webauthn: %w", err)
+	}
+
+	return &Service{
+		store:      st,
+		webauthn:   wa,
+		challenges: newChallengeStore(cfg.ChallengeTTL, cfg.Now),
+		cfg:        cfg,
+		publicURL:  strings.TrimRight(rawURL, "/"),
+	}, nil
+}
+
+func (s *Service) now() time.Time {
+	return s.cfg.Now()
+}
+
+func (s *Service) setSessionCookie(headers http.Header, token string, expiresAt time.Time) {
+	maxAge := int(max(0, expiresAt.Sub(s.now())/time.Second))
+	cookie := &http.Cookie{
+		Name:     s.cfg.CookieName,
+		Value:    token,
+		Path:     "/",
+		Expires:  expiresAt.UTC(),
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	headers.Add("Set-Cookie", cookie.String())
+}
+
+func (s *Service) clearSessionCookie(headers http.Header) {
+	cookie := &http.Cookie{
+		Name:     s.cfg.CookieName,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(0, 0).UTC(),
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	headers.Add("Set-Cookie", cookie.String())
+}
+
+func (s *Service) extractSessionToken(headers http.Header) (string, bool) {
+	req := http.Request{Header: headers}
+	cookie, err := req.Cookie(s.cfg.CookieName)
+	if err != nil || cookie.Value == "" {
+		return "", false
+	}
+	return cookie.Value, true
+}
+
+func (s *Service) validateSession(ctx context.Context, headers http.Header) (bool, error) {
+	token, ok := s.extractSessionToken(headers)
+	if !ok {
+		return false, nil
+	}
+
+	sess, err := s.store.Reader().GetSessionByTokenHash(ctx, hashToken(token))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lookup session: %w", err)
+	}
+
+	nowMs := s.now().UnixMilli()
+	if sess.ExpiresAt <= nowMs {
+		return false, nil
+	}
+
+	if nowMs-sess.LastSeenAt >= sessionTouchIntervalMs {
+		_ = s.store.Writer().TouchSession(ctx, storeTouchSessionParams(sess.ID, nowMs))
+	}
+
+	return true, nil
+}
+
+type ownerUser struct {
+	displayName string
+	credentials []webauthn.Credential
+}
+
+func (u ownerUser) WebAuthnID() []byte {
+	return ownerWebAuthnID
+}
+
+func (u ownerUser) WebAuthnName() string {
+	if u.displayName != "" {
+		return u.displayName
+	}
+	return "owner"
+}
+
+func (u ownerUser) WebAuthnDisplayName() string {
+	if u.displayName != "" {
+		return u.displayName
+	}
+	return "Wicket Owner"
+}
+
+func (u ownerUser) WebAuthnCredentials() []webauthn.Credential {
+	return u.credentials
+}
+
+func hashToken(plaintext string) []byte {
+	sum := sha256.Sum256([]byte(plaintext))
+	return sum[:]
+}
+
+func randomBase64URL(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate random bytes: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func generateToken() (plaintext string, hash []byte, err error) {
+	plaintext, err = randomBase64URL(32)
+	if err != nil {
+		return "", nil, err
+	}
+	return plaintext, hashToken(plaintext), nil
+}
