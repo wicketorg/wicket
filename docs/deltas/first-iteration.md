@@ -21,7 +21,7 @@ Out of scope: group chats, media or file attachments, reactions, read receipts, 
 3. As a server owner, I want to update my display name and add, list, or delete passkeys, so that I can use multiple devices and keep my profile current.
 4. As a server owner, I want to create single-use, 24-hour invite links (with an optional label), share or copy them, view pending invites, and revoke unused ones, so that I control who connects to my server.
 5. As a remote peer, I want to open an invite link in any browser to copy the code, or paste the full link or raw code into my own Wicket app, so that I can link with a contact without central discovery.
-6. As a server owner, I want redeemed contacts to appear live in my open app and open straight into a chat for the joiner, with clear plain-English errors on failure, so that linking feels immediate and predictable.
+6. As a server owner, I want redeemed contacts to appear live in my open app, open straight into a chat for the joiner, show clear plain-English errors on failure, and let me remove a contact, so that managing contacts feels immediate and predictable.
 7. As a server owner, I want to send and receive 1-on-1 text messages with delivery status (`pending`, `sent`, `failed`), manual retry on failures, and live updates while the app is open, so that I can chat reliably even when a peer is briefly offline.
 8. As a server owner, I want to install Wicket to my phone home screen as a PWA and deploy my instance as a single binary, container, or one-click PaaS app with all state in one data directory, so that hosting and daily use stay simple.
 
@@ -80,9 +80,11 @@ message SignedEnvelope {
 }
 ```
 
-- `BeginSetup` / `FinishSetup` accept either the first-run bootstrap token or a one-time recovery token (`wicket recover --data-dir <dir>` writes a hashed 15-minute token to SQLite and prints plaintext; `WICKET_RECOVERY_TOKEN` loads a one-time token on startup). Completing recovery registers a new passkey, consumes the token, and deletes all existing `sessions`.
+- `BeginSetup` / `FinishSetup` accept either the first-run bootstrap token or a one-time recovery token (`wicket recover --data-dir <dir>` writes a hashed 15-minute token to SQLite and prints plaintext; `WICKET_RECOVERY_TOKEN` loads a one-time token on startup). `WICKET_SETUP_TOKEN` is ignored once initialized, and an already-consumed `WICKET_RECOVERY_TOKEN` is ignored across restarts. Completing recovery keeps `display_name`, deletes old passkeys and sessions, registers the new passkey, and consumes the token. `DeletePasskey` refuses deleting the last remaining passkey.
+- `GetAuthStatus` reports `needs_setup`, `recovery_available`, and `authenticated` so the UI routes cleanly between setup, recovery, login, and the app.
 - WebAuthn ceremony RPCs (`BeginSetup`/`FinishSetup`, `BeginLogin`/`FinishLogin`, `BeginAddPasskey`/`FinishAddPasskey`) carry WebAuthn creation/request options and credential responses as opaque JSON `bytes` or `string` fields so `go-webauthn/webauthn` and `@simplewebauthn/browser` interoperate directly without mirrored Protobuf structs.
-- `SubscribeEventsResponse` carries a monotonic event cursor and four event variants:
+- `ListMessages` paginates newest-first with a `before_id` cursor; `ListConversations` orders by latest message timestamp descending.
+- `SubscribeEventsResponse` carries a monotonic event cursor and four event variants (`after_event_id == 0` starts at the current tail without replaying history; a pruned cursor returns `FailedPrecondition` so the client refetches):
 
 ```protobuf
 message SubscribeEventsResponse {
@@ -97,9 +99,9 @@ message SubscribeEventsResponse {
 ```
 
 - Invite format: canonical shareable link is `https://<host[:port]>/invite#<token>:<fingerprint>` (unpadded base64url token and SHA-256 key fingerprint). The parser trims whitespace and accepts either the full HTTPS URL or the raw code `<host[:port]>#<token>:<fingerprint>` (assuming `https://`).
-- `AcceptInvite` exchanges peer identity, full hybrid public key, and `supported_suites`.
+- `AcceptInvite` exchanges peer identity, full hybrid public key, and `supported_suites`; `RedeemInvite` and `AcceptInvite` eagerly create the DM conversation and return `conversation_id`.
 - `DeliverMessage` carries a UUIDv7 message ID, `content_type`, `body`, and timestamp.
-- `SignedEnvelope` signs a domain-separated canonical byte sequence covering `(rpc_method, suite_id, key_id, timestamp_unix, payload)` so timestamps cannot be mutated and envelopes cannot be replayed across RPCs. For `DeliverMessage`, the receiver looks up the sender's pinned public key by indexed `key_id` in `peer_keys` and verifies the signature before parsing `payload`.
+- `SignedEnvelope` signs a domain-separated canonical byte sequence covering `(connect_procedure_path, direction_req_or_resp, suite_id, key_id, timestamp_unix, payload)`. `key_id` is unpadded base64url `SHA-256(canonical_pubkey)` (same value as invite `<fingerprint>`), with `mldsa65-ed25519-v1` canonical public key layout `uint32be(len(mldsa65_pub)) || mldsa65_pub || ed25519_pub`. `DeliverMessage` resolves the sender's pinned key via indexed `key_id` in `peer_keys` before parsing `payload`; `AcceptInvite` parses `payload` to extract the sender key, checks `key_id == SHA-256(key)`, then verifies the signature.
 - Cryptographic agility uses a Go `Suite` interface and registry, with opaque `{suite_id, key_id, raw_bytes}` on the wire. v0.1 ships `mldsa65-ed25519-v1` (Go stdlib `crypto/mldsa` ML-DSA-65 + `crypto/ed25519` AND-combiner) with a ~5 minute timestamp replay window.
 
 ```go
@@ -127,7 +129,7 @@ type Suite interface {
   - `server_identity`, `server_keys`: local server metadata and signing keys (indexed by `key_id`).
   - `passkeys`, `sessions`, `auth_tokens`: WebAuthn credentials, owner sessions (`token_hash`), and one-time bootstrap/recovery tokens (`kind`: `'setup'|'recovery'`, `token_hash`, `expires_at`, `used_at`). Short-lived WebAuthn ceremony challenges (5-min TTL) stay in memory.
   - `peers`, `peer_keys`: linked remote servers and their pinned hybrid public keys (indexed by `key_id`). Deleting a peer cascades to `peer_keys`, `conversation_members`, and `outbox`, and `RemoveContact` deletes the DM `conversations` row (cascading to its `messages`).
-  - `invites`: single-use tokens, optional labels, expiry, and consumed/revoked state.
+  - `invites`: single-use `token_hash` (plaintext shown once at creation; `ListInvites` returns label, expiry, and Revoke), optional labels, expiry, and consumed/revoked state.
   - `conversations` (`kind`: `'dm'` now, `'group'` later), `conversation_members`.
   - `messages` (`content_type`: `'text/plain'` now, delivery status; enforces `UNIQUE (public_id)` for owner-sent messages and `UNIQUE (sender_peer_id, public_id)` for received messages via partial indexes to avoid SQLite `NULL != NULL` semantics).
   - `outbox`: pending outbound peer deliveries with retry schedule.
@@ -135,11 +137,11 @@ type Suite interface {
 
 ### Data flow
 
-- Browser <-> Server: Connect/gRPC over HTTPS. Unary RPCs handle commands and queries; `SubscribeEvents` server-stream pushes live updates with auto-reconnect and `after_event_id` cursor catch-up.
-- Server <-> Server: Push-on-message Connect/gRPC over HTTPS (`PeerService`), wrapped in `SignedEnvelope`. Peer URLs always require `https://` (no insecure HTTP peer mode) with a 128 KB response body cap. Outbound dialing blocks loopback, private (RFC 1918 / ULA), and link-local/metadata IPs by default (SSRF protection); `--allow-private-peers` (`WICKET_ALLOW_PRIVATE_PEERS=true`) opts into loopback/private HTTPS peers for `mkcert` local dev and LAN/Tailscale setups, and Go tests inject custom test transports/CAs.
-- Messaging: Sending a message atomically inserts into `messages` and `outbox` in one SQLite write transaction, then triggers delivery. The receiver deduplicates by `(sender_peer_id, public_id)`. Failed deliveries retry via the bounded outbox worker with exponential backoff and jitter up to 24 hours, then mark the message `failed` for manual UI retry.
-- Invite handshake: Bob's server parses the invite URL or raw code and calls Alice's `AcceptInvite` with signed joiner info and the one-time token. Alice validates and consumes the token, stores Bob in `peers` and `peer_keys`, emits a live event, and returns signed host info plus her full hybrid public key. Bob verifies `SHA-256(host_pubkey) == invite_fingerprint` before pinning Alice.
-- Contact removal: `RemoveContact` deletes the peer's `peer_keys` (so future deliveries from that peer are rejected) and removes the local contact and conversation without notifying the remote peer.
+- Browser <-> Server: Connect/gRPC over HTTPS (with `h2c` support behind TLS-terminating proxies for streaming). Cookie-authenticated `ClientService` RPCs and `Logout` use `SameSite=Lax` plus Go stdlib `http.CrossOriginProtection` for CSRF protection. Unary RPCs handle commands and queries; `SubscribeEvents` server-stream pushes live updates via a small in-process `EventBroker` wake-up interface (backed by `events`) with auto-reconnect and `after_event_id` cursor catch-up.
+- Server <-> Server: Push-on-message Connect/gRPC over HTTPS (`PeerService`), wrapped in `SignedEnvelope`, with a 128 KB inbound request body cap before envelope parsing/verification. Peer URLs always require `https://` (no insecure HTTP peer mode) with a 128 KB response body cap. Outbound dialing blocks loopback, private (RFC 1918 / ULA), and link-local/metadata IPs by default (SSRF protection, including redirects and IPv4-mapped IPv6); `--allow-private-peers` (`WICKET_ALLOW_PRIVATE_PEERS=true`) opts into loopback/private HTTPS peers for `mkcert` local dev and LAN/Tailscale setups, and Go tests inject custom test transports/CAs.
+- Messaging: Sending a message atomically inserts into `messages` and `outbox` in one SQLite write transaction, emits `MessageCreated`, then triggers delivery. The receiver deduplicates by `(sender_peer_id, public_id)` and emits `MessageCreated`. Transient failures retry via the bounded outbox worker with exponential backoff and jitter up to 24 hours; permanent rejections (`Unauthenticated`, `PermissionDenied`, `InvalidArgument`) fail immediately without retrying. Status transitions (`sent`, `failed`) emit `MessageStatusChanged`.
+- Invite handshake: Self-invites are rejected. Bob's server parses the invite URL or raw code and calls Alice's `AcceptInvite` with signed joiner info and the one-time token. Alice validates and consumes the token, upserts Bob in `peers` and `peer_keys` (allowing re-linking if previously removed), eagerly creates the DM conversation, emits `ContactAdded`, and returns signed host info plus her full hybrid public key. Bob verifies `SHA-256(host_pubkey) == invite_fingerprint` before upserting Alice and creating/returning the DM `conversation_id`.
+- Contact removal: `RemoveContact` deletes the peer's `peer_keys` (so future deliveries from that peer are rejected), removes the local contact and DM conversation without notifying the remote peer, and emits `ContactRemoved`.
 
 ### Technology
 
@@ -173,37 +175,37 @@ type Suite interface {
 
 - [ ] 2. SQLite store, embedded Goose migrations, and sqlc queries (MR)
   - Needs: 1
-  - Done when: Pure-Go SQLite store runs in WAL mode (`busy_timeout=5000`, `foreign_keys=ON`) with single-writer (`BEGIN IMMEDIATE`) and multi-reader (`query_only=ON`) pools; embedded Goose migrations apply on startup for all core tables and indexes (including indexed `key_id` on `peer_keys`); `sqlc` queries and periodic `events` pruning pass unit tests covering concurrency and `(sender_peer_id, public_id)` idempotency.
+  - Done when: Pure-Go SQLite store runs in WAL mode (`busy_timeout=5000`, `foreign_keys=ON`) with single-writer (`BEGIN IMMEDIATE`) and multi-reader (`query_only=ON`) pools; embedded Goose migrations apply on startup for all core tables and indexes (including `auth_tokens` and indexed `key_id` on `peer_keys`); `EventBroker` interface (with no-op default), `sqlc` queries, and periodic `events` pruning pass unit tests covering concurrency and message idempotency.
   - Checks: `make gen && make lint && make test`
 
 - [ ] 3. Cryptographic agility package and signed peer envelopes (MR)
   - Needs: 1
-  - Done when: `Suite` interface and registry ship `mldsa65-ed25519-v1` (ML-DSA-65 + Ed25519 AND-combiner); `SignedEnvelope` signs and verifies the domain-separated canonical sequence `(rpc_method, suite_id, key_id, timestamp_unix, payload)`, enforces the ~5 minute replay window, rejects tampered fields/cross-RPC replays/unknown suites, and computes SHA-256 public key fingerprints; unit tests cover valid and failure paths.
+  - Done when: `Suite` interface and registry ship `mldsa65-ed25519-v1` (ML-DSA-65 + Ed25519 AND-combiner with canonical public key layout); `SignedEnvelope` signs and verifies the domain-separated canonical sequence `(connect_procedure_path, direction, suite_id, key_id, timestamp_unix, payload)`, enforces the ~5 minute replay window, rejects tampered fields/cross-RPC replays/unknown suites, derives unpadded base64url `key_id` = `SHA-256(canonical_pubkey)`, and parses/formats invite links and raw codes; unit tests cover valid and failure paths.
   - Checks: `make lint && make test`
 
 - [ ] 4. Passkey authentication, bootstrap setup, and session middleware (MR)
   - Needs: 2
-  - Done when: First-run bootstrap token (auto-generated on boot or `WICKET_SETUP_TOKEN`) and CLI/env recovery token flows work through `BeginSetup`/`FinishSetup` (invalidating prior sessions on recovery); `AuthService` handles WebAuthn passkey setup, login, and logout with persistent `HttpOnly`/`Secure` session cookies; session interceptor guards `ClientService`; profile and passkey management RPCs pass tests (user stories 1, 2, 3).
+  - Done when: First-run bootstrap token (auto-generated on boot or `WICKET_SETUP_TOKEN`, ignored once initialized) and recovery token store/service logic (`WICKET_RECOVERY_TOKEN` ignored if already consumed; recovery keeps `display_name` and deletes old passkeys/sessions) work through `BeginSetup`/`FinishSetup`; `AuthService` handles WebAuthn passkey setup, login, and logout with persistent `HttpOnly`/`Secure`/`SameSite=Lax` session cookies and `http.CrossOriginProtection`; session interceptor guards `ClientService`; profile and passkey management RPCs (refusing deletion of last passkey) pass tests (user stories 1, 2, 3).
   - Checks: `make lint && make test`
 
 - [ ] 5. Peer invites, handshake, and contact management (MR)
   - Needs: 2, 3, 4
-  - Done when: Invite lifecycle (`CreateInvite`, `ListInvites`, `RevokeInvite`, `RedeemInvite`, `AcceptInvite`) and contacts (`ListContacts`, `RemoveContact`) work across two instances in tests; invite redemption verifies `SHA-256(host_pubkey) == invite_fingerprint`, consumes tokens atomically, and emits live contact events; `RemoveContact` deletes `peer_keys` and removes the local contact/conversation so future deliveries are rejected (user stories 4, 5, 6).
+  - Done when: Idempotent `EnsureServerKeys` generates and persists the local `mldsa65-ed25519-v1` keypair; shared SSRF-checked HTTPS-only peer client (bounded HTTP/2 transport, 128 KB response cap, `--allow-private-peers` override, injectable test transport) and 128 KB inbound `PeerService` body cap are in place; invite lifecycle (`CreateInvite` storing `token_hash`, `ListInvites`, `RevokeInvite`, `RedeemInvite`, `AcceptInvite`) and contacts (`ListContacts`, `RemoveContact`) work across two instances in tests; self-invites are rejected; invite redemption verifies `SHA-256(host_pubkey) == invite_fingerprint`, consumes tokens atomically, upserts re-linked peers, eagerly creates DM conversations returning `conversation_id`, and emits `ContactAdded`; `RemoveContact` deletes `peer_keys` and the DM conversation and emits `ContactRemoved` (user stories 4, 5, 6).
   - Checks: `make lint && make test`
 
 - [ ] 6. Messaging and SQLite outbox delivery worker (MR)
   - Needs: 5
-  - Done when: Messaging (`SendMessage`, `RetryMessage`, `DeliverMessage`, `ListConversations`, `ListMessages`) works across two instances in tests; `DeliverMessage` resolves sender keys via indexed `key_id` before parsing `payload`; sends write `messages` and `outbox` atomically with a 64 KB body cap; receiver deduplicates by `(sender_peer_id, public_id)`; bounded outbox worker (max 8 workers, 10s timeout, exponential backoff + jitter up to 24h) retries transient failures and marks expired deliveries `failed` for manual retry (user story 7).
+  - Done when: Messaging (`SendMessage`, `RetryMessage`, `DeliverMessage`, `ListConversations`, `ListMessages`) works across two instances in tests using the shared peer client; `DeliverMessage` resolves sender keys via indexed `key_id` before parsing `payload`; sends write `messages` and `outbox` atomically with a 64 KB body cap and emit `MessageCreated`; receiver deduplicates by `(sender_peer_id, public_id)` and emits `MessageCreated`; bounded outbox worker (max 8 workers, 10s timeout, exponential backoff + jitter up to 24h) fails immediately on permanent `PeerService` errors (`Unauthenticated`, `PermissionDenied`, `InvalidArgument`), retries transient failures, emits `MessageStatusChanged`, and marks failed deliveries for manual retry (user story 7).
   - Checks: `make lint && make test`
 
 - [ ] 7. Real-time event stream and Go server runtime (MR)
   - Needs: 6
-  - Done when: `SubscribeEvents` streams live contact and message events with `after_event_id` catch-up; `GET /invite` serves the static copy-friendly invite landing page and `/` serves the embedded SPA; stdlib-flag CLI (`wicket serve`, `wicket recover`) supports `--data-dir` (`wicket.db`, `certs/`), direct ACME TLS (`--domain`), behind-proxy/local TLS (`--listen`, `--public-url`, `--tls-cert`/`--tls-key`), `--allow-private-peers`, and graceful shutdown (user stories 5, 6, 7, 8).
+  - Done when: In-memory `EventBroker` and `SubscribeEvents` stream live contact and message events (`after_event_id == 0` at tail; pruned cursor returns `FailedPrecondition`); `GET /invite` serves the static copy-friendly invite landing page and `/` serves the embedded SPA; stdlib-flag CLI (`wicket serve` calling `EnsureServerKeys`, `wicket recover --data-dir`) supports `--data-dir` (`wicket.db`, `certs/`), direct ACME TLS (`--domain`), behind-proxy/`h2c`/local TLS (`--listen`, `--public-url`, `--tls-cert`/`--tls-key`), `--allow-private-peers`, and graceful shutdown (user stories 2, 5, 6, 7, 8).
   - Checks: `make lint && make test && make build`
 
 - [ ] 8. React PWA shell, Passkey setup/login, and Contact Linking UI (MR)
   - Needs: 7
-  - Done when: Installable mobile-first React 19 PWA renders first-run setup and recovery token flow, passkey login, profile/passkey settings, invite creation (Web Share / Copy), pending invites with Revoke, and "Add Contact" (full URL or raw code, "Connecting to ..." state, plain-English error messages, immediate chat open on success); component tests and Biome lint pass (user stories 1, 2, 3, 4, 5, 6, 8).
+  - Done when: Installable mobile-first React 19 PWA renders first-run setup and recovery token flow, passkey login, profile/passkey settings, invite creation (Web Share / Copy), pending invites with Revoke, "Add Contact" (full URL or raw code, "Connecting to ..." state, plain-English error messages, immediate chat open on success), and Remove Contact; component tests and Biome lint pass (user stories 1, 2, 3, 4, 5, 6, 8).
   - Checks: `make lint && make test && make build`
 
 - [ ] 9. Chat list, 1-on-1 message thread, and live updates UI (MR)
