@@ -169,7 +169,7 @@ type Suite interface {
 
 ## Steps
 
-- [ ] 1. Project scaffolding, tooling, and Protobuf/Connect contracts (MR)
+- [x] 1. Project scaffolding, tooling, and Protobuf/Connect contracts (MR)
   - Done when: Go module, Apache 2.0 `LICENSE`, `AGENTS.md`, `Makefile` (`gen`, `lint`, `test`, `test-e2e`, `build`, `dev`), strict `.golangci.yml`, `.npmrc` (`min-release-age=7`, `ignore-scripts=true`), minimal frontend workspace (`package.json`, TypeScript/Vite/Biome config, placeholder build output for `go:embed`), and `buf` Protobuf schemas for `AuthService`, `ClientService`, `PeerService`, and `SignedEnvelope` are in place; Go and TypeScript codegen succeeds cleanly.
   - Checks: `make gen && make lint && make test`
 
