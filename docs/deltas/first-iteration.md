@@ -80,7 +80,23 @@ message SignedEnvelope {
 }
 ```
 
-- `BeginSetup` / `FinishSetup` accept either the first-run bootstrap token or a CLI/env recovery token; completing recovery registers a new passkey and invalidates all existing sessions.
+- `BeginSetup` / `FinishSetup` accept either the first-run bootstrap token or a one-time recovery token (`wicket recover --data-dir <dir>` writes a hashed 15-minute token to SQLite and prints plaintext; `WICKET_RECOVERY_TOKEN` loads a one-time token on startup). Completing recovery registers a new passkey, consumes the token, and deletes all existing `sessions`.
+- WebAuthn ceremony RPCs (`BeginSetup`/`FinishSetup`, `BeginLogin`/`FinishLogin`, `BeginAddPasskey`/`FinishAddPasskey`) carry WebAuthn creation/request options and credential responses as opaque JSON `bytes` or `string` fields so `go-webauthn/webauthn` and `@simplewebauthn/browser` interoperate directly without mirrored Protobuf structs.
+- `SubscribeEventsResponse` carries a monotonic event cursor and four event variants:
+
+```protobuf
+message SubscribeEventsResponse {
+  int64 event_id = 1;
+  oneof event {
+    MessageCreated message_created = 2;
+    MessageStatusChanged message_status_changed = 3;
+    ContactAdded contact_added = 4;
+    ContactRemoved contact_removed = 5;
+  }
+}
+```
+
+- Invite format: canonical shareable link is `https://<host[:port]>/invite#<token>:<fingerprint>` (unpadded base64url token and SHA-256 key fingerprint). The parser trims whitespace and accepts either the full HTTPS URL or the raw code `<host[:port]>#<token>:<fingerprint>` (assuming `https://`).
 - `AcceptInvite` exchanges peer identity, full hybrid public key, and `supported_suites`.
 - `DeliverMessage` carries a UUIDv7 message ID, `content_type`, `body`, and timestamp.
 - `SignedEnvelope` signs a domain-separated canonical byte sequence covering `(rpc_method, suite_id, key_id, timestamp_unix, payload)` so timestamps cannot be mutated and envelopes cannot be replayed across RPCs. For `DeliverMessage`, the receiver looks up the sender's pinned public key by indexed `key_id` in `peer_keys` and verifies the signature before parsing `payload`.
@@ -119,7 +135,7 @@ type Suite interface {
 ### Data flow
 
 - Browser <-> Server: Connect/gRPC over HTTPS. Unary RPCs handle commands and queries; `SubscribeEvents` server-stream pushes live updates with auto-reconnect and `after_event_id` cursor catch-up.
-- Server <-> Server: Push-on-message Connect/gRPC over HTTPS (`PeerService`), wrapped in `SignedEnvelope`.
+- Server <-> Server: Push-on-message Connect/gRPC over HTTPS (`PeerService`), wrapped in `SignedEnvelope`. Peer URLs always require `https://` (no insecure HTTP peer mode) with a 128 KB response body cap. Outbound dialing blocks loopback, private (RFC 1918 / ULA), and link-local/metadata IPs by default (SSRF protection); `--allow-private-peers` (`WICKET_ALLOW_PRIVATE_PEERS=true`) opts into loopback/private HTTPS peers for `mkcert` local dev and LAN/Tailscale setups, and Go tests inject custom test transports/CAs.
 - Messaging: Sending a message atomically inserts into `messages` and `outbox` in one SQLite write transaction, then triggers delivery. The receiver deduplicates by `(sender_peer_id, public_id)`. Failed deliveries retry via the bounded outbox worker with exponential backoff and jitter up to 24 hours, then mark the message `failed` for manual UI retry.
 - Invite handshake: Bob's server parses the invite URL or raw code and calls Alice's `AcceptInvite` with signed joiner info and the one-time token. Alice validates and consumes the token, stores Bob in `peers` and `peer_keys`, emits a live event, and returns signed host info plus her full hybrid public key. Bob verifies `SHA-256(host_pubkey) == invite_fingerprint` before pinning Alice.
 - Contact removal: `RemoveContact` deletes the peer's `peer_keys` (so future deliveries from that peer are rejected) and removes the local contact and conversation without notifying the remote peer.
@@ -128,7 +144,10 @@ type Suite interface {
 
 - Backend: Go 1.27, Connect (`connectrpc.com/connect`), Go stdlib `crypto/mldsa` and `crypto/ed25519`, `go-webauthn/webauthn`, `modernc.org/sqlite`, `pressly/goose/v3`, `sqlc`, `buf`, `golangci-lint` v2 (strict `.golangci.yml`).
 - Frontend: React 19, TypeScript (strict), Vite, `npm` (`.npmrc` with `min-release-age=7` and `ignore-scripts=true`), `@connectrpc/connect-web`, `@connectrpc/connect-query`, `@tanstack/react-query`, React Router, Tailwind CSS v4, `vite-plugin-pwa`, `@simplewebauthn/browser`, Vitest + React Testing Library, Biome.
-- Packaging and runtime: Single static Go binary embedding the built SPA via `go:embed`. Supports direct ACME/Let's Encrypt TLS (`--domain`) and behind-proxy/PaaS HTTP mode (`--listen`, `--public-url`), storing all persistent state in one data directory. Ships `Dockerfile`, `docker-compose.yml`, and `fly.toml`.
+- Packaging and runtime: Single static Go binary embedding the built SPA via `go:embed`, using Go stdlib `flag` plus an env helper (no `cobra`/`viper`). Subcommands: `wicket serve` (default) and `wicket recover --data-dir <dir>`. All persistent state lives in `--data-dir` / `WICKET_DATA_DIR` (default `./data`), holding `wicket.db` (plus `-wal`/`-shm`) and `certs/` (ACME cache). Flags (each mirrored by `WICKET_*`, flag overrides env): `--data-dir`, `--domain` (direct ACME TLS on `:443` + `:80`), `--listen` (default `:8080`), `--public-url` (required when `--domain` is unset), `--tls-cert`/`--tls-key` (for `mkcert` local HTTPS), and `--allow-private-peers` (default `false`). Bootstrap/recovery tokens (`WICKET_SETUP_TOKEN`, `WICKET_RECOVERY_TOKEN`) are env-only. Ships `Dockerfile`, `docker-compose.yml`, and `fly.toml`.
+- Testing: Go unit/integration tests, Vitest + React Testing Library for UI, and deterministic Go-level two-server E2E tests (`make test-e2e`) using Connect clients, a virtual WebAuthn authenticator, and embedded SPA/PWA HTTP checks (Playwright deferred).
+- Rejected: `cobra` + `viper` for CLI config, because 2 subcommands and 7 flags need no config file or heavy dependency tree.
+- Rejected: `--allow-insecure-peers` (plain HTTP peer mode), because `mkcert` and `httptest.NewTLSServer` keep peer-to-peer traffic HTTPS-only everywhere.
 - Repo tooling: `Makefile` (`gen`, `lint`, `test`, `test-e2e`, `build`, `dev`), `AGENTS.md`, and Apache 2.0 `LICENSE`.
 
 ### Performance
@@ -143,7 +162,7 @@ type Suite interface {
 - Deploy order: Not relevant: greenfield v0.1 with no live users or dependent services.
 - Flag: Not relevant: greenfield v0.1; breaking changes are allowed until v1.0.
 - Rollback: Not relevant: greenfield v0.1; standard `git revert` on `main`.
-- Repo rules: No CI/Actions yet; run local linting (`golangci-lint` strict and Biome) and unit/E2E tests via `Makefile` before committing. Work happens on a feature branch where each `(MR)` step below is delivered as one separate commit. Step 1 initializes `AGENTS.md` and `Makefile`.
+- Repo rules: No CI/Actions yet; run local linting (`golangci-lint` strict and Biome) and unit/E2E tests via `Makefile` before committing. Work happens on a feature branch where each `(MR)` step below is delivered as one separate commit; each step ticks its own checkbox in its commit on the feature branch, and prior steps ticked on the feature branch satisfy `Needs:`. Step 1 initializes `AGENTS.md` and `Makefile`.
 
 ## Steps
 
@@ -178,7 +197,7 @@ type Suite interface {
 
 - [ ] 7. Real-time event stream and Go server runtime (MR)
   - Needs: 6
-  - Done when: `SubscribeEvents` streams live contact and message events with `after_event_id` catch-up; `GET /invite` serves the static copy-friendly invite landing page and `/` serves the embedded SPA; server CLI supports direct ACME TLS (`--domain`), behind-proxy HTTP mode (`--listen`, `--public-url`), and a single data directory with graceful shutdown (user stories 5, 6, 7, 8).
+  - Done when: `SubscribeEvents` streams live contact and message events with `after_event_id` catch-up; `GET /invite` serves the static copy-friendly invite landing page and `/` serves the embedded SPA; stdlib-flag CLI (`wicket serve`, `wicket recover`) supports `--data-dir` (`wicket.db`, `certs/`), direct ACME TLS (`--domain`), behind-proxy/local TLS (`--listen`, `--public-url`, `--tls-cert`/`--tls-key`), `--allow-private-peers`, and graceful shutdown (user stories 5, 6, 7, 8).
   - Checks: `make lint && make test && make build`
 
 - [ ] 8. React PWA shell, Passkey setup/login, and Contact Linking UI (MR)
@@ -193,5 +212,5 @@ type Suite interface {
 
 - [ ] 10. One-click packaging, E2E test suite, and plan cleanup (MR)
   - Needs: 1, 2, 3, 4, 5, 6, 7, 8, 9
-  - Done when: `Dockerfile`, `docker-compose.yml`, and `fly.toml` build and run cleanly with persistent state in one data directory; two-instance E2E test suite verifies setup, invite linking, 1-on-1 messaging, offline retry, and live delivery (user stories 1-8); useful decisions moved to code comments or the MR description; deferred work has issues; this file deleted.
+  - Done when: `Dockerfile`, `docker-compose.yml`, and `fly.toml` build and run cleanly with persistent state in `--data-dir`; Go-level two-server E2E test suite (`make test-e2e` with virtual WebAuthn authenticator and embedded SPA/PWA HTTP checks) verifies setup, recovery, invite linking, 1-on-1 messaging, offline retry, and live delivery (user stories 1-8); useful decisions moved to code comments or the MR description; deferred work has issues; this file deleted.
   - Checks: `make lint && make test && make test-e2e && make build`
