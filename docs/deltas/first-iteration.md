@@ -121,14 +121,15 @@ type Suite interface {
 - Separate pools: single-writer pool (`MaxOpenConns=1`, `BEGIN IMMEDIATE`) and multi-reader pool (`query_only=ON`).
 - Embedded migrations via `github.com/pressly/goose/v3`, applied automatically on startup.
 - Type-safe SQL codegen via `sqlc`, binding read queries to the reader pool and write queries/transactions to the writer pool.
-- ID convention: `id INTEGER PRIMARY KEY` on all tables for internal joins; `public_id TEXT NOT NULL UNIQUE` (UUIDv7) on all publicly exposed entities.
+- ID convention: `id INTEGER PRIMARY KEY` on all tables for internal joins; `public_id TEXT NOT NULL UNIQUE` (UUIDv7) on all publicly exposed entities (`passkeys`, `peers`, `invites`, `conversations`, `messages`). Internal-only tables (`server_identity`, `server_keys`, `peer_keys`, `sessions`, `auth_tokens`, `conversation_members`, `outbox`, `events`) omit `public_id`.
+- Timestamps: `INTEGER` Unix milliseconds (`created_at`, `updated_at`, `expires_at`, `next_attempt_at`) across all tables for fast indexing and consistent comparisons.
 - Core tables:
-  - `server_identity`, `server_keys`: local server metadata and signing keys.
-  - `passkeys`, `sessions`: WebAuthn credentials and owner session state.
-  - `peers`, `peer_keys`: linked remote servers and their pinned hybrid public keys.
+  - `server_identity`, `server_keys`: local server metadata and signing keys (indexed by `key_id`).
+  - `passkeys`, `sessions`, `auth_tokens`: WebAuthn credentials, owner sessions (`token_hash`), and one-time bootstrap/recovery tokens (`kind`: `'setup'|'recovery'`, `token_hash`, `expires_at`, `used_at`). Short-lived WebAuthn ceremony challenges (5-min TTL) stay in memory.
+  - `peers`, `peer_keys`: linked remote servers and their pinned hybrid public keys (indexed by `key_id`). Deleting a peer cascades to `peer_keys`, `conversation_members`, and `outbox`, and `RemoveContact` deletes the DM `conversations` row (cascading to its `messages`).
   - `invites`: single-use tokens, optional labels, expiry, and consumed/revoked state.
   - `conversations` (`kind`: `'dm'` now, `'group'` later), `conversation_members`.
-  - `messages` (`content_type`: `'text/plain'` now, unique `(sender_peer_id, public_id)` for idempotency, delivery status).
+  - `messages` (`content_type`: `'text/plain'` now, delivery status; enforces `UNIQUE (public_id)` for owner-sent messages and `UNIQUE (sender_peer_id, public_id)` for received messages via partial indexes to avoid SQLite `NULL != NULL` semantics).
   - `outbox`: pending outbound peer deliveries with retry schedule.
   - `events`: append-only cursor log for live client updates, pruned periodically.
 
