@@ -49,7 +49,28 @@ make test          # Run Go and frontend unit tests
 make test-e2e      # Build the PWA and run the two-server Go E2E suite
 ```
 
-`make dev-frontend` uses `mkcert` to generate local TLS certificates in `data/dev-certs/`. Run `mkcert -install` once if your browser does not yet trust the local `mkcert` CA.
+`make dev-frontend` and `make dev-instance` use `mkcert` to generate a shared wildcard TLS certificate for `*.wicket.localhost` in `data/dev-certs/`. Run `mkcert -install` once if your browser does not yet trust the local `mkcert` CA.
+
+### Local multi-instance chat testing
+
+Run multiple isolated Wicket instances in separate terminals to test real invites, passkeys, and 1-on-1 chat in one browser window:
+
+```sh
+make dev-instance NAME=alice
+make dev-instance NAME=bob
+make dev-instance NAME=carol PORT=8449
+```
+
+Each instance runs over HTTPS at `https://<name>.wicket.localhost:<port>` using the shared wildcard `mkcert` certificate in `data/dev-certs/`, stores its database and assigned port in `data/dev/<name>/`, and reuses that port on restart (starting at `8441` when `PORT` is omitted). Because each instance uses its own `*.wicket.localhost` origin, session cookies and WebAuthn passkeys stay isolated across browser tabs.
+
+Reset one instance or all local dev instances (preserving `data/dev-certs/`):
+
+```sh
+make dev-reset NAME=bob
+make dev-reset
+```
+
+To pair a Vite HMR instance with `dev-instance` peers, run `make dev-frontend` alongside `WICKET_PUBLIC_URL=https://dev.wicket.localhost:5173 make dev-backend` (or the default `https://localhost:5173`). Both use the shared wildcard `mkcert` certificate.
 
 ## Docker
 

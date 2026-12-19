@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 )
 
@@ -21,7 +22,23 @@ var (
 	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
 	nat64LocalPrefix     = netip.MustParsePrefix("64:ff9b:1::/48")
 	ipv4Broadcast        = netip.MustParseAddr("255.255.255.255")
+	ipv4Loopback         = netip.MustParseAddr("127.0.0.1")
+	ipv6Loopback         = netip.MustParseAddr("::1")
 )
+
+// isLocalhostName reports whether host is "localhost" or a subdomain of
+// ".localhost" (case-insensitive, ignoring a single trailing dot), per RFC 6761.
+func isLocalhostName(host string) bool {
+	trimmed := strings.TrimSuffix(strings.ToLower(host), ".")
+	if trimmed == "localhost" {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(trimmed, ".localhost")
+	if !ok || prefix == "" {
+		return false
+	}
+	return prefix[0] != '.' && prefix[len(prefix)-1] != '.' && !strings.Contains(prefix, "..")
+}
 
 // ValidateAddr checks whether addr is permitted for outbound peer dialing.
 // IPv4-mapped IPv6 addresses are unmapped before evaluation.
@@ -99,6 +116,11 @@ func newSSRFDialContext(
 		var addrs []netip.Addr
 		if parsed, parseErr := netip.ParseAddr(host); parseErr == nil {
 			addrs = []netip.Addr{parsed}
+		} else if isLocalhostName(host) {
+			if !allowPrivatePeers {
+				return nil, fmt.Errorf("%w: %s", ErrBlockedAddress, host)
+			}
+			addrs = []netip.Addr{ipv4Loopback, ipv6Loopback}
 		} else {
 			addrs, err = lookupIP(ctx, "ip", host)
 			if err != nil {
