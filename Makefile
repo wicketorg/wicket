@@ -1,4 +1,4 @@
-.PHONY: gen lint test test-e2e build dev-backend dev-frontend
+.PHONY: gen lint test test-e2e build dev-certs dev-backend dev-frontend dev-instance dev-reset
 
 gen:
 	go tool buf generate
@@ -22,17 +22,30 @@ build:
 	CGO_ENABLED=0 go build -o bin/wicket ./cmd/wicket
 
 DEV_CERT_DIR := data/dev-certs
-DEV_CERT := $(DEV_CERT_DIR)/localhost.pem
-DEV_KEY := $(DEV_CERT_DIR)/localhost-key.pem
+DEV_CERT := $(DEV_CERT_DIR)/wildcard-localhost.pem
+DEV_KEY := $(DEV_CERT_DIR)/wildcard-localhost-key.pem
 WICKET_PUBLIC_URL ?= https://localhost:5173
+NAME =
+PORT =
+
+dev-certs:
+	@if [ ! -f "$(DEV_CERT)" ] || [ ! -f "$(DEV_KEY)" ]; then \
+		command -v mkcert >/dev/null 2>&1 || { echo "mkcert is required for local dev HTTPS (run 'mise install' or install mkcert, then 'mkcert -install')" >&2; exit 1; }; \
+		mkdir -p "$(DEV_CERT_DIR)"; \
+		mkcert -cert-file "$(DEV_CERT)" -key-file "$(DEV_KEY)" localhost "*.localhost" 127.0.0.1 ::1; \
+	fi
 
 dev-backend:
 	WICKET_PUBLIC_URL="$(WICKET_PUBLIC_URL)" WICKET_ALLOW_PRIVATE_PEERS="$${WICKET_ALLOW_PRIVATE_PEERS:-true}" go run ./cmd/wicket
 
-dev-frontend:
-	@if [ ! -f "$(DEV_CERT)" ] || [ ! -f "$(DEV_KEY)" ]; then \
-		command -v mkcert >/dev/null 2>&1 || { echo "mkcert is required for make dev-frontend (run 'mise install' or install mkcert, then 'mkcert -install')" >&2; exit 1; }; \
-		mkdir -p "$(DEV_CERT_DIR)"; \
-		mkcert -cert-file "$(DEV_CERT)" -key-file "$(DEV_KEY)" localhost 127.0.0.1 ::1; \
-	fi
+dev-frontend: dev-certs
 	cd web && VITE_TLS_CERT="../$(DEV_CERT)" VITE_TLS_KEY="../$(DEV_KEY)" node --run dev
+
+dev-instance: export WICKET_DEV_NAME := $(value NAME)
+dev-instance: export WICKET_DEV_PORT := $(value PORT)
+dev-instance: dev-certs
+	@sh scripts/dev-instance.sh start "$(DEV_CERT)" "$(DEV_KEY)"
+
+dev-reset: export WICKET_DEV_NAME := $(value NAME)
+dev-reset:
+	@sh scripts/dev-instance.sh reset

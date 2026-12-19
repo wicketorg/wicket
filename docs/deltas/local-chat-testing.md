@@ -116,7 +116,7 @@ Not relevant: local-only developer testing workflow for manual 1-on-1 chat, with
 - [x] 1. Resolve `*.localhost` peers to loopback when `--allow-private-peers` is enabled (MR)
   - Done when: peer dialing resolves `localhost` and `*.localhost` (case-insensitive, with or without a trailing dot) directly to `127.0.0.1`, `::1` before `lookupIP` when `AllowPrivatePeers` is true, rejects them with `ErrBlockedAddress` when `AllowPrivatePeers` is false, and unit tests cover all cases (story 3).
   - Checks: `make gen && make lint && make test`
-- [ ] 2. Add multi-instance local dev targets, wildcard `*.localhost` certs, and docs (MR)
+- [x] 2. Add multi-instance local dev targets, wildcard `*.localhost` certs, and docs (MR)
   - Needs: 1
   - Done when: `make dev-instance NAME=<name> [PORT=<port>]` validates `NAME` and `PORT`, binds `127.0.0.1:<port>`, starts an isolated HTTPS Wicket server on `https://<name>.localhost:<port>` using the shared `mkcert` wildcard cert, auto-assigns and persists a stable port in `data/dev/<name>/port` (starting at `8441`, avoiding ports in use on `127.0.0.1` or claimed by other instances), builds the SPA when `web/dist/index.html` is missing, persists state in `data/dev/<name>/`, and prints the instance URL and first-run setup token; `make dev-reset [NAME=<name>]` validates `NAME` and wipes one or all dev instances while keeping certs; `make dev-frontend` uses the shared wildcard cert so a Vite HMR instance (`https://localhost:5173` or `https://<name>.localhost:5173` via `WICKET_PUBLIC_URL`) can talk to `dev-instance` peers; `README.md` documents the workflow (stories 1, 2, 4, 5, 6).
   - Checks: `make gen && make lint && make test && make build`
