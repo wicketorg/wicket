@@ -43,4 +43,36 @@ describe("AppShell", () => {
       expect(brandName).toHaveAttribute("translate", "no");
     }
   });
+
+  it("applies viewport-locked flex layout only on chat thread routes", () => {
+    const { container: chatsContainer, unmount } = render(
+      <MemoryRouter initialEntries={["/chats"]}>
+        <AppShell>
+          <h1>Chats</h1>
+        </AppShell>
+      </MemoryRouter>,
+    );
+
+    const chatsRoot = chatsContainer.firstElementChild;
+    const chatsMain = screen.getByRole("main");
+    expect(chatsRoot).toHaveClass("min-h-dvh");
+    expect(chatsRoot).not.toHaveClass("h-dvh", "overflow-hidden");
+    expect(chatsMain).not.toHaveClass("min-h-0");
+
+    unmount();
+
+    const { container: chatContainer } = render(
+      <MemoryRouter initialEntries={["/chat/conv-1"]}>
+        <AppShell>
+          <div>Thread</div>
+        </AppShell>
+      </MemoryRouter>,
+    );
+
+    const chatRoot = chatContainer.firstElementChild;
+    const chatMain = screen.getByRole("main");
+    expect(chatRoot).toHaveClass("h-dvh", "overflow-hidden");
+    expect(chatRoot).not.toHaveClass("min-h-dvh");
+    expect(chatMain).toHaveClass("flex", "min-h-0", "flex-col");
+  });
 });

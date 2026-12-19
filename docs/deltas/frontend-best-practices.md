@@ -92,7 +92,7 @@ Not relevant: no new libraries, frameworks, or build tools are introduced.
 - [x] 4. Contacts and Settings state and UX improvements (MR)
   - Done when: revoking a pending invite uses inline confirmation (`Confirm revoke` / `Cancel`); Settings display name uses nullable `draftName` and updates the React Query profile cache before clearing `draftName` on save so no stale name flashes; both pages add input `name`/`autoComplete`, `translate="no"` on URLs/codes/keys, `tabular-nums` on timestamps, `:focus-visible` rings, and Unicode ellipsis (`…`), with updated tests (stories 3, 4, 5).
   - Checks: `make lint && make test`
-- [ ] 5. Chats and Chat thread architecture, rendering, and scroll (MR)
+- [x] 5. Chats and Chat thread architecture, rendering, and scroll (MR)
   - Needs: 1, 2
   - Done when: `ChatsPage` uses `role="status"` with `…`, `:focus-visible` rings, and `tabular-nums` timestamps; `ChatPage` keys `<ChatThread>` by `conversationId` without `useEffect` reset, selects existing `Contact` references via React Query `select`, applies `content-visibility: auto` with `contain-intrinsic-block-size: auto 72px` and an `aria-live` message log, uses route-scoped `h-dvh overflow-hidden` in the app shell with `flex-1 min-h-0` and `overscroll-contain` on the message pane, auto-scrolls only on initial load, after sending, or within 96 px of the bottom, and uses `name`/`autoComplete`, `translate="no"`, `tabular-nums`, `:focus-visible` rings, and `…` (stories 2, 3, 5).
   - Checks: `make lint && make test`

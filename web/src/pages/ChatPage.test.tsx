@@ -1,8 +1,16 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { describe, expect, it, vi } from "vitest";
 import {
   ContactSchema,
   ConversationSchema,
@@ -14,7 +22,10 @@ import {
   RetryMessageResponseSchema,
   SendMessageResponseSchema,
 } from "../gen/wicket/v1/client_pb";
+import { ApiProvider } from "../lib/api";
+import { upsertMessageInCache } from "../lib/messages";
 import { createMockClients, renderApp } from "../test/mockClients";
+import { ChatPage } from "./ChatPage";
 
 function makeConversation(id = "conv-1", displayName = "Bob") {
   return create(ConversationSchema, {
@@ -343,5 +354,231 @@ describe("ChatPage", () => {
     expect(
       screen.queryByRole("textbox", { name: /message/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("exposes an accessible live message log, message-item styling, and input attributes", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [makeConversation("conv-1", "Bob")],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-1",
+            conversationId: "conv-1",
+            direction: MessageDirection.INCOMING,
+            body: "Hello Bob",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000100000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/conv-1");
+
+    const log = await screen.findByRole("log", { name: /messages/i });
+    expect(log).toHaveAttribute("aria-live", "polite");
+
+    const item = await screen.findByRole("listitem");
+    expect(item).toHaveClass("message-item");
+
+    const peerUrl = screen.getByText("https://bob.example.com");
+    expect(peerUrl).toHaveAttribute("translate", "no");
+
+    const composer = screen.getByRole("textbox", { name: /message/i });
+    expect(composer).toHaveAttribute("name", "message");
+    expect(composer).toHaveAttribute("autocomplete", "off");
+    expect(composer).toHaveAttribute("placeholder", "Write a message…");
+  });
+
+  it("resets local draft state when navigating directly to a different conversation", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          makeConversation("conv-1", "Bob"),
+          makeConversation("conv-2", "Carol"),
+        ],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, { messages: [], hasMore: false }),
+    );
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiProvider clients={clients}>
+          <MemoryRouter initialEntries={["/chat/conv-1"]}>
+            <Link to="/chat/conv-2">Switch to Carol</Link>
+            <Routes>
+              <Route path="/chat/:conversationId" element={<ChatPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ApiProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Bob" }),
+    ).toBeInTheDocument();
+
+    const composer = screen.getByRole("textbox", { name: /message/i });
+    await user.type(composer, "Unsent draft for Bob");
+    expect(composer).toHaveValue("Unsent draft for Bob");
+
+    await user.click(screen.getByRole("link", { name: /switch to carol/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Carol" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /message/i })).toHaveValue("");
+  });
+
+  it("auto-scrolls on initial load, when near bottom, or after sending, but not when scrolled up", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    try {
+      client.listConversations.mockResolvedValue(
+        create(ListConversationsResponseSchema, {
+          conversations: [makeConversation("conv-1", "Bob")],
+        }),
+      );
+      client.listMessages.mockResolvedValue(
+        create(ListMessagesResponseSchema, {
+          messages: [
+            create(MessageSchema, {
+              id: "msg-1",
+              conversationId: "conv-1",
+              direction: MessageDirection.INCOMING,
+              body: "Initial message",
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000100000n,
+            }),
+          ],
+          hasMore: false,
+        }),
+      );
+      client.sendMessage.mockResolvedValue(
+        create(SendMessageResponseSchema, {
+          message: create(MessageSchema, {
+            id: "msg-3",
+            conversationId: "conv-1",
+            direction: MessageDirection.OUTGOING,
+            body: "My reply",
+            status: MessageStatus.PENDING,
+            createdAtUnixMs: 1700000300000n,
+          }),
+        }),
+      );
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ApiProvider clients={clients}>
+            <MemoryRouter initialEntries={["/chat/conv-1"]}>
+              <Routes>
+                <Route path="/chat/:conversationId" element={<ChatPage />} />
+              </Routes>
+            </MemoryRouter>
+          </ApiProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText("Initial message")).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+
+      const log = screen.getByRole("log", { name: /messages/i });
+      const scrollPane = log.parentElement;
+      expect(scrollPane).not.toBeNull();
+      if (!scrollPane) {
+        return;
+      }
+
+      // Simulate scrolling up far from the bottom (distance = 500 > 96).
+      Object.defineProperty(scrollPane, "scrollHeight", {
+        configurable: true,
+        value: 1000,
+      });
+      Object.defineProperty(scrollPane, "clientHeight", {
+        configurable: true,
+        value: 400,
+      });
+      Object.defineProperty(scrollPane, "scrollTop", {
+        configurable: true,
+        writable: true,
+        value: 100,
+      });
+      fireEvent.scroll(scrollPane);
+
+      // Incoming message while scrolled up must not hijack scroll position.
+      act(() => {
+        upsertMessageInCache(
+          queryClient,
+          create(MessageSchema, {
+            id: "msg-2",
+            conversationId: "conv-1",
+            direction: MessageDirection.INCOMING,
+            body: "Incoming while reading history",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000200000n,
+          }),
+        );
+      });
+
+      expect(
+        await screen.findByText("Incoming while reading history"),
+      ).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+
+      // Sending a message while scrolled up should scroll to the bottom.
+      const composer = screen.getByRole("textbox", { name: /message/i });
+      await user.type(composer, "My reply{Enter}");
+
+      expect(await screen.findByText("My reply")).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+
+      // Scroll near the bottom (distance = 80 <= 96): incoming message should scroll.
+      scrollPane.scrollTop = 520;
+      fireEvent.scroll(scrollPane);
+
+      act(() => {
+        upsertMessageInCache(
+          queryClient,
+          create(MessageSchema, {
+            id: "msg-4",
+            conversationId: "conv-1",
+            direction: MessageDirection.INCOMING,
+            body: "Incoming near bottom",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000400000n,
+          }),
+        );
+      });
+
+      expect(
+        await screen.findByText("Incoming near bottom"),
+      ).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

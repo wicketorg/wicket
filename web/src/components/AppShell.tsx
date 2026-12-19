@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { NavLink } from "react-router";
+import { NavLink, useMatch } from "react-router";
 
 interface NavItem {
   to: string;
@@ -71,8 +71,14 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const isChatRoute = useMatch("/chat/:conversationId") !== null;
+
   return (
-    <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900 md:flex-row dark:bg-slate-950 dark:text-slate-100">
+    <div
+      className={`flex flex-col bg-slate-50 text-slate-900 md:flex-row dark:bg-slate-950 dark:text-slate-100 ${
+        isChatRoute ? "h-dvh overflow-hidden" : "min-h-dvh"
+      }`}
+    >
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-teal-700 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
@@ -112,7 +118,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
       </aside>
 
-      <header className="safe-pt sticky top-0 z-20 flex items-center gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95">
+      <header className="safe-pt sticky top-0 z-20 flex shrink-0 items-center gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95">
         <span
           aria-hidden="true"
           className="flex h-7 w-7 items-center justify-center rounded-md bg-teal-700 text-xs font-bold text-white"
@@ -127,7 +133,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main
         id="main-content"
         tabIndex={-1}
-        className="mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-24 focus:outline-none md:px-8 md:py-8 md:pb-8"
+        className={`mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-24 focus:outline-none md:px-8 md:py-8 md:pb-8 ${
+          isChatRoute ? "flex min-h-0 flex-col" : ""
+        }`}
       >
         {children}
       </main>
