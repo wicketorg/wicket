@@ -1,12 +1,12 @@
 .PHONY: gen lint test test-e2e build dev
 
 gen:
-	buf generate
+	go tool buf generate
 	@if [ -f sqlc.yaml ]; then go tool sqlc generate; fi
 
 lint:
-	buf lint
-	golangci-lint run --build-tags=e2e ./...
+	go tool buf lint
+	go tool golangci-lint run --build-tags=e2e ./...
 	cd web && node --run lint
 
 test:

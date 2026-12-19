@@ -6,7 +6,7 @@ There is no central directory or discovery mechanism. Participants exchange sing
 
 ## Local build and run
 
-Requirements: Go 1.27+ and Node.js 22+.
+Requirements: Go 1.27+ and Node.js 26+ (or run `mise install` with `mise.toml`). Go dev tools (`buf`, `golangci-lint`, `sqlc`, and protobuf plugins) are managed via `go.mod` `tool` directives.
 
 Build the frontend and static Go binary:
 
