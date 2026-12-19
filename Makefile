@@ -28,6 +28,8 @@ WICKET_PUBLIC_URL ?= https://localhost:5173
 NAME =
 PORT =
 
+# Use a two-label wildcard (*.wicket.localhost) because Chromium rejects
+# single-label wildcard SANs like *.localhost.
 dev-certs:
 	@if [ ! -f "$(DEV_CERT)" ] || [ ! -f "$(DEV_KEY)" ]; then \
 		command -v mkcert >/dev/null 2>&1 || { echo "mkcert is required for local dev HTTPS (run 'mise install' or install mkcert, then 'mkcert -install')" >&2; exit 1; }; \
