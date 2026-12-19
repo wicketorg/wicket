@@ -6,7 +6,7 @@ import {
 } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-web";
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, use } from "react";
 import { AuthService } from "../gen/wicket/v1/auth_pb";
 import { ClientService } from "../gen/wicket/v1/client_pb";
 import { isUnauthenticatedError } from "./errors";
@@ -97,11 +97,11 @@ export function ApiProvider({
   clients: WicketClients;
   children: ReactNode;
 }) {
-  return <ApiContext.Provider value={clients}>{children}</ApiContext.Provider>;
+  return <ApiContext value={clients}>{children}</ApiContext>;
 }
 
 export function useWicketClients(): WicketClients {
-  const ctx = useContext(ApiContext);
+  const ctx = use(ApiContext);
   if (!ctx) {
     throw new Error("useWicketClients must be used inside ApiProvider");
   }

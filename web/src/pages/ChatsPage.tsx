@@ -40,8 +40,11 @@ export function ChatsPage() {
       </div>
 
       {conversationsQuery.isLoading ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-          Loading conversations...
+        <div
+          role="status"
+          className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500 shadow-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+        >
+          Loading conversations…
         </div>
       ) : conversationsQuery.isError ? (
         <div
@@ -57,7 +60,7 @@ export function ChatsPage() {
           <button
             type="button"
             onClick={() => void conversationsQuery.refetch()}
-            className="mt-3 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+            className="mt-3 rounded-lg bg-red-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-red-950"
           >
             Try again
           </button>
@@ -70,7 +73,7 @@ export function ChatsPage() {
           </p>
           <Link
             to="/contacts"
-            className="mt-3 inline-flex rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800"
+            className="mt-3 inline-flex rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
           >
             Go to Contacts
           </Link>
@@ -93,7 +96,7 @@ export function ChatsPage() {
               <li key={conv.id}>
                 <Link
                   to={`/chat/${conv.id}`}
-                  className="flex items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                  className="flex items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 dark:hover:bg-slate-800/60 dark:focus-visible:ring-teal-400"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
@@ -101,7 +104,7 @@ export function ChatsPage() {
                         {peerName}
                       </span>
                       {timestampMs > 0n ? (
-                        <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400">
                           {formatTimestamp(timestampMs)}
                         </span>
                       ) : null}

@@ -109,10 +109,12 @@ export function useEventStream(options: EventStreamOptions = {}): void {
   const queryClient = useQueryClient();
 
   const onUnauthenticatedRef = useRef(onUnauthenticated);
-  onUnauthenticatedRef.current = onUnauthenticated;
-
   const waitRef = useRef(wait);
-  waitRef.current = wait;
+
+  useEffect(() => {
+    onUnauthenticatedRef.current = onUnauthenticated;
+    waitRef.current = wait;
+  }, [onUnauthenticated, wait]);
 
   useEffect(() => {
     if (!enabled) {

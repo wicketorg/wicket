@@ -5,7 +5,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import {
+  Component,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useState,
+} from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AppShell } from "./components/AppShell";
 import {
@@ -22,12 +29,87 @@ import {
 } from "./lib/api";
 import { formatConnectError } from "./lib/errors";
 import { type EventStreamOptions, useEventStream } from "./lib/events";
-import { ChatPage } from "./pages/ChatPage";
-import { ChatsPage } from "./pages/ChatsPage";
-import { ContactsPage } from "./pages/ContactsPage";
-import { LoginPage } from "./pages/LoginPage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { SetupPage } from "./pages/SetupPage";
+
+const ChatPage = lazy(() =>
+  import("./pages/ChatPage").then((m) => ({ default: m.ChatPage })),
+);
+const ChatsPage = lazy(() =>
+  import("./pages/ChatsPage").then((m) => ({ default: m.ChatsPage })),
+);
+const ContactsPage = lazy(() =>
+  import("./pages/ContactsPage").then((m) => ({ default: m.ContactsPage })),
+);
+const LoginPage = lazy(() =>
+  import("./pages/LoginPage").then((m) => ({ default: m.LoginPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+const SetupPage = lazy(() =>
+  import("./pages/SetupPage").then((m) => ({ default: m.SetupPage })),
+);
+
+export interface RouteErrorBoundaryProps {
+  children: ReactNode;
+  onReload?: () => void;
+}
+
+interface RouteErrorBoundaryState {
+  hasError: boolean;
+}
+
+export class RouteErrorBoundary extends Component<
+  RouteErrorBoundaryProps,
+  RouteErrorBoundaryState
+> {
+  state: RouteErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): RouteErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      const handleReload =
+        this.props.onReload ?? (() => window.location.reload());
+      return (
+        <div className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 dark:bg-slate-950">
+          <main className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div role="alert">
+              <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                Unable to load page
+              </h1>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+                Wicket may have been updated since this tab was opened. Reload
+                to get the latest version.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleReload}
+              className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+            >
+              Reload app
+            </button>
+          </main>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
+function LoadingScreen() {
+  return (
+    <div
+      role="status"
+      className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 text-sm text-slate-600 dark:bg-slate-950 dark:text-slate-400"
+    >
+      Loading Wicket…
+    </div>
+  );
+}
 
 type AppEventStreamOptions = Pick<
   EventStreamOptions,
@@ -94,11 +176,7 @@ function AuthGate({
   });
 
   if (authStatusQuery.isLoading) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center bg-slate-50 px-4 text-sm text-slate-600 dark:bg-slate-950 dark:text-slate-400">
-        Loading Wicket...
-      </div>
-    );
+    return <LoadingScreen />;
   }
 
   if (authStatusQuery.isError || !authStatusQuery.data) {
@@ -117,7 +195,7 @@ function AuthGate({
           <button
             type="button"
             onClick={() => void authStatusQuery.refetch()}
-            className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            className="mt-4 rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
           >
             Try again
           </button>
@@ -182,7 +260,11 @@ export function WicketApp({
   return (
     <ApiProvider clients={clients}>
       <QueryClientProvider client={queryClient}>
-        <AuthGate eventStreamOptions={eventStreamOptions} />
+        <RouteErrorBoundary>
+          <Suspense fallback={<LoadingScreen />}>
+            <AuthGate eventStreamOptions={eventStreamOptions} />
+          </Suspense>
+        </RouteErrorBoundary>
       </QueryClientProvider>
     </ApiProvider>
   );

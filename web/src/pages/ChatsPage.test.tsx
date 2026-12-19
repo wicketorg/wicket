@@ -13,6 +13,19 @@ import {
 import { createMockClients, renderApp } from "../test/mockClients";
 
 describe("ChatsPage", () => {
+  it("announces loading state with role=status and a Unicode ellipsis", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockImplementation(() => new Promise(() => {}));
+
+    renderApp(clients, "/chats");
+
+    expect(await screen.findByText("Loading conversations…")).toHaveAttribute(
+      "role",
+      "status",
+    );
+  });
+
   it("renders a clean empty state with a link to Contacts", async () => {
     const { clients } = createMockClients();
 

@@ -116,6 +116,26 @@ describe("ContactsPage", () => {
     }
     await user.click(firstRevoke);
 
+    expect(
+      screen.getByRole("button", { name: /confirm revoke/i }),
+    ).toBeInTheDocument();
+    expect(client.revokeInvite).not.toHaveBeenCalled();
+
+    // Canceling does not revoke
+    await user.click(screen.getByRole("button", { name: /^cancel$/i }));
+    expect(
+      screen.queryByRole("button", { name: /confirm revoke/i }),
+    ).not.toBeInTheDocument();
+    expect(client.revokeInvite).not.toHaveBeenCalled();
+
+    // Confirming revokes the invite
+    const retryRevoke = screen.getAllByRole("button", { name: /^revoke$/i })[0];
+    if (!retryRevoke) {
+      throw new Error("expected revoke button after cancel");
+    }
+    await user.click(retryRevoke);
+    await user.click(screen.getByRole("button", { name: /confirm revoke/i }));
+
     await waitFor(() => {
       expect(client.revokeInvite).toHaveBeenCalledWith({ id: "inv-new" });
       expect(
@@ -124,7 +144,7 @@ describe("ContactsPage", () => {
     });
   });
 
-  it("shows Connecting to <host>..., displays plain-English errors, and navigates straight into chat on success", async () => {
+  it("shows Connecting to <host>…, displays plain-English errors, and navigates straight into chat on success", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
 
@@ -165,7 +185,7 @@ describe("ContactsPage", () => {
     await user.click(screen.getByRole("button", { name: /^add contact$/i }));
 
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Connecting to bob.example.com:8443...",
+      "Connecting to bob.example.com:8443…",
     );
 
     const contact = create(ContactSchema, {

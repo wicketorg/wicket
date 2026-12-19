@@ -1,9 +1,13 @@
 import { create } from "@bufbuild/protobuf";
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { useNavigate } from "react-router";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
+import {
+  type GetProfileResponse,
+  GetProfileResponseSchema,
+} from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
 import {
@@ -26,7 +30,7 @@ export function SettingsPage() {
     queryFn: () => client.listPasskeys({}),
   });
 
-  const [displayName, setDisplayName] = useState("");
+  const [draftName, setDraftName] = useState<string | null>(null);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
 
@@ -35,17 +39,22 @@ export function SettingsPage() {
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (profileQuery.data?.displayName !== undefined) {
-      setDisplayName(profileQuery.data.displayName);
-    }
-  }, [profileQuery.data?.displayName]);
+  const displayName = draftName ?? profileQuery.data?.displayName ?? "";
 
   const updateNameMutation = useMutation({
     mutationFn: (name: string) =>
       client.updateDisplayName({ displayName: name }),
     onSuccess: async (resp) => {
-      setDisplayName(resp.displayName);
+      queryClient.setQueryData<GetProfileResponse>(
+        queryKeys.profile,
+        (previous) =>
+          previous
+            ? { ...previous, displayName: resp.displayName }
+            : create(GetProfileResponseSchema, {
+                displayName: resp.displayName,
+              }),
+      );
+      setDraftName(null);
       setProfileError(null);
       setProfileNotice("Display name updated.");
       await queryClient.invalidateQueries({ queryKey: queryKeys.profile });
@@ -158,7 +167,7 @@ export function SettingsPage() {
         </h2>
 
         {profileQuery.isLoading ? (
-          <p className="mt-3 text-sm text-slate-500">Loading profile...</p>
+          <p className="mt-3 text-sm text-slate-500">Loading profile…</p>
         ) : profileQuery.isError ? (
           <div
             role="alert"
@@ -181,19 +190,21 @@ export function SettingsPage() {
                 </label>
                 <input
                   id="profile-display-name"
+                  name="displayName"
                   type="text"
+                  autoComplete="name"
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => setDraftName(e.target.value)}
                   disabled={updateNameMutation.isPending}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
                 />
               </div>
               <button
                 type="submit"
                 disabled={updateNameMutation.isPending}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+                className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
               >
-                {updateNameMutation.isPending ? "Saving..." : "Save"}
+                {updateNameMutation.isPending ? "Saving…" : "Save"}
               </button>
             </form>
 
@@ -221,7 +232,10 @@ export function SettingsPage() {
                   <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
                     Server URL
                   </dt>
-                  <dd className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200">
+                  <dd
+                    translate="no"
+                    className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200"
+                  >
                     {profileQuery.data.publicUrl || "-"}
                   </dd>
                 </div>
@@ -229,7 +243,10 @@ export function SettingsPage() {
                   <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
                     Identity key fingerprint
                   </dt>
-                  <dd className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200">
+                  <dd
+                    translate="no"
+                    className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200"
+                  >
                     {profileQuery.data.keyId || "-"}
                   </dd>
                 </div>
@@ -263,21 +280,23 @@ export function SettingsPage() {
             </label>
             <input
               id="new-passkey-label"
+              name="passkeyName"
               type="text"
+              autoComplete="off"
               value={newPasskeyName}
               onChange={(e) => setNewPasskeyName(e.target.value)}
               disabled={addPasskeyMutation.isPending}
               placeholder="e.g. Work laptop"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
             />
           </div>
           <button
             type="submit"
             disabled={addPasskeyMutation.isPending}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
           >
             {addPasskeyMutation.isPending
-              ? "Waiting for passkey..."
+              ? "Waiting for passkey…"
               : "Add passkey"}
           </button>
         </form>
@@ -301,7 +320,7 @@ export function SettingsPage() {
         ) : null}
 
         {passkeysQuery.isLoading ? (
-          <p className="mt-4 text-sm text-slate-500">Loading passkeys...</p>
+          <p className="mt-4 text-sm text-slate-500">Loading passkeys…</p>
         ) : passkeysQuery.isError ? (
           <div
             role="alert"
@@ -334,7 +353,7 @@ export function SettingsPage() {
                       <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                         {pk.name || "Passkey"}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                      <p className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
                         Added {formatTimestamp(pk.createdAtUnixMs)} - Last used{" "}
                         {formatTimestamp(pk.lastUsedAtUnixMs)}
                       </p>
@@ -346,15 +365,15 @@ export function SettingsPage() {
                             type="button"
                             onClick={() => deletePasskeyMutation.mutate(pk.id)}
                             disabled={isDeletingThis}
-                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
                           >
-                            {isDeletingThis ? "Deleting..." : "Confirm delete"}
+                            {isDeletingThis ? "Deleting…" : "Confirm delete"}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
                             disabled={isDeletingThis}
-                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
                           >
                             Cancel
                           </button>
@@ -375,7 +394,7 @@ export function SettingsPage() {
                               ? "Cannot delete your last remaining passkey"
                               : `Delete ${pk.name || "Passkey"}`
                           }
-                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
                         >
                           Delete
                         </button>
@@ -403,9 +422,9 @@ export function SettingsPage() {
             type="button"
             onClick={() => logoutMutation.mutate()}
             disabled={logoutMutation.isPending}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
           >
-            {logoutMutation.isPending ? "Signing out..." : "Sign out"}
+            {logoutMutation.isPending ? "Signing out…" : "Sign out"}
           </button>
         </div>
         {logoutMutation.isError ? (

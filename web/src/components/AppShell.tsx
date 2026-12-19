@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { NavLink } from "react-router";
+import { NavLink, useMatch } from "react-router";
 
 interface NavItem {
   to: string;
@@ -71,14 +71,32 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const isChatRoute = useMatch("/chat/:conversationId") !== null;
+
   return (
-    <div className="flex min-h-dvh flex-col bg-slate-50 text-slate-900 md:flex-row dark:bg-slate-950 dark:text-slate-100">
+    <div
+      className={`flex flex-col bg-slate-50 text-slate-900 md:flex-row dark:bg-slate-950 dark:text-slate-100 ${
+        isChatRoute ? "h-dvh overflow-hidden" : "min-h-dvh"
+      }`}
+    >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-teal-700 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
+      >
+        Skip to main content
+      </a>
+
       <aside className="hidden w-60 shrink-0 border-r border-slate-200 bg-white md:flex md:flex-col dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2.5 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white">
+          <span
+            aria-hidden="true"
+            className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white"
+          >
             W
           </span>
-          <span className="text-lg font-semibold tracking-tight">Wicket</span>
+          <span translate="no" className="text-lg font-semibold tracking-tight">
+            Wicket
+          </span>
         </div>
         <nav aria-label="Primary" className="flex flex-1 flex-col gap-1 p-3">
           {NAV_ITEMS.map((item) => (
@@ -86,7 +104,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               key={item.to}
               to={item.to}
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900 ${
                   isActive
                     ? "bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
@@ -100,14 +118,25 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
       </aside>
 
-      <header className="safe-pt sticky top-0 z-20 flex items-center gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95">
-        <span className="flex h-7 w-7 items-center justify-center rounded-md bg-teal-700 text-xs font-bold text-white">
+      <header className="safe-pt sticky top-0 z-20 flex shrink-0 items-center gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95">
+        <span
+          aria-hidden="true"
+          className="flex h-7 w-7 items-center justify-center rounded-md bg-teal-700 text-xs font-bold text-white"
+        >
           W
         </span>
-        <span className="text-base font-semibold tracking-tight">Wicket</span>
+        <span translate="no" className="text-base font-semibold tracking-tight">
+          Wicket
+        </span>
       </header>
 
-      <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-24 md:px-8 md:py-8 md:pb-8">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-24 focus:outline-none md:px-8 md:py-8 md:pb-8 ${
+          isChatRoute ? "flex min-h-0 flex-col" : ""
+        }`}
+      >
         {children}
       </main>
 
@@ -120,7 +149,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={item.to}
             to={item.to}
             className={({ isActive }) =>
-              `flex flex-1 flex-col items-center justify-center gap-1 py-2.5 text-xs font-medium transition-colors ${
+              `flex flex-1 flex-col items-center justify-center gap-1 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 dark:focus-visible:ring-teal-400 ${
                 isActive
                   ? "text-teal-700 dark:text-teal-300"
                   : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
