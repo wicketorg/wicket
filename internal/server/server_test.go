@@ -186,6 +186,8 @@ func TestHTTPRoutesInviteHealthzSPAAndRPCIsolation(t *testing.T) {
 	})
 
 	t.Run("GET and HEAD /invite", func(t *testing.T) {
+		const wantCSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			req, err := http.NewRequestWithContext(t.Context(), method, baseURL+"/invite", http.NoBody)
 			if err != nil {
@@ -204,11 +206,37 @@ func TestHTTPRoutesInviteHealthzSPAAndRPCIsolation(t *testing.T) {
 			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 				t.Fatalf("%s /invite Content-Type = %q, want text/html", method, ct)
 			}
+			if csp := resp.Header.Get("Content-Security-Policy"); csp != wantCSP {
+				t.Fatalf("%s /invite Content-Security-Policy = %q, want %q", method, csp, wantCSP)
+			}
 			if method == http.MethodGet {
 				html := string(body)
-				for _, want := range []string{"window.location.hash", "Add Contact", "Copy invite code", "missing or malformed"} {
+				for _, want := range []string{
+					"window.location.hash",
+					"Add Contact",
+					"Copy invite code",
+					"missing or malformed",
+					"--wk-bg: #FFFFFF",
+					"--wk-side: #F2F6F9",
+					"--wk-own: #23709B",
+					"--wk-bg: #0C151B",
+					"--wk-accent: #72B3DD",
+					`<meta name="theme-color" content="#F2F6F9" media="(prefers-color-scheme: light)">`,
+					`<meta name="theme-color" content="#0C151B" media="(prefers-color-scheme: dark)">`,
+					`viewBox="0 0 97.440 62.340"`,
+					`fill="currentColor"`,
+					`aria-hidden="true"`,
+					`<span class="wordmark" translate="no">wicket</span>`,
+					"min-height: 44px",
+					":focus-visible",
+				} {
 					if !strings.Contains(html, want) {
 						t.Fatalf("GET /invite missing %q", want)
+					}
+				}
+				for _, forbidden := range []string{"<link ", "<img ", "<script src=", "@import", "url("} {
+					if strings.Contains(html, forbidden) {
+						t.Fatalf("GET /invite must not contain external asset reference %q", forbidden)
 					}
 				}
 			}

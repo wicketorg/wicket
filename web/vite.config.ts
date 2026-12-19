@@ -31,7 +31,13 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["icon.svg", "pwa-192x192.png", "pwa-512x512.png"],
+      includeAssets: [
+        "icon.svg",
+        "pwa-192x192.png",
+        "pwa-512x512.png",
+        "pwa-maskable-512x512.png",
+        "IBM-Plex-LICENSE.txt",
+      ],
       manifest: {
         name: "Wicket",
         short_name: "Wicket",
@@ -39,8 +45,8 @@ export default defineConfig({
         display: "standalone",
         start_url: "/",
         scope: "/",
-        theme_color: "#f8fafc",
-        background_color: "#f8fafc",
+        theme_color: "#F2F6F9",
+        background_color: "#FFFFFF",
         icons: [
           {
             src: "/pwa-192x192.png",
@@ -53,7 +59,7 @@ export default defineConfig({
             type: "image/png",
           },
           {
-            src: "/pwa-512x512.png",
+            src: "/pwa-maskable-512x512.png",
             sizes: "512x512",
             type: "image/png",
             purpose: "maskable",
@@ -66,6 +72,7 @@ export default defineConfig({
         ],
       },
       workbox: {
+        globPatterns: ["**/*.{js,css,html,woff2}"],
         navigateFallback: "/index.html",
         navigateFallbackDenylist: [
           /^\/wicket\.v1\./,

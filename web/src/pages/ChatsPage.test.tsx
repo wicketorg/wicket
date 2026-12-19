@@ -1,10 +1,12 @@
 import { create } from "@bufbuild/protobuf";
-import { screen } from "@testing-library/react";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ContactSchema,
   ConversationSchema,
+  GetProfileResponseSchema,
   ListConversationsResponseSchema,
   MessageDirection,
   MessageSchema,
@@ -12,7 +14,39 @@ import {
 } from "../gen/wicket/v1/client_pb";
 import { createMockClients, renderApp } from "../test/mockClients";
 
+function mockDesktopViewport(matches: boolean): () => void {
+  const original = window.matchMedia;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+  return () => {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: original,
+    });
+  };
+}
+
 describe("ChatsPage", () => {
+  let restoreViewport: (() => void) | undefined;
+
+  afterEach(() => {
+    restoreViewport?.();
+    restoreViewport = undefined;
+  });
+
   it("announces loading state with role=status and a Unicode ellipsis", async () => {
     const { clients, client } = createMockClients();
 
@@ -26,16 +60,100 @@ describe("ChatsPage", () => {
     );
   });
 
-  it("renders a clean empty state with a link to Contacts", async () => {
-    const { clients } = createMockClients();
+  it("renders an error alert and retries loading conversations", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.listConversations
+      .mockRejectedValueOnce(
+        new ConnectError("offline", Code.FailedPrecondition),
+      )
+      .mockResolvedValueOnce(
+        create(ListConversationsResponseSchema, { conversations: [] }),
+      );
 
     renderApp(clients, "/chats");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/offline/i);
+
+    await user.click(screen.getByRole("button", { name: /try again/i }));
 
     expect(
       await screen.findByText(/no conversations yet/i),
     ).toBeInTheDocument();
+  });
+
+  it("renders mobile empty state, header actions, server footer, and visible main landmark", async () => {
+    restoreViewport = mockDesktopViewport(false);
+    const { clients, client } = createMockClients();
+
+    client.getProfile.mockResolvedValue(
+      create(GetProfileResponseSchema, {
+        displayName: "Alice",
+        publicUrl: "https://alice.example.com",
+        keyId: "key-fp-1",
+      }),
+    );
+
+    renderApp(clients, "/chats");
+
+    const main = await screen.findByRole("main");
+    expect(main).toHaveAttribute("id", "main-content");
+    expect(main).not.toHaveClass("hidden");
+
+    const heading = await within(main).findByRole("heading", {
+      level: 1,
+      name: "Chats",
+    });
+    const mobileHeader = heading.closest("header");
+    expect(mobileHeader).not.toBeNull();
+    if (mobileHeader) {
+      expect(
+        within(mobileHeader).getByRole("link", { name: "Contacts" }),
+      ).toHaveAttribute("href", "/contacts");
+      expect(
+        within(mobileHeader).getByRole("link", { name: "Settings" }),
+      ).toHaveAttribute("href", "/settings");
+    }
+
     expect(
-      screen.getByRole("link", { name: /go to contacts/i }),
+      await within(main).findByText(/no conversations yet/i),
+    ).toBeInTheDocument();
+    expect(
+      within(main).getByRole("link", { name: /go to contacts/i }),
+    ).toHaveAttribute("href", "/contacts");
+
+    expect(await within(main).findByText(/connected to/i)).toHaveTextContent(
+      "Connected to alice.example.com",
+    );
+    expect(
+      screen.queryByRole("navigation", { name: /mobile navigation/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders desktop split-pane empty selection prompt with an h1 alongside the sidebar", async () => {
+    restoreViewport = mockDesktopViewport(true);
+    const { clients } = createMockClients();
+
+    renderApp(clients, "/chats");
+
+    const sidebar = await screen.findByRole("complementary");
+    expect(
+      await within(sidebar).findByText(/no conversations yet/i),
+    ).toBeInTheDocument();
+
+    const main = screen.getByRole("main");
+    expect(
+      within(main).getByRole("heading", {
+        level: 1,
+        name: "Chats",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(main).getByText(/select a conversation from the sidebar/i),
+    ).toBeInTheDocument();
+    expect(
+      within(main).getByRole("link", { name: /add a contact/i }),
     ).toHaveAttribute("href", "/contacts");
   });
 

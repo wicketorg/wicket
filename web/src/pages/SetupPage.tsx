@@ -3,6 +3,7 @@ import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/bro
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { WicketMark } from "../components/WicketMark";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { formatConnectError } from "../lib/errors";
@@ -114,29 +115,30 @@ export function SetupPage({ mode }: SetupPageProps) {
     : null;
 
   return (
-    <div className="safe-pt safe-pb flex min-h-dvh items-center justify-center bg-slate-50 px-4 py-8 dark:bg-slate-950">
-      <main className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-6 flex items-center gap-3">
-          <span
-            aria-hidden="true"
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-700 text-base font-bold text-white"
-          >
-            W
-          </span>
-          <div>
-            <h1 className="text-balance text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              {isRecovery ? "Recover Wicket access" : "Set up Wicket"}
-            </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              {isRecovery
-                ? "Register a new passkey using a one-time recovery token."
-                : "Initialize your server and register your first passkey."}
-            </p>
+    <div className="flex min-h-dvh items-center justify-center bg-wk-side px-4 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))]">
+      <main className="w-full max-w-md rounded-2xl border border-wk-line bg-wk-bg p-6 shadow-sm sm:p-8">
+        <div className="mb-6">
+          <div className="mb-4 flex items-center gap-2.5">
+            <WicketMark size={36} className="text-wk-text" />
+            <span
+              translate="no"
+              className="font-mono text-2xl font-semibold tracking-[-0.04em] text-wk-text"
+            >
+              wicket
+            </span>
           </div>
+          <h1 className="text-balance text-xl font-semibold tracking-tight text-wk-text">
+            {isRecovery ? "Recover Wicket access" : "Set up Wicket"}
+          </h1>
+          <p className="mt-1 text-sm text-wk-muted">
+            {isRecovery
+              ? "Register a new passkey using a one-time recovery token."
+              : "Initialize your server and register your first passkey."}
+          </p>
         </div>
 
         {isRecovery ? (
-          <p className="mb-5 rounded-lg bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+          <p className="mb-5 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
             Your display name and contacts stay intact. Existing passkeys and
             sessions will be removed once your new passkey is registered.
           </p>
@@ -146,7 +148,7 @@ export function SetupPage({ mode }: SetupPageProps) {
           <div>
             <label
               htmlFor="setup-token"
-              className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-wk-text"
             >
               {isRecovery ? "Recovery token" : "Bootstrap token"}
             </label>
@@ -174,10 +176,10 @@ export function SetupPage({ mode }: SetupPageProps) {
                   ? "Paste token from wicket recover"
                   : "Paste token from server startup log"
               }
-              className={`w-full rounded-lg border bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 disabled:opacity-60 dark:bg-slate-950 dark:text-slate-100 ${
+              className={`min-h-11 w-full rounded-xl border bg-wk-side px-3.5 py-2.5 font-mono text-sm text-wk-text placeholder:font-sans placeholder:text-wk-muted focus:outline-none focus-visible:ring-2 disabled:opacity-60 ${
                 fieldErrors.token
                   ? "border-red-500 focus:border-red-600 focus-visible:ring-red-600/30 dark:border-red-500 dark:focus:border-red-400 dark:focus-visible:ring-red-400/30"
-                  : "border-slate-300 focus:border-teal-600 focus-visible:ring-teal-600/30 dark:border-slate-700 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
+                  : "border-wk-line focus:border-wk-accent focus-visible:ring-wk-accent/30"
               }`}
             />
             {fieldErrors.token ? (
@@ -194,7 +196,7 @@ export function SetupPage({ mode }: SetupPageProps) {
             <div>
               <label
                 htmlFor="setup-display-name"
-                className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+                className="mb-1.5 block text-sm font-medium text-wk-text"
               >
                 Display name
               </label>
@@ -222,10 +224,10 @@ export function SetupPage({ mode }: SetupPageProps) {
                 }}
                 disabled={setupMutation.isPending}
                 placeholder="e.g. Alice"
-                className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus-visible:ring-2 disabled:opacity-60 dark:bg-slate-950 dark:text-slate-100 ${
+                className={`min-h-11 w-full rounded-xl border bg-wk-side px-3.5 py-2.5 text-sm text-wk-text placeholder:text-wk-muted focus:outline-none focus-visible:ring-2 disabled:opacity-60 ${
                   fieldErrors.displayName
                     ? "border-red-500 focus:border-red-600 focus-visible:ring-red-600/30 dark:border-red-500 dark:focus:border-red-400 dark:focus-visible:ring-red-400/30"
-                    : "border-slate-300 focus:border-teal-600 focus-visible:ring-teal-600/30 dark:border-slate-700 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
+                    : "border-wk-line focus:border-wk-accent focus-visible:ring-wk-accent/30"
                 }`}
               />
               {fieldErrors.displayName ? (
@@ -242,10 +244,10 @@ export function SetupPage({ mode }: SetupPageProps) {
           <div>
             <label
               htmlFor="setup-passkey-name"
-              className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-wk-text"
             >
               Passkey label{" "}
-              <span className="font-normal text-slate-500">(optional)</span>
+              <span className="font-normal text-wk-muted">(optional)</span>
             </label>
             <input
               id="setup-passkey-name"
@@ -256,14 +258,14 @@ export function SetupPage({ mode }: SetupPageProps) {
               onChange={(e) => setPasskeyName(e.target.value)}
               disabled={setupMutation.isPending}
               placeholder="e.g. Phone or Laptop"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
+              className="min-h-11 w-full rounded-xl border border-wk-line bg-wk-side px-3.5 py-2.5 text-sm text-wk-text placeholder:text-wk-muted focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
             />
           </div>
 
           {errorMessage ? (
             <div
               role="alert"
-              className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+              className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
             >
               {errorMessage}
             </div>
@@ -272,7 +274,7 @@ export function SetupPage({ mode }: SetupPageProps) {
           <button
             type="submit"
             disabled={setupMutation.isPending}
-            className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+            className="inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-wk-own px-4 py-2.5 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
           >
             {setupMutation.isPending
               ? "Waiting for passkey…"
@@ -286,7 +288,7 @@ export function SetupPage({ mode }: SetupPageProps) {
           <div className="mt-5 text-center">
             <Link
               to="/login"
-              className="rounded text-sm font-medium text-teal-700 hover:text-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:text-teal-400 dark:hover:text-teal-300 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+              className="inline-flex min-h-11 items-center justify-center rounded-xl px-3 text-sm font-medium text-wk-accent-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
             >
               Back to sign in
             </Link>

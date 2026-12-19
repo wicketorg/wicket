@@ -1,166 +1,192 @@
-import type { ReactNode } from "react";
-import { NavLink, useMatch } from "react-router";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useSyncExternalStore } from "react";
+import { Link, NavLink, useMatch } from "react-router";
+import { queryKeys, useWicketClients } from "../lib/api";
+import { Avatar } from "./Avatar";
+import { ConversationList } from "./ConversationList";
+import { BackIcon, ContactsIcon, SettingsIcon } from "./Icons";
+import { WicketMark } from "./WicketMark";
 
-interface NavItem {
-  to: string;
-  label: string;
-  icon: ReactNode;
+const DESKTOP_MEDIA_QUERY = "(min-width: 768px)";
+
+function subscribeDesktopMedia(onStoreChange: () => void): () => void {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
+    return () => {};
+  }
+  const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+  mql.addEventListener("change", onStoreChange);
+  return () => {
+    mql.removeEventListener("change", onStoreChange);
+  };
 }
 
-const NAV_ITEMS: NavItem[] = [
-  {
-    to: "/chats",
-    label: "Chats",
-    icon: (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        className="h-5 w-5"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M8 10h8M8 14h5m-9 6 1.9-3.8A8 8 0 1 1 20 12a8 8 0 0 1-11.2 7.3L4 20Z"
-        />
-      </svg>
-    ),
-  },
-  {
-    to: "/contacts",
-    label: "Contacts",
-    icon: (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        className="h-5 w-5"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M16 19a4 4 0 0 0-8 0m8 0h4a3 3 0 0 0-3-3h-1m-8 3H4a3 3 0 0 1 3-3h1m7-7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm5 2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"
-        />
-      </svg>
-    ),
-  },
-  {
-    to: "/settings",
-    label: "Settings",
-    icon: (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        className="h-5 w-5"
-      >
-        <path
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4-2.1a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V19a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H5a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V5a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H19a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.4 1Z"
-        />
-      </svg>
-    ),
-  },
-];
+function getDesktopSnapshot(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
+    return false;
+  }
+  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
+
+export function useIsDesktop(): boolean {
+  return useSyncExternalStore(
+    subscribeDesktopMedia,
+    getDesktopSnapshot,
+    () => false,
+  );
+}
+
+export function extractHost(publicUrl?: string): string {
+  if (publicUrl) {
+    try {
+      const parsed = new URL(publicUrl);
+      if (parsed.host) {
+        return parsed.host;
+      }
+    } catch {
+      // Fall through to location host fallback.
+    }
+  }
+  if (typeof window !== "undefined" && window.location?.host) {
+    return window.location.host;
+  }
+  return "localhost";
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const { client } = useWicketClients();
   const isChatRoute = useMatch("/chat/:conversationId") !== null;
+  const isChatsRoute = useMatch("/chats") !== null;
+  const isDesktop = useIsDesktop();
+
+  const profileQuery = useQuery({
+    queryKey: queryKeys.profile,
+    queryFn: () => client.getProfile({}),
+  });
+
+  const displayName = profileQuery.data?.displayName || "Account";
+  const host = extractHost(profileQuery.data?.publicUrl);
+  const showDesktopSidebar = !isChatsRoute || isDesktop;
 
   return (
     <div
-      className={`flex flex-col bg-slate-50 text-slate-900 md:flex-row dark:bg-slate-950 dark:text-slate-100 ${
+      className={`flex flex-col bg-wk-bg text-wk-text md:h-dvh md:flex-row md:overflow-hidden ${
         isChatRoute ? "h-dvh overflow-hidden" : "min-h-dvh"
       }`}
     >
       <a
         href="#main-content"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-teal-700 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-wk-own focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-wk-own-text focus:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
       >
         Skip to main content
       </a>
 
-      <aside className="hidden w-60 shrink-0 border-r border-slate-200 bg-white md:flex md:flex-col dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-2.5 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <span
-            aria-hidden="true"
-            className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white"
-          >
-            W
-          </span>
-          <span translate="no" className="text-lg font-semibold tracking-tight">
-            Wicket
-          </span>
-        </div>
-        <nav aria-label="Primary" className="flex flex-1 flex-col gap-1 p-3">
-          {NAV_ITEMS.map((item) => (
+      {showDesktopSidebar ? (
+        <aside className="hidden w-72 shrink-0 border-r border-wk-line bg-wk-side md:flex md:flex-col lg:w-80">
+          <div className="flex items-center justify-between px-4 pt-4 pb-3">
+            <Link
+              to="/chats"
+              className="inline-flex min-h-11 items-center gap-2.5 rounded-xl px-1 text-wk-text transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
+            >
+              <WicketMark size={18} />
+              <span
+                translate="no"
+                className="font-mono text-xl font-semibold tracking-[-0.04em] text-wk-text"
+              >
+                wicket
+              </span>
+            </Link>
             <NavLink
-              key={item.to}
-              to={item.to}
+              to="/contacts"
+              aria-label="Contacts"
+              title="Contacts"
               className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900 ${
+                `inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side ${
                   isActive
-                    ? "bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                    ? "bg-wk-raised text-wk-text"
+                    : "text-wk-muted hover:bg-wk-raised/70 hover:text-wk-text"
                 }`
               }
             >
-              {item.icon}
-              <span>{item.label}</span>
+              <ContactsIcon />
             </NavLink>
-          ))}
-        </nav>
-      </aside>
+          </div>
 
-      <header className="safe-pt sticky top-0 z-20 flex shrink-0 items-center gap-2.5 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95">
-        <span
-          aria-hidden="true"
-          className="flex h-7 w-7 items-center justify-center rounded-md bg-teal-700 text-xs font-bold text-white"
-        >
-          W
-        </span>
-        <span translate="no" className="text-base font-semibold tracking-tight">
-          Wicket
-        </span>
-      </header>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+            <ConversationList />
+          </div>
+
+          <div className="flex items-center gap-3 border-t border-wk-line px-4 py-3.5">
+            <Avatar name={displayName} size="md" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-wk-text">
+                {displayName}
+              </p>
+              <div className="mt-0.5 flex items-center gap-2 text-xs text-wk-muted">
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full bg-wk-ok"
+                />
+                <span className="min-w-0 truncate">
+                  Connected to{" "}
+                  <span translate="no" className="font-mono text-wk-text">
+                    {host}
+                  </span>
+                </span>
+              </div>
+            </div>
+            <NavLink
+              to="/settings"
+              aria-label="Settings"
+              title="Settings"
+              className={({ isActive }) =>
+                `inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side ${
+                  isActive
+                    ? "bg-wk-raised text-wk-text"
+                    : "text-wk-muted hover:bg-wk-raised/70 hover:text-wk-text"
+                }`
+              }
+            >
+              <SettingsIcon />
+            </NavLink>
+          </div>
+        </aside>
+      ) : null}
+
+      {!isChatsRoute && !isChatRoute ? (
+        <header className="sticky top-0 z-20 flex shrink-0 items-center border-b border-wk-line bg-wk-side px-2 pt-[calc(0.375rem+env(safe-area-inset-top))] pb-1.5 md:hidden">
+          <Link
+            to="/chats"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 text-sm font-medium text-wk-accent-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
+          >
+            <BackIcon />
+            <span>Back to chats</span>
+          </Link>
+        </header>
+      ) : null}
 
       <main
         id="main-content"
         tabIndex={-1}
-        className={`mx-auto w-full max-w-3xl flex-1 px-4 py-5 pb-24 focus:outline-none md:px-8 md:py-8 md:pb-8 ${
-          isChatRoute ? "flex min-h-0 flex-col" : ""
-        }`}
+        className={
+          isChatsRoute
+            ? "flex min-h-0 min-w-0 flex-1 flex-col bg-wk-bg focus:outline-none md:overflow-y-auto"
+            : isChatRoute
+              ? "flex min-h-0 min-w-0 flex-1 flex-col bg-wk-bg focus:outline-none"
+              : "min-w-0 flex-1 bg-wk-bg px-4 py-5 focus:outline-none md:overflow-y-auto md:px-8 md:py-8"
+        }
       >
-        {children}
+        {isChatsRoute || isChatRoute ? (
+          children
+        ) : (
+          <div className="mx-auto w-full max-w-3xl">{children}</div>
+        )}
       </main>
-
-      <nav
-        aria-label="Mobile navigation"
-        className="safe-pb fixed inset-x-0 bottom-0 z-20 flex border-t border-slate-200 bg-white/95 backdrop-blur md:hidden dark:border-slate-800 dark:bg-slate-900/95"
-      >
-        {NAV_ITEMS.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            className={({ isActive }) =>
-              `flex flex-1 flex-col items-center justify-center gap-1 py-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-600 dark:focus-visible:ring-teal-400 ${
-                isActive
-                  ? "text-teal-700 dark:text-teal-300"
-                  : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-              }`
-            }
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </NavLink>
-        ))}
-      </nav>
     </div>
   );
 }

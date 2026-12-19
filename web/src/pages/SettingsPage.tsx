@@ -11,9 +11,21 @@ import {
 import { queryKeys, useWicketClients } from "../lib/api";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
 import {
+  getThemePreference,
+  setThemePreference,
+  type ThemePreference,
+} from "../lib/theme";
+import {
   decodeWebAuthnOptions,
   encodeWebAuthnCredential,
 } from "../lib/webauthn";
+
+const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> =
+  [
+    { value: "system", label: "System" },
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ];
 
 export function SettingsPage() {
   const { auth, client, webauthn } = useWicketClients();
@@ -38,6 +50,15 @@ export function SettingsPage() {
   const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const [themePreference, setThemePreferenceState] = useState<ThemePreference>(
+    () => getThemePreference(),
+  );
+
+  const handleThemeChange = (next: ThemePreference) => {
+    setThemePreference(next);
+    setThemePreferenceState(next);
+  };
 
   const displayName = draftName ?? profileQuery.data?.displayName ?? "";
 
@@ -153,25 +174,24 @@ export function SettingsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+        <h1 className="text-2xl font-semibold tracking-tight text-wk-text">
           Settings
         </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Manage your profile, registered passkeys, and active session.
+        <p className="mt-1 text-sm text-wk-muted">
+          Manage your profile, appearance, registered passkeys, and active
+          session.
         </p>
       </div>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Profile
-        </h2>
+      <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
+        <h2 className="text-base font-semibold text-wk-text">Profile</h2>
 
         {profileQuery.isLoading ? (
-          <p className="mt-3 text-sm text-slate-500">Loading profile…</p>
+          <p className="mt-3 text-sm text-wk-muted">Loading profile…</p>
         ) : profileQuery.isError ? (
           <div
             role="alert"
-            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
           >
             {formatConnectError(profileQuery.error, "Could not load profile.")}
           </div>
@@ -184,7 +204,7 @@ export function SettingsPage() {
               <div className="flex-1">
                 <label
                   htmlFor="profile-display-name"
-                  className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+                  className="mb-1.5 block text-sm font-medium text-wk-text"
                 >
                   Display name
                 </label>
@@ -196,13 +216,13 @@ export function SettingsPage() {
                   value={displayName}
                   onChange={(e) => setDraftName(e.target.value)}
                   disabled={updateNameMutation.isPending}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
+                  className="min-h-11 w-full rounded-xl border border-wk-line bg-wk-side px-3.5 py-2 text-sm text-wk-text focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
                 />
               </div>
               <button
                 type="submit"
                 disabled={updateNameMutation.isPending}
-                className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
               >
                 {updateNameMutation.isPending ? "Saving…" : "Save"}
               </button>
@@ -211,7 +231,7 @@ export function SettingsPage() {
             {profileNotice ? (
               <p
                 role="status"
-                className="text-sm font-medium text-teal-700 dark:text-teal-400"
+                className="text-sm font-medium text-wk-accent-text"
               >
                 {profileNotice}
               </p>
@@ -220,32 +240,32 @@ export function SettingsPage() {
             {profileError ? (
               <div
                 role="alert"
-                className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+                className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
               >
                 {profileError}
               </div>
             ) : null}
 
             {profileQuery.data ? (
-              <dl className="grid gap-3 border-t border-slate-200 pt-4 text-sm sm:grid-cols-2 dark:border-slate-800">
+              <dl className="grid gap-3 border-t border-wk-line pt-4 text-sm sm:grid-cols-2">
                 <div>
-                  <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                  <dt className="text-xs font-medium uppercase tracking-wide text-wk-muted">
                     Server URL
                   </dt>
                   <dd
                     translate="no"
-                    className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200"
+                    className="mt-0.5 break-all font-mono text-xs text-wk-text"
                   >
                     {profileQuery.data.publicUrl || "-"}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                  <dt className="text-xs font-medium uppercase tracking-wide text-wk-muted">
                     Identity key fingerprint
                   </dt>
                   <dd
                     translate="no"
-                    className="mt-0.5 break-all font-mono text-xs text-slate-800 dark:text-slate-200"
+                    className="mt-0.5 break-all font-mono text-xs text-wk-text"
                   >
                     {profileQuery.data.keyId || "-"}
                   </dd>
@@ -256,12 +276,44 @@ export function SettingsPage() {
         )}
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
         <div className="flex flex-col gap-1">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Passkeys
-          </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
+          <h2 className="text-base font-semibold text-wk-text">Appearance</h2>
+          <p className="text-sm text-wk-muted">
+            Choose whether Wicket follows your system theme or uses light or
+            dark mode.
+          </p>
+        </div>
+
+        <fieldset
+          aria-label="Theme"
+          className="mt-4 inline-grid w-full grid-cols-3 gap-1 rounded-xl border border-wk-line bg-wk-side p-1 sm:w-auto"
+        >
+          {THEME_OPTIONS.map((option) => {
+            const isSelected = themePreference === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => handleThemeChange(option.value)}
+                className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side ${
+                  isSelected
+                    ? "bg-wk-own text-wk-own-text"
+                    : "text-wk-muted hover:bg-wk-raised hover:text-wk-text"
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </fieldset>
+      </section>
+
+      <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-base font-semibold text-wk-text">Passkeys</h2>
+          <p className="text-sm text-wk-muted">
             Register passkeys on multiple devices so you never lose access.
           </p>
         </div>
@@ -273,10 +325,10 @@ export function SettingsPage() {
           <div className="flex-1">
             <label
               htmlFor="new-passkey-label"
-              className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300"
+              className="mb-1.5 block text-sm font-medium text-wk-text"
             >
               New passkey label{" "}
-              <span className="font-normal text-slate-500">(optional)</span>
+              <span className="font-normal text-wk-muted">(optional)</span>
             </label>
             <input
               id="new-passkey-label"
@@ -287,13 +339,13 @@ export function SettingsPage() {
               onChange={(e) => setNewPasskeyName(e.target.value)}
               disabled={addPasskeyMutation.isPending}
               placeholder="e.g. Work laptop"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
+              className="min-h-11 w-full rounded-xl border border-wk-line bg-wk-side px-3.5 py-2 text-sm text-wk-text placeholder:text-wk-muted focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
             />
           </div>
           <button
             type="submit"
             disabled={addPasskeyMutation.isPending}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
           >
             {addPasskeyMutation.isPending
               ? "Waiting for passkey…"
@@ -304,7 +356,7 @@ export function SettingsPage() {
         {passkeyNotice ? (
           <p
             role="status"
-            className="mt-3 text-sm font-medium text-teal-700 dark:text-teal-400"
+            className="mt-3 text-sm font-medium text-wk-accent-text"
           >
             {passkeyNotice}
           </p>
@@ -313,18 +365,18 @@ export function SettingsPage() {
         {passkeyError ? (
           <div
             role="alert"
-            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
           >
             {passkeyError}
           </div>
         ) : null}
 
         {passkeysQuery.isLoading ? (
-          <p className="mt-4 text-sm text-slate-500">Loading passkeys…</p>
+          <p className="mt-4 text-sm text-wk-muted">Loading passkeys…</p>
         ) : passkeysQuery.isError ? (
           <div
             role="alert"
-            className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+            className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
           >
             {formatConnectError(
               passkeysQuery.error,
@@ -334,11 +386,11 @@ export function SettingsPage() {
         ) : (
           <div className="mt-4 space-y-2.5">
             {isLastPasskey && passkeys.length === 1 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-wk-muted">
                 At least one passkey must remain registered.
               </p>
             ) : null}
-            <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+            <ul className="divide-y divide-wk-line rounded-xl border border-wk-line">
               {passkeys.map((pk) => {
                 const isConfirming = confirmDeleteId === pk.id;
                 const isDeletingThis =
@@ -350,10 +402,10 @@ export function SettingsPage() {
                     className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+                      <p className="truncate text-sm font-medium text-wk-text">
                         {pk.name || "Passkey"}
                       </p>
-                      <p className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                      <p className="text-xs tabular-nums text-wk-muted">
                         Added {formatTimestamp(pk.createdAtUnixMs)} - Last used{" "}
                         {formatTimestamp(pk.lastUsedAtUnixMs)}
                       </p>
@@ -365,7 +417,7 @@ export function SettingsPage() {
                             type="button"
                             onClick={() => deletePasskeyMutation.mutate(pk.id)}
                             disabled={isDeletingThis}
-                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
+                            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:focus-visible:ring-red-400"
                           >
                             {isDeletingThis ? "Deleting…" : "Confirm delete"}
                           </button>
@@ -373,7 +425,7 @@ export function SettingsPage() {
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
                             disabled={isDeletingThis}
-                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+                            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
                           >
                             Cancel
                           </button>
@@ -394,7 +446,7 @@ export function SettingsPage() {
                               ? "Cannot delete your last remaining passkey"
                               : `Delete ${pk.name || "Passkey"}`
                           }
-                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
+                          className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:cursor-not-allowed disabled:opacity-45 dark:text-red-400 dark:hover:bg-red-950/40 dark:focus-visible:ring-red-400"
                         >
                           Delete
                         </button>
@@ -408,13 +460,11 @@ export function SettingsPage() {
         )}
       </section>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Session
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
+            <h2 className="text-base font-semibold text-wk-text">Session</h2>
+            <p className="text-sm text-wk-muted">
               Sign out on this browser. You can sign back in with your passkey.
             </p>
           </div>
@@ -422,7 +472,7 @@ export function SettingsPage() {
             type="button"
             onClick={() => logoutMutation.mutate()}
             disabled={logoutMutation.isPending}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
           >
             {logoutMutation.isPending ? "Signing out…" : "Sign out"}
           </button>
@@ -430,7 +480,7 @@ export function SettingsPage() {
         {logoutMutation.isError ? (
           <div
             role="alert"
-            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
           >
             {formatConnectError(logoutMutation.error, "Could not sign out.")}
           </div>

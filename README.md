@@ -1,4 +1,10 @@
-# Wicket
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wicket-lockup-light.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/wicket-lockup-ink.svg">
+    <img alt="Wicket" src="docs/assets/wicket-lockup-ink.svg" width="222">
+  </picture>
+</h1>
 
 Wicket is a self-hosted, decentralized 1-on-1 chat application with passkey login, out-of-band contact linking, hybrid post-quantum peer authentication (`mldsa65-ed25519-v1`), and an installable React 19 PWA embedded in a single static Go binary.
 

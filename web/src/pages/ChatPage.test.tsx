@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
@@ -23,6 +24,7 @@ import {
   SendMessageResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import { ApiProvider } from "../lib/api";
+import { formatTimestamp } from "../lib/errors";
 import { upsertMessageInCache } from "../lib/messages";
 import { createMockClients, renderApp } from "../test/mockClients";
 import { ChatPage } from "./ChatPage";
@@ -722,5 +724,116 @@ describe("ChatPage", () => {
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
+  });
+
+  it("groups consecutive sender runs with speaker-tail corners, tighter spacing, and timestamp on the last bubble", async () => {
+    const { clients, client } = createMockClients();
+
+    const ts1 = 1700000100000n;
+    const ts2 = 1700000200000n;
+    const ts3 = 1700000300000n;
+    const ts4 = 1700000400000n;
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [makeConversation("conv-1", "Bob")],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        // API returns newest-first; ChatPage renders chronologically.
+        messages: [
+          create(MessageSchema, {
+            id: "msg-4",
+            conversationId: "conv-1",
+            direction: MessageDirection.OUTGOING,
+            body: "Outgoing second",
+            status: MessageStatus.SENT,
+            createdAtUnixMs: ts4,
+          }),
+          create(MessageSchema, {
+            id: "msg-3",
+            conversationId: "conv-1",
+            direction: MessageDirection.OUTGOING,
+            body: "Outgoing first",
+            status: MessageStatus.SENT,
+            createdAtUnixMs: ts3,
+          }),
+          create(MessageSchema, {
+            id: "msg-2",
+            conversationId: "conv-1",
+            direction: MessageDirection.INCOMING,
+            body: "Incoming second",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: ts2,
+          }),
+          create(MessageSchema, {
+            id: "msg-1",
+            conversationId: "conv-1",
+            direction: MessageDirection.INCOMING,
+            body: "Incoming first",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: ts1,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/conv-1");
+
+    const log = await screen.findByRole("log", { name: /messages/i });
+    expect(log).toHaveClass("mt-auto");
+
+    const items = await within(log).findAllByRole("listitem");
+    expect(items).toHaveLength(4);
+
+    const [inFirst, inLast, outFirst, outLast] = items;
+    if (!inFirst || !inLast || !outFirst || !outLast) {
+      throw new Error("expected 4 message items");
+    }
+
+    // Incoming run: first has no tail or timestamp; second has bottom-left tail and timestamp.
+    const inFirstBubble =
+      within(inFirst).getByText("Incoming first").parentElement;
+    const inLastBubble =
+      within(inLast).getByText("Incoming second").parentElement;
+    expect(inFirstBubble).toHaveClass("bg-wk-raised", "text-wk-text");
+    expect(inFirstBubble).not.toHaveClass(
+      "rounded-bl-[var(--wk-radius-bubble-tail)]",
+    );
+    expect(
+      within(inFirst).queryByText(formatTimestamp(ts1)),
+    ).not.toBeInTheDocument();
+
+    expect(inLast).toHaveClass("mt-0.5");
+    expect(inLastBubble).toHaveClass(
+      "bg-wk-raised",
+      "text-wk-text",
+      "rounded-bl-[var(--wk-radius-bubble-tail)]",
+    );
+    expect(within(inLast).getByText(formatTimestamp(ts2))).toBeInTheDocument();
+
+    // Outgoing run: separated by mt-3; first has no tail or timestamp; second has bottom-right tail and timestamp.
+    const outFirstBubble =
+      within(outFirst).getByText("Outgoing first").parentElement;
+    const outLastBubble =
+      within(outLast).getByText("Outgoing second").parentElement;
+    expect(outFirst).toHaveClass("mt-3");
+    expect(outFirstBubble).toHaveClass("bg-wk-own", "text-wk-own-text");
+    expect(outFirstBubble).not.toHaveClass(
+      "rounded-br-[var(--wk-radius-bubble-tail)]",
+    );
+    expect(
+      within(outFirst).queryByText(formatTimestamp(ts3)),
+    ).not.toBeInTheDocument();
+
+    expect(outLast).toHaveClass("mt-0.5");
+    expect(outLastBubble).toHaveClass(
+      "bg-wk-own",
+      "text-wk-own-text",
+      "rounded-br-[var(--wk-radius-bubble-tail)]",
+    );
+    expect(within(outLast).getByText(formatTimestamp(ts4))).toBeInTheDocument();
   });
 });

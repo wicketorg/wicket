@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
   FinishAddPasskeyResponseSchema,
@@ -10,9 +10,57 @@ import {
   ListPasskeysResponseSchema,
   PasskeySchema,
 } from "../gen/wicket/v1/client_pb";
+import { THEME_STORAGE_KEY } from "../lib/theme";
 import { createMockClients, renderApp } from "../test/mockClients";
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? (store.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
 describe("SettingsPage", () => {
+  let originalStorageDescriptor: PropertyDescriptor | undefined;
+  let storage: Storage;
+
+  beforeEach(() => {
+    originalStorageDescriptor = Object.getOwnPropertyDescriptor(
+      window,
+      "localStorage",
+    );
+    storage = createMemoryStorage();
+    Object.defineProperty(window, "localStorage", {
+      value: storage,
+      configurable: true,
+      writable: true,
+    });
+    delete document.documentElement.dataset.theme;
+  });
+
+  afterEach(() => {
+    delete document.documentElement.dataset.theme;
+    if (originalStorageDescriptor) {
+      Object.defineProperty(window, "localStorage", originalStorageDescriptor);
+    }
+  });
   it("updates display name and keeps the saved name without flashing stale data", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
@@ -183,5 +231,41 @@ describe("SettingsPage", () => {
     expect(
       await screen.findByRole("heading", { name: "Sign in to Wicket" }),
     ).toBeInTheDocument();
+  });
+
+  it("initializes Appearance from saved preference and switches between System, Light, and Dark", async () => {
+    const user = userEvent.setup();
+    const { clients } = createMockClients();
+
+    storage.setItem(THEME_STORAGE_KEY, "dark");
+    document.documentElement.dataset.theme = "dark";
+
+    renderApp(clients, "/settings");
+
+    const systemBtn = await screen.findByRole("button", { name: /^system$/i });
+    const lightBtn = screen.getByRole("button", { name: /^light$/i });
+    const darkBtn = screen.getByRole("button", { name: /^dark$/i });
+
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+    expect(lightBtn).toHaveAttribute("aria-pressed", "false");
+    expect(systemBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(lightBtn);
+    expect(lightBtn).toHaveAttribute("aria-pressed", "true");
+    expect(darkBtn).toHaveAttribute("aria-pressed", "false");
+    expect(storage.getItem(THEME_STORAGE_KEY)).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    await user.click(systemBtn);
+    expect(systemBtn).toHaveAttribute("aria-pressed", "true");
+    expect(lightBtn).toHaveAttribute("aria-pressed", "false");
+    expect(storage.getItem(THEME_STORAGE_KEY)).toBeNull();
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+
+    await user.click(darkBtn);
+    expect(darkBtn).toHaveAttribute("aria-pressed", "true");
+    expect(systemBtn).toHaveAttribute("aria-pressed", "false");
+    expect(storage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });

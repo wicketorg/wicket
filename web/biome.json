@@ -3,6 +3,11 @@
   "files": {
     "includes": ["**", "!dist", "!node_modules", "!src/gen"]
   },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
   "formatter": {
     "enabled": true,
     "indentStyle": "space",

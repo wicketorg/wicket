@@ -8,19 +8,29 @@
     />
     <meta
       name="theme-color"
-      content="#f8fafc"
+      content="#F2F6F9"
       media="(prefers-color-scheme: light)"
     />
     <meta
       name="theme-color"
-      content="#020617"
+      content="#0C151B"
       media="(prefers-color-scheme: dark)"
     />
+    <script>
+      (() => {
+        try {
+          const t = localStorage.getItem("wicket-theme");
+          if (t === "light" || t === "dark") {
+            document.documentElement.dataset.theme = t;
+          }
+        } catch {}
+      })();
+    </script>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/pwa-maskable-512x512.png" />
     <title>Wicket</title>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+  <body class="bg-wk-bg text-wk-text font-sans antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
