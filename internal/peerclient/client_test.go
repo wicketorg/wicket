@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,6 +210,94 @@ func TestSSRFBlocksLoopbackAndAllowsOverride(t *testing.T) {
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp2.StatusCode)
 	}
+}
+
+func TestSSRFLocalhostClientResolutionAndBlocking(t *testing.T) {
+	t.Parallel()
+
+	_, ln, tlsCfg := startPipeTLSServer(t, 14448, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	tlsCfg.ServerName = "127.0.0.1"
+
+	t.Run("blocked_by_default_without_lookup", func(t *testing.T) {
+		t.Parallel()
+
+		var lookupCalled atomic.Bool
+		var dialCalled atomic.Bool
+		client := peerclient.New(peerclient.Config{
+			TLSClientConfig: tlsCfg,
+			LookupNetIP: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+				lookupCalled.Store(true)
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			},
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCalled.Store(true)
+				return nil, errors.New("should not dial")
+			},
+		})
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://alice.localhost:14448/test", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		resp, err := client.HTTPClient().Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if !errors.Is(err, peerclient.ErrBlockedAddress) {
+			t.Fatalf("err = %v, want ErrBlockedAddress", err)
+		}
+		if lookupCalled.Load() {
+			t.Fatal("LookupNetIP was called for *.localhost when AllowPrivatePeers=false")
+		}
+		if dialCalled.Load() {
+			t.Fatal("DialContext was called for *.localhost when AllowPrivatePeers=false")
+		}
+	})
+
+	t.Run("allowed_resolves_ipv4_then_falls_back_to_ipv6", func(t *testing.T) {
+		t.Parallel()
+
+		var lookupCalled atomic.Bool
+		var dialed []string
+		client := peerclient.New(peerclient.Config{
+			AllowPrivatePeers: true,
+			TLSClientConfig:   tlsCfg,
+			LookupNetIP: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+				lookupCalled.Store(true)
+				return nil, errors.New("LookupNetIP should not be called")
+			},
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dialed = append(dialed, addr)
+				if addr == "127.0.0.1:14448" {
+					return nil, errors.New("ipv4 unavailable")
+				}
+				return ln.DialContext(ctx, network, addr)
+			},
+		})
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://alice.localhost:14448/test", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		resp, err := client.HTTPClient().Do(req)
+		if err != nil {
+			t.Fatalf("AllowPrivatePeers *.localhost request failed: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		if lookupCalled.Load() {
+			t.Fatal("LookupNetIP was called for *.localhost when AllowPrivatePeers=true")
+		}
+		wantDialed := []string{"127.0.0.1:14448", "[::1]:14448"}
+		if !slices.Equal(dialed, wantDialed) {
+			t.Fatalf("dialed %v, want %v", dialed, wantDialed)
+		}
+	})
 }
 
 func TestSSRFBlocksDNSResolvedPrivateAndMappedIPs(t *testing.T) {

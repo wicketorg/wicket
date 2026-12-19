@@ -113,7 +113,7 @@ Not relevant: local-only developer testing workflow for manual 1-on-1 chat, with
 - Repo rules: `AGENTS.md` (per the commit-per-step workflow, each `(MR)` step below is delivered as one commit on the feature branch rather than a separate merge request).
 
 ## Steps
-- [ ] 1. Resolve `*.localhost` peers to loopback when `--allow-private-peers` is enabled (MR)
+- [x] 1. Resolve `*.localhost` peers to loopback when `--allow-private-peers` is enabled (MR)
   - Done when: peer dialing resolves `localhost` and `*.localhost` (case-insensitive, with or without a trailing dot) directly to `127.0.0.1`, `::1` before `lookupIP` when `AllowPrivatePeers` is true, rejects them with `ErrBlockedAddress` when `AllowPrivatePeers` is false, and unit tests cover all cases (story 3).
   - Checks: `make gen && make lint && make test`
 - [ ] 2. Add multi-instance local dev targets, wildcard `*.localhost` certs, and docs (MR)
