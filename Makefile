@@ -22,8 +22,8 @@ build:
 	CGO_ENABLED=0 go build -o bin/wicket ./cmd/wicket
 
 DEV_CERT_DIR := data/dev-certs
-DEV_CERT := $(DEV_CERT_DIR)/wildcard-localhost.pem
-DEV_KEY := $(DEV_CERT_DIR)/wildcard-localhost-key.pem
+DEV_CERT := $(DEV_CERT_DIR)/wildcard-wicket-localhost.pem
+DEV_KEY := $(DEV_CERT_DIR)/wildcard-wicket-localhost-key.pem
 WICKET_PUBLIC_URL ?= https://localhost:5173
 NAME =
 PORT =
@@ -32,7 +32,7 @@ dev-certs:
 	@if [ ! -f "$(DEV_CERT)" ] || [ ! -f "$(DEV_KEY)" ]; then \
 		command -v mkcert >/dev/null 2>&1 || { echo "mkcert is required for local dev HTTPS (run 'mise install' or install mkcert, then 'mkcert -install')" >&2; exit 1; }; \
 		mkdir -p "$(DEV_CERT_DIR)"; \
-		mkcert -cert-file "$(DEV_CERT)" -key-file "$(DEV_KEY)" localhost "*.localhost" 127.0.0.1 ::1; \
+		mkcert -cert-file "$(DEV_CERT)" -key-file "$(DEV_KEY)" localhost "*.wicket.localhost" 127.0.0.1 ::1; \
 	fi
 
 dev-backend:

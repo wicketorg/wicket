@@ -36,7 +36,7 @@ make dev-instance NAME=carol PORT=8449
 Expected startup output includes the instance URL and (on first run) the setup token:
 ```text
 Instance: alice
-URL:      https://alice.localhost:8441
+URL:      https://alice.wicket.localhost:8441
 ...
 First-run setup token: <token>
 ```
@@ -66,17 +66,17 @@ func isLocalhostName(host string) bool
 Local multi-instance Makefile targets and shared wildcard TLS cert:
 ```makefile
 DEV_CERT_DIR := data/dev-certs
-DEV_CERT     := $(DEV_CERT_DIR)/wildcard-localhost.pem
-DEV_KEY      := $(DEV_CERT_DIR)/wildcard-localhost-key.pem
+DEV_CERT     := $(DEV_CERT_DIR)/wildcard-wicket-localhost.pem
+DEV_KEY      := $(DEV_CERT_DIR)/wildcard-wicket-localhost-key.pem
 
-dev-certs:         # Ensures mkcert cert for "localhost *.localhost 127.0.0.1 ::1"
+dev-certs:         # Ensures mkcert cert for "localhost *.wicket.localhost 127.0.0.1 ::1"
 dev-instance:      # make dev-instance NAME=<name> [PORT=<port>] (binds 127.0.0.1:<port>)
 dev-reset:         # make dev-reset [NAME=<name>]
 dev-frontend:      # Uses $(DEV_CERT) and $(DEV_KEY)
 ```
 
 Validation rules:
-- `NAME` is required for `dev-instance` and validated in both `dev-instance` and `dev-reset` as a single lowercase DNS label (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`), preventing path traversal in `data/dev/` and ensuring wildcard `*.localhost` TLS SAN matching.
+- `NAME` is required for `dev-instance` and validated in both `dev-instance` and `dev-reset` as a single lowercase DNS label (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`), preventing path traversal in `data/dev/` and ensuring wildcard `*.wicket.localhost` TLS SAN matching.
 - `PORT`, when provided, must be an integer in `1..65535` and updates `data/dev/<name>/port`. When omitted, an existing `data/dev/<name>/port` is reused as-is (failing on bind if that instance is already running); otherwise the next free port starting at `8441` (not in `data/dev/*/port` and not bound on `127.0.0.1`) is allocated and saved.
 
 - Rejected: separate local test peer or mock bot, because developers need to run an arbitrary number of full Wicket instances exercising real passkeys, invites, and peer RPCs.
@@ -87,14 +87,14 @@ Validation rules:
 No database schema changes or migrations. Each named instance uses an isolated local directory under the gitignored `data/` tree:
 - `data/dev/<name>/wicket.db` - standard Wicket SQLite database owned by that instance.
 - `data/dev/<name>/port` - single-line text file storing the instance's assigned TCP port (allocated sequentially starting at `8441`, skipping ports in use or already claimed by other `data/dev/*/port` files, or recording an explicit `PORT=<port>` override).
-- `data/dev-certs/wildcard-localhost.pem` and `wildcard-localhost-key.pem` - shared `mkcert` certificate and key for `localhost`, `*.localhost`, `127.0.0.1`, and `::1`.
+- `data/dev-certs/wildcard-wicket-localhost.pem` and `wildcard-wicket-localhost-key.pem` - shared `mkcert` certificate and key for `localhost`, `*.wicket.localhost`, `127.0.0.1`, and `::1` (two labels after `*.` are required because Chromium rejects single-label wildcards like `*.localhost`).
 
 `make dev-reset NAME=<name>` removes `data/dev/<name>/`. `make dev-reset` removes `data/dev/` while preserving `data/dev-certs/`.
 
 ### Data flow
-1. Browser opens `https://<name>.localhost:<port>`. The browser resolves `*.localhost` to loopback per RFC 6761 and trusts the shared `mkcert` wildcard certificate.
-2. Each `dev-instance` runs `wicket serve` directly over HTTPS on `127.0.0.1:<port>` with the embedded SPA (`web/dist`), `--allow-private-peers` enabled, `RPID=<name>.localhost`, and a host-only session cookie isolated to `<name>.localhost`.
-3. When Alice redeems Bob's invite or sends a message to `https://bob.localhost:<port>`, the peer client recognizes `*.localhost`, resolves it directly to loopback (`127.0.0.1`, then `::1`) without OS DNS (since `AllowPrivatePeers` is true), validates loopback against the SSRF policy, verifies TLS against system roots (`mkcert` CA), and performs standard signed peer RPCs.
+1. Browser opens `https://<name>.wicket.localhost:<port>`. The browser resolves `*.wicket.localhost` to loopback per RFC 6761 and trusts the shared `mkcert` wildcard certificate.
+2. Each `dev-instance` runs `wicket serve` directly over HTTPS on `127.0.0.1:<port>` with the embedded SPA (`web/dist`), `--allow-private-peers` enabled, `RPID=<name>.wicket.localhost`, and a host-only session cookie isolated to `<name>.wicket.localhost`.
+3. When Alice redeems Bob's invite or sends a message to `https://bob.wicket.localhost:<port>`, the peer client recognizes `*.localhost`, resolves it directly to loopback (`127.0.0.1`, then `::1`) without OS DNS (since `AllowPrivatePeers` is true), validates loopback against the SSRF policy, verifies TLS against system roots (`mkcert` CA), and performs standard signed peer RPCs.
 4. Stopping an instance leaves its `data/dev/<name>/` directory intact; outbound messages from other peers queue in their outbox and retry normally until the stopped instance restarts on its persisted port.
 
 ### Technology
@@ -120,6 +120,7 @@ Not relevant: local-only developer testing workflow for manual 1-on-1 chat, with
   - Needs: 1
   - Done when: `make dev-instance NAME=<name> [PORT=<port>]` validates `NAME` and `PORT`, binds `127.0.0.1:<port>`, starts an isolated HTTPS Wicket server on `https://<name>.localhost:<port>` using the shared `mkcert` wildcard cert, auto-assigns and persists a stable port in `data/dev/<name>/port` (starting at `8441`, avoiding ports in use on `127.0.0.1` or claimed by other instances), builds the SPA when `web/dist/index.html` is missing, persists state in `data/dev/<name>/`, and prints the instance URL and first-run setup token; `make dev-reset [NAME=<name>]` validates `NAME` and wipes one or all dev instances while keeping certs; `make dev-frontend` uses the shared wildcard cert so a Vite HMR instance (`https://localhost:5173` or `https://<name>.localhost:5173` via `WICKET_PUBLIC_URL`) can talk to `dev-instance` peers; `README.md` documents the workflow (stories 1, 2, 4, 5, 6).
   - Checks: `make gen && make lint && make test && make build`
+  - Note: Switched wildcard cert and instance URLs from `*.localhost` to `*.wicket.localhost` after Step 3 smoke testing hit Chromium's rejection of single-label wildcard SANs (`*.localhost`).
 - [ ] 3. Smoke-test 3 local instances in a browser (manual)
   - Needs: 2
   - Done when: 3 simultaneous instances (`alice`, `bob`, `carol`) run in tabs of one browser window without cookie or passkey collisions, contacts link via invites and exchange live messages, and stopping and restarting `bob` preserves its port, passkey login, and delivers queued offline messages (stories 1-5).

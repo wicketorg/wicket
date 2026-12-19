@@ -124,7 +124,7 @@ cmd_start() {
 		(cd web && node --run build)
 	fi
 
-	url="https://${name}.localhost:${port}"
+	url="https://${name}.wicket.localhost:${port}"
 	printf 'Instance: %s\n' "$name"
 	printf 'URL:      %s\n' "$url"
 
