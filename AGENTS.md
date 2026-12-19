@@ -17,7 +17,8 @@ Run all common tasks through `Makefile`:
 - `make test` - runs Go unit/integration tests (`go test ./...`) and frontend Vitest tests (`cd web && node --run test`).
 - `make test-e2e` - runs Go-level E2E tests (`-tags=e2e`).
 - `make build` - builds the frontend SPA and compiles `bin/wicket` with `CGO_ENABLED=0`.
-- `make dev` - runs the Go backend and Vite dev server together for local development.
+- `make dev-backend` - runs the Go backend for local development (defaults `WICKET_PUBLIC_URL=https://localhost:5173`).
+- `make dev-frontend` - runs the HTTPS Vite dev server using `mkcert` certificates.
 
 ## Repository rules
 

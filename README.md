@@ -42,11 +42,14 @@ If you lose all passkeys, generate a one-time 15-minute recovery token:
 ### Development and tests
 
 ```sh
-make dev       # Run Go backend and Vite dev server
-make lint      # Run buf lint, golangci-lint, Biome, and tsc
-make test      # Run Go and frontend unit tests
-make test-e2e  # Build the PWA and run the two-server Go E2E suite
+make dev-backend   # Run Go backend (defaults WICKET_PUBLIC_URL=https://localhost:5173)
+make dev-frontend  # Run HTTPS Vite dev server (https://localhost:5173)
+make lint          # Run buf lint, golangci-lint, Biome, and tsc
+make test          # Run Go and frontend unit tests
+make test-e2e      # Build the PWA and run the two-server Go E2E suite
 ```
+
+`make dev-frontend` uses `mkcert` to generate local TLS certificates in `data/dev-certs/`. Run `mkcert -install` once if your browser does not yet trust the local `mkcert` CA.
 
 ## Docker
 

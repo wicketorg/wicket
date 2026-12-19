@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -14,7 +14,18 @@ function keepGitkeep() {
   };
 }
 
+const tlsCert = process.env.VITE_TLS_CERT;
+const tlsKey = process.env.VITE_TLS_KEY;
+const httpsConfig =
+  tlsCert && tlsKey
+    ? {
+        cert: readFileSync(tlsCert),
+        key: readFileSync(tlsKey),
+      }
+    : undefined;
+
 export default defineConfig({
+  clearScreen: false,
   plugins: [
     react(),
     tailwindcss(),
@@ -66,6 +77,7 @@ export default defineConfig({
     keepGitkeep(),
   ],
   server: {
+    ...(httpsConfig ? { https: httpsConfig } : {}),
     proxy: {
       "/wicket.v1.": "http://127.0.0.1:8080",
       "/invite": "http://127.0.0.1:8080",
