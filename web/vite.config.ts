@@ -39,7 +39,7 @@ export default defineConfig({
         display: "standalone",
         start_url: "/",
         scope: "/",
-        theme_color: "#0f766e",
+        theme_color: "#f8fafc",
         background_color: "#f8fafc",
         icons: [
           {

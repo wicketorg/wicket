@@ -1,10 +1,33 @@
 @import "tailwindcss";
 
 @layer base {
+  html {
+    color-scheme: light dark;
+    scroll-padding-top: calc(3.5rem + env(safe-area-inset-top));
+    scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+
+  @media (min-width: 768px) {
+    html {
+      scroll-padding-top: 0;
+      scroll-padding-bottom: 0;
+    }
+  }
+
   html,
   body,
   #root {
     min-height: 100dvh;
+  }
+
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [role="button"] {
+    touch-action: manipulation;
   }
 }
 
@@ -14,4 +37,9 @@
 
 .safe-pb {
   padding-bottom: env(safe-area-inset-bottom);
+}
+
+.message-item {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 72px;
 }

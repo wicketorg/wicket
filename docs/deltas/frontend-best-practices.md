@@ -83,7 +83,7 @@ Not relevant: no new libraries, frameworks, or build tools are introduced.
 - [x] 1. Core library and React 19 cleanups (MR)
   - Done when: API context uses `<ApiContext value={...}>` and `use(ApiContext)`; timestamp formatting uses one module-level `Intl.DateTimeFormat`; the event stream hook updates its refs in a `useEffect` declared before the stream `useEffect`; existing tests pass.
   - Checks: `make lint && make test`
-- [ ] 2. Global shell, theming, accessibility, and CSS foundations (MR)
+- [x] 2. Global shell, theming, accessibility, and CSS foundations (MR)
   - Done when: light/dark `<meta name="theme-color">` (`#f8fafc` / `#020617`) and PWA manifest `theme_color` (`#f8fafc`) are set; base CSS sets `color-scheme: light dark`, `touch-action: manipulation`, and `.message-item` `content-visibility: auto`; shell adds a skip-to-main link, visible `:focus-visible` rings, non-redundant branding announcements (`aria-hidden` monogram and `translate="no"` brand name), and scroll padding for sticky bars (stories 4, 5).
   - Checks: `make lint && make test`
 - [ ] 3. Auth pages polish and inline validation (MR)
