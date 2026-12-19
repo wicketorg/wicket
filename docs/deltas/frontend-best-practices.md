@@ -89,7 +89,7 @@ Not relevant: no new libraries, frameworks, or build tools are introduced.
 - [x] 3. Auth pages polish and inline validation (MR)
   - Done when: initial setup shows inline field validation errors and moves focus to the first invalid field on submit while keeping form-level `role="alert"` for server and WebAuthn errors; auth pages use consistent accessibility attributes (`aria-hidden` monograms, `text-balance`, `autoComplete="off"` on passkey label), `:focus-visible` rings, and Unicode ellipsis (`…`) (story 5).
   - Checks: `make lint && make test`
-- [ ] 4. Contacts and Settings state and UX improvements (MR)
+- [x] 4. Contacts and Settings state and UX improvements (MR)
   - Done when: revoking a pending invite uses inline confirmation (`Confirm revoke` / `Cancel`); Settings display name uses nullable `draftName` and updates the React Query profile cache before clearing `draftName` on save so no stale name flashes; both pages add input `name`/`autoComplete`, `translate="no"` on URLs/codes/keys, `tabular-nums` on timestamps, `:focus-visible` rings, and Unicode ellipsis (`…`), with updated tests (stories 3, 4, 5).
   - Checks: `make lint && make test`
 - [ ] 5. Chats and Chat thread architecture, rendering, and scroll (MR)

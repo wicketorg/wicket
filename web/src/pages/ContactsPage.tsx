@@ -35,6 +35,7 @@ export function ContactsPage() {
     null,
   );
   const [inviteError, setInviteError] = useState<string | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [contactError, setContactError] = useState<string | null>(null);
@@ -80,6 +81,7 @@ export function ContactsPage() {
   const revokeInviteMutation = useMutation({
     mutationFn: (id: string) => client.revokeInvite({ id }),
     onSuccess: async (_data, revokedId) => {
+      setConfirmRevokeId(null);
       setInviteError(null);
       if (createdInvite?.invite?.id === revokedId) {
         setCreatedInvite(null);
@@ -88,6 +90,7 @@ export function ContactsPage() {
       await queryClient.invalidateQueries({ queryKey: queryKeys.invites });
     },
     onError: (err) => {
+      setConfirmRevokeId(null);
       setInviteError(formatConnectError(err, "Could not revoke invite."));
     },
   });
@@ -165,8 +168,8 @@ export function ContactsPage() {
   const invites = invitesQuery.data?.invites ?? [];
 
   const connectingLabel = connectingHost
-    ? `Connecting to ${connectingHost}...`
-    : "Connecting...";
+    ? `Connecting to ${connectingHost}…`
+    : "Connecting…";
 
   return (
     <div className="space-y-6">
@@ -198,14 +201,15 @@ export function ContactsPage() {
             </label>
             <input
               id="add-contact-invite"
+              name="invite"
               type="text"
               autoComplete="off"
               spellCheck={false}
               value={inviteInput}
               onChange={(e) => setInviteInput(e.target.value)}
               disabled={redeemMutation.isPending}
-              placeholder="https://alice.example.com/invite#... or alice.example.com#..."
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              placeholder="https://alice.example.com/invite#… or alice.example.com#…"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
             />
           </div>
 
@@ -230,7 +234,7 @@ export function ContactsPage() {
           <button
             type="submit"
             disabled={redeemMutation.isPending}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
           >
             {redeemMutation.isPending ? connectingLabel : "Add contact"}
           </button>
@@ -259,20 +263,22 @@ export function ContactsPage() {
             </label>
             <input
               id="invite-label"
+              name="inviteLabel"
               type="text"
+              autoComplete="off"
               value={inviteLabel}
               onChange={(e) => setInviteLabel(e.target.value)}
               disabled={createInviteMutation.isPending}
               placeholder="e.g. Bob"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/30 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-teal-400 dark:focus-visible:ring-teal-400/30"
             />
           </div>
           <button
             type="submit"
             disabled={createInviteMutation.isPending}
-            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
+            className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
           >
-            {createInviteMutation.isPending ? "Creating..." : "Create invite"}
+            {createInviteMutation.isPending ? "Creating…" : "Create invite"}
           </button>
         </form>
 
@@ -302,7 +308,7 @@ export function ContactsPage() {
                   setCreatedInvite(null);
                   setInviteActionStatus(null);
                 }}
-                className="rounded-md px-2 py-1 text-xs font-medium text-teal-900 hover:bg-teal-100 dark:text-teal-200 dark:hover:bg-teal-900/50"
+                className="rounded-md px-2 py-1 text-xs font-medium text-teal-900 hover:bg-teal-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:text-teal-200 dark:hover:bg-teal-900/50 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
               >
                 Dismiss
               </button>
@@ -313,7 +319,10 @@ export function ContactsPage() {
                 <span className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                   Invite link
                 </span>
-                <code className="mt-1 block break-all rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                <code
+                  translate="no"
+                  className="mt-1 block break-all rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
                   {createdInvite.inviteUrl}
                 </code>
               </div>
@@ -321,7 +330,10 @@ export function ContactsPage() {
                 <span className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                   Raw code
                 </span>
-                <code className="mt-1 block break-all rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                <code
+                  translate="no"
+                  className="mt-1 block break-all rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
                   {createdInvite.inviteCode}
                 </code>
               </div>
@@ -332,7 +344,7 @@ export function ContactsPage() {
                 <button
                   type="button"
                   onClick={() => void handleShare(createdInvite)}
-                  className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+                  className="rounded-lg bg-teal-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
                 >
                   Share invite
                 </button>
@@ -340,7 +352,7 @@ export function ContactsPage() {
               <button
                 type="button"
                 onClick={() => void handleCopy(createdInvite.inviteUrl, "Link")}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
               >
                 Copy link
               </button>
@@ -349,7 +361,7 @@ export function ContactsPage() {
                 onClick={() =>
                   void handleCopy(createdInvite.inviteCode, "Code")
                 }
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
               >
                 Copy code
               </button>
@@ -371,7 +383,7 @@ export function ContactsPage() {
             Pending invites
           </h3>
           {invitesQuery.isLoading ? (
-            <p className="mt-2 text-sm text-slate-500">Loading invites...</p>
+            <p className="mt-2 text-sm text-slate-500">Loading invites…</p>
           ) : invitesQuery.isError ? (
             <div
               role="alert"
@@ -389,30 +401,57 @@ export function ContactsPage() {
           ) : (
             <ul className="mt-2 divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
               {invites.map((inv) => {
+                const isConfirming = confirmRevokeId === inv.id;
                 const isRevoking =
                   revokeInviteMutation.isPending &&
                   revokeInviteMutation.variables === inv.id;
                 return (
                   <li
                     key={inv.id}
-                    className="flex items-center justify-between gap-3 px-4 py-3"
+                    className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                         {inv.label || "Untitled invite"}
                       </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                      <p className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
                         Expires {formatTimestamp(inv.expiresAtUnixMs)}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => revokeInviteMutation.mutate(inv.id)}
-                      disabled={revokeInviteMutation.isPending}
-                      className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40"
-                    >
-                      {isRevoking ? "Revoking..." : "Revoke"}
-                    </button>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => revokeInviteMutation.mutate(inv.id)}
+                            disabled={isRevoking}
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
+                          >
+                            {isRevoking ? "Revoking…" : "Confirm revoke"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRevokeId(null)}
+                            disabled={isRevoking}
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInviteError(null);
+                            setConfirmRevokeId(inv.id);
+                          }}
+                          disabled={revokeInviteMutation.isPending}
+                          className="shrink-0 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
                   </li>
                 );
               })}
@@ -436,7 +475,7 @@ export function ContactsPage() {
         ) : null}
 
         {contactsQuery.isLoading ? (
-          <p className="mt-3 text-sm text-slate-500">Loading contacts...</p>
+          <p className="mt-3 text-sm text-slate-500">Loading contacts…</p>
         ) : contactsQuery.isError ? (
           <div
             role="alert"
@@ -468,14 +507,17 @@ export function ContactsPage() {
                     <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                       {contact.displayName}
                     </p>
-                    <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
+                    <p
+                      translate="no"
+                      className="truncate font-mono text-xs text-slate-500 dark:text-slate-400"
+                    >
                       {contact.baseUrl}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <Link
                       to={`/chat/${contact.conversationId}`}
-                      className="rounded-lg bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 dark:bg-teal-950/60 dark:text-teal-300 dark:hover:bg-teal-900/60"
+                      className="rounded-lg bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:bg-teal-950/60 dark:text-teal-300 dark:hover:bg-teal-900/60 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
                     >
                       Open chat
                     </Link>
@@ -487,15 +529,15 @@ export function ContactsPage() {
                             removeContactMutation.mutate(contact.id)
                           }
                           disabled={isRemoving}
-                          className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                          className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
                         >
-                          {isRemoving ? "Removing..." : "Confirm remove"}
+                          {isRemoving ? "Removing…" : "Confirm remove"}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmRemoveId(null)}
                           disabled={isRemoving}
-                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:focus-visible:ring-teal-400 dark:focus-visible:ring-offset-slate-900"
                         >
                           Cancel
                         </button>
@@ -508,7 +550,7 @@ export function ContactsPage() {
                           setConfirmRemoveId(contact.id);
                         }}
                         disabled={removeContactMutation.isPending}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/40 dark:focus-visible:ring-red-400 dark:focus-visible:ring-offset-slate-900"
                       >
                         Remove
                       </button>

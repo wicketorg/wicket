@@ -6,15 +6,36 @@ import { describe, expect, it } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
   FinishAddPasskeyResponseSchema,
+  GetProfileResponseSchema,
   ListPasskeysResponseSchema,
   PasskeySchema,
 } from "../gen/wicket/v1/client_pb";
 import { createMockClients, renderApp } from "../test/mockClients";
 
 describe("SettingsPage", () => {
-  it("updates display name and shows confirmation feedback", async () => {
+  it("updates display name and keeps the saved name without flashing stale data", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
+
+    type ProfileResp = ReturnType<
+      typeof create<typeof GetProfileResponseSchema>
+    >;
+    const refetchDeferred: { resolve?: (val: ProfileResp) => void } = {};
+
+    client.getProfile
+      .mockResolvedValueOnce(
+        create(GetProfileResponseSchema, {
+          displayName: "Alice",
+          publicUrl: "https://alice.example.com",
+          keyId: "key-fp-123",
+        }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ProfileResp>((resolve) => {
+            refetchDeferred.resolve = resolve;
+          }),
+      );
 
     renderApp(clients, "/settings");
 
@@ -30,6 +51,20 @@ describe("SettingsPage", () => {
     );
     expect(client.updateDisplayName).toHaveBeenCalledWith({
       displayName: "Alice Smith",
+    });
+    // Updated name stays shown immediately even while the invalidated profile query is still refetching.
+    expect(nameInput).toHaveValue("Alice Smith");
+
+    refetchDeferred.resolve?.(
+      create(GetProfileResponseSchema, {
+        displayName: "Alice Smith",
+        publicUrl: "https://alice.example.com",
+        keyId: "key-fp-123",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(nameInput).toHaveValue("Alice Smith");
     });
   });
 
