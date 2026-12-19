@@ -1,4 +1,4 @@
-.PHONY: gen lint test test-e2e build dev-certs dev-backend dev-frontend dev-instance dev-reset
+.PHONY: gen lint test test-e2e build audit dev-certs dev-backend dev-frontend dev-instance dev-reset
 
 gen:
 	go tool buf generate
@@ -20,6 +20,14 @@ test-e2e:
 build:
 	cd web && node --run build
 	CGO_ENABLED=0 go build -o bin/wicket ./cmd/wicket
+
+audit: # fails on any finding
+	go tool govulncheck ./...
+	go tool osv-scanner scan -L web/package-lock.json
+	go tool gitleaks git
+	trivy config --exit-code 1 .
+	docker build --platform linux/amd64 -t wicket:audit .
+	trivy image --severity HIGH,CRITICAL --exit-code 1 wicket:audit
 
 DEV_CERT_DIR := data/dev-certs
 DEV_CERT := $(DEV_CERT_DIR)/wildcard-wicket-localhost.pem

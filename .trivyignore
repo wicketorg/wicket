@@ -1,0 +1,2 @@
+# Root entrypoint: it chowns the data volume (Fly mounts volumes owned by root), then drops to the wicket user with su-exec.
+DS-0002

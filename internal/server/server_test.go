@@ -615,3 +615,65 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for graceful shutdown")
 	}
 }
+
+func TestCLIHealthcheckSubcommand(t *testing.T) {
+	t.Parallel()
+
+	status := func(code int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/healthz" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(code)
+		})
+	}
+	healthcheck := func(listen string, tlsMode bool) error {
+		env := map[string]string{"WICKET_LISTEN": listen}
+		if tlsMode {
+			env["WICKET_TLS_CERT"], env["WICKET_TLS_KEY"] = "cert.pem", "key.pem"
+		}
+		return server.RunCLI(t.Context(), []string{"healthcheck"}, server.CLIOptions{
+			Getenv: func(k string) string { return env[k] },
+		})
+	}
+
+	plain := httptest.NewServer(status(http.StatusOK))
+	defer plain.Close()
+	if err := healthcheck(plain.Listener.Addr().String(), false); err != nil {
+		t.Fatalf("plain healthcheck: %v", err)
+	}
+
+	tlsSrv := httptest.NewTLSServer(status(http.StatusOK))
+	defer tlsSrv.Close()
+	if err := healthcheck(tlsSrv.Listener.Addr().String(), true); err != nil {
+		t.Fatalf("TLS healthcheck: %v", err)
+	}
+	if err := healthcheck(tlsSrv.Listener.Addr().String(), false); err == nil {
+		t.Fatal("plain HTTP healthcheck to TLS listener: want error")
+	}
+
+	failing := httptest.NewServer(status(http.StatusServiceUnavailable))
+	defer failing.Close()
+	if err := healthcheck(failing.Listener.Addr().String(), false); err == nil {
+		t.Fatal("healthcheck with 503: want error")
+	}
+
+	var usage bytes.Buffer
+	if err := server.RunCLI(t.Context(), []string{"healthcheck", "--bogus"}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+		Stderr: &usage,
+	}); err == nil {
+		t.Fatal("healthcheck --bogus: want error")
+	}
+	if out := usage.String(); !strings.Contains(out, "Usage of wicket healthcheck") || !strings.Contains(out, "env only") {
+		t.Fatalf("healthcheck usage = %q", out)
+	}
+
+	closed := httptest.NewServer(status(http.StatusOK))
+	addr := closed.Listener.Addr().String()
+	closed.Close()
+	if err := healthcheck(addr, false); err == nil {
+		t.Fatal("healthcheck with no listener: want error")
+	}
+}

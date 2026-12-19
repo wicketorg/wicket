@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:26-alpine AS web-builder
+FROM node:26-alpine3.25 AS web-builder
 WORKDIR /src/web
 
 COPY web/.npmrc web/package.json web/package-lock.json ./
@@ -9,7 +9,7 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.27-alpine AS go-builder
+FROM golang:1.27-alpine3.25 AS go-builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
@@ -20,8 +20,9 @@ COPY --from=web-builder /src/web/dist ./web/dist
 
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wicket ./cmd/wicket
 
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates su-exec \
+FROM alpine:3.25
+RUN apk upgrade --no-cache \
+	&& apk add --no-cache ca-certificates su-exec \
 	&& addgroup -S wicket \
 	&& adduser -S -G wicket -H -D wicket \
 	&& mkdir -p /data \
@@ -42,6 +43,8 @@ VOLUME ["/data"]
 
 ENV WICKET_DATA_DIR=/data
 ENV WICKET_LISTEN=:8080
+
+HEALTHCHECK CMD ["/usr/local/bin/wicket", "healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve"]

@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixture: a fake base64 string, not a secret"
+condition = "AND"
+paths = ['''^internal/peercrypto/invite_test\.go$''']
+regexes = ['''^abcd\+efg/hij$''']
