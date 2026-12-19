@@ -20,8 +20,9 @@ describe("ChatsPage", () => {
 
     renderApp(clients, "/chats");
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Loading conversations…",
+    expect(await screen.findByText("Loading conversations…")).toHaveAttribute(
+      "role",
+      "status",
     );
   });
 

@@ -96,7 +96,7 @@ Not relevant: no new libraries, frameworks, or build tools are introduced.
   - Needs: 1, 2
   - Done when: `ChatsPage` uses `role="status"` with `…`, `:focus-visible` rings, and `tabular-nums` timestamps; `ChatPage` keys `<ChatThread>` by `conversationId` without `useEffect` reset, selects existing `Contact` references via React Query `select`, applies `content-visibility: auto` with `contain-intrinsic-block-size: auto 72px` and an `aria-live` message log, uses route-scoped `h-dvh overflow-hidden` in the app shell with `flex-1 min-h-0` and `overscroll-contain` on the message pane, auto-scrolls only on initial load, after sending, or within 96 px of the bottom, and uses `name`/`autoComplete`, `translate="no"`, `tabular-nums`, `:focus-visible` rings, and `…` (stories 2, 3, 5).
   - Checks: `make lint && make test`
-- [ ] 6. Route code-splitting and chunk-error recovery (MR)
+- [x] 6. Route code-splitting and chunk-error recovery (MR)
   - Needs: 2, 3, 4, 5
   - Done when: all 6 pages load via `React.lazy()` inside `<Suspense>` with an accessible loading fallback; `RouteErrorBoundary` catches stale-tab chunk-load failures with a working "Reload app" action; production bundle builds cleanly (story 1).
   - Checks: `make lint && make test && make build`
