@@ -1,3 +1,7 @@
+// Package auth implements owner authentication, bootstrap/recovery tokens,
+// session validation, and passkey management. Wicket v0.1 is intentionally
+// passkeys-only (no passwords) to resist phishing and credential stuffing from
+// day one, paired with one-time CLI/env recovery tokens if all passkeys are lost.
 package auth
 
 import (

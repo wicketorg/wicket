@@ -6,7 +6,7 @@ gen:
 
 lint:
 	buf lint
-	golangci-lint run ./...
+	golangci-lint run --build-tags=e2e ./...
 	cd web && node --run lint
 
 test:
@@ -14,7 +14,8 @@ test:
 	cd web && node --run test
 
 test-e2e:
-	@if [ -d e2e ]; then go test -tags=e2e ./e2e/...; else echo "No e2e tests yet."; fi
+	cd web && node --run build
+	go test -tags=e2e -v ./e2e/...
 
 build:
 	cd web && node --run build

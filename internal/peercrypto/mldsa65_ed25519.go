@@ -8,6 +8,10 @@ import (
 	"fmt"
 )
 
+// SuiteIDMLDSA65Ed25519V1 identifies the default hybrid post-quantum signature
+// suite (ML-DSA-65 + Ed25519 AND-combiner). Wicket uses a hybrid PQ suite from
+// v0.1 rather than standalone Ed25519 because post-quantum and AI-assisted
+// cryptanalysis timelines justify PQ peer authentication from the start.
 const SuiteIDMLDSA65Ed25519V1 = "mldsa65-ed25519-v1"
 
 const (

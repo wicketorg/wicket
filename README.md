@@ -1,9 +1,113 @@
 # Wicket
 
-Wicket is an experimental chat application for hobbyists who don't mind
-running and maintaining their own instances. It aims to facilitate a mostly
-decentralized chat network where participants actively connect to each other's
-personal servers if they want to communicate.
+Wicket is a self-hosted, decentralized 1-on-1 chat application with passkey login, out-of-band contact linking, hybrid post-quantum peer authentication (`mldsa65-ed25519-v1`), and an installable React 19 PWA embedded in a single static Go binary.
 
-There's no "discovery" mechanism for finding other users. That you have to do
-outside of Wicket.
+There is no central directory or discovery mechanism. Participants exchange single-use invite links out of band to connect their personal servers.
+
+## Local build and run
+
+Requirements: Go 1.27+ and Node.js 22+.
+
+Build the frontend and static Go binary:
+
+```sh
+make build
+```
+
+Run behind a TLS reverse proxy (or with local `mkcert` certificates via `--tls-cert` and `--tls-key`):
+
+```sh
+./bin/wicket serve \
+  --data-dir ./data \
+  --listen :8080 \
+  --public-url https://chat.example.com
+```
+
+Or serve directly with automatic Let's Encrypt ACME TLS on `:443` and `:80`:
+
+```sh
+./bin/wicket serve \
+  --data-dir ./data \
+  --domain chat.example.com
+```
+
+On first boot, Wicket prints a one-time setup token (or reads `WICKET_SETUP_TOKEN`). Open your instance URL in a browser to set your display name and register a passkey.
+
+If you lose all passkeys, generate a one-time 15-minute recovery token:
+
+```sh
+./bin/wicket recover --data-dir ./data
+```
+
+### Development and tests
+
+```sh
+make dev       # Run Go backend and Vite dev server
+make lint      # Run buf lint, golangci-lint, Biome, and tsc
+make test      # Run Go and frontend unit tests
+make test-e2e  # Build the PWA and run the two-server Go E2E suite
+```
+
+## Docker
+
+Set your public HTTPS URL and start Wicket with persistent state in the `wicket_data` volume:
+
+```sh
+WICKET_PUBLIC_URL=https://chat.example.com docker compose up -d --build
+```
+
+Check logs for the first-run setup token:
+
+```sh
+docker compose logs wicket
+```
+
+To generate a recovery token in a running container:
+
+```sh
+docker compose exec -u wicket wicket wicket recover --data-dir /data
+```
+
+## Fly.io
+
+1. Create the app without deploying yet:
+
+```sh
+fly launch --no-deploy --copy-config
+```
+
+2. Create the persistent volume for `/data` and set your external HTTPS URL:
+
+```sh
+fly volumes create wicket_data --size 1 --region iad
+fly secrets set WICKET_PUBLIC_URL=https://<your-app>.fly.dev
+```
+
+3. Deploy and read the first-run setup token from logs:
+
+```sh
+fly deploy
+fly logs
+```
+
+To generate a recovery token on Fly.io:
+
+```sh
+fly ssh console -C "su-exec wicket /usr/local/bin/wicket recover --data-dir /data"
+```
+
+## Configuration
+
+Every CLI flag can be set via a `WICKET_*` environment variable (flags override environment variables):
+
+| Flag | Environment variable | Default | Description |
+| --- | --- | --- | --- |
+| `--data-dir` | `WICKET_DATA_DIR` | `./data` | Directory for `wicket.db` and `certs/` |
+| `--domain` | `WICKET_DOMAIN` | | Hostname for direct ACME TLS on `:443` and `:80` |
+| `--listen` | `WICKET_LISTEN` | `:8080` | Listen address when `--domain` is unset |
+| `--public-url` | `WICKET_PUBLIC_URL` | | External HTTPS origin (required when `--domain` is unset) |
+| `--tls-cert` | `WICKET_TLS_CERT` | | Path to TLS certificate PEM |
+| `--tls-key` | `WICKET_TLS_KEY` | | Path to TLS private key PEM |
+| `--allow-private-peers` | `WICKET_ALLOW_PRIVATE_PEERS` | `false` | Allow loopback and private network HTTPS peers |
+| | `WICKET_SETUP_TOKEN` | | Optional one-time first-run setup token (ignored once initialized) |
+| | `WICKET_RECOVERY_TOKEN` | | Optional one-time recovery token (ignored once consumed) |

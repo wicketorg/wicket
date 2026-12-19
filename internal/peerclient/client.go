@@ -1,3 +1,8 @@
+// Package peerclient provides the shared SSRF-checked HTTPS-only client and
+// body-capped handler wrapper for server-to-server PeerService RPCs. Peer
+// transport is strictly HTTPS-only with no --allow-insecure-peers flag: mkcert
+// for local development and TLS httptest servers in tests keep peer traffic
+// encrypted everywhere.
 package peerclient
 
 import (

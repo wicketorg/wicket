@@ -57,6 +57,9 @@ type CLIOptions struct {
 }
 
 // RunCLI executes the Wicket CLI (`serve` by default, or `recover`).
+// Wicket uses Go stdlib flag plus a WICKET_* env helper rather than cobra/viper
+// because two subcommands and seven flags need no config file or heavy
+// dependency tree.
 func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 	if opts.Getenv == nil {
 		opts.Getenv = os.Getenv

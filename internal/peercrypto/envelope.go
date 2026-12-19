@@ -51,6 +51,10 @@ func WithClock(now func() time.Time) EnvelopeOption {
 	}
 }
 
+// EnvelopeCoder signs and verifies PeerService SignedEnvelope messages.
+// Signatures are carried in the Protobuf SignedEnvelope body rather than HTTP
+// headers because ML-DSA-65 signatures (~3.3 KB) exceed reverse proxy header
+// size limits and would be dropped in transit.
 type EnvelopeCoder struct {
 	registry     *Registry
 	replayWindow time.Duration
