@@ -1,0 +1,415 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/acme/autocert"
+
+	"github.com/wicketchat/wicket/internal/auth"
+	"github.com/wicketchat/wicket/internal/peerclient"
+	"github.com/wicketchat/wicket/internal/store"
+)
+
+const (
+	defaultDataDir           = "./data"
+	defaultListenAddr        = ":8080"
+	defaultReadHeaderTimeout = 10 * time.Second
+	defaultIdleTimeout       = 120 * time.Second
+	defaultShutdownTimeout   = 10 * time.Second
+)
+
+// ServeConfig holds resolved configuration for `wicket serve`.
+type ServeConfig struct {
+	DataDir           string
+	Domain            string
+	Listen            string
+	PublicURL         string
+	TLSCert           string
+	TLSKey            string
+	AllowPrivatePeers bool
+	SetupToken        string
+	RecoveryToken     string
+}
+
+// CLIOptions configures I/O and test hooks for RunCLI.
+type CLIOptions struct {
+	Getenv          func(string) string
+	Stdout          io.Writer
+	Stderr          io.Writer
+	Logger          *slog.Logger
+	ShutdownTimeout time.Duration
+	Listen          func(ctx context.Context, network, addr string) (net.Listener, error)
+	OnReady         func(addr string)
+}
+
+// RunCLI executes the Wicket CLI (`serve` by default, or `recover`).
+// Wicket uses Go stdlib flag plus a WICKET_* env helper rather than cobra/viper
+// because two subcommands and seven flags need no config file or heavy
+// dependency tree.
+func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
+	if opts.Getenv == nil {
+		opts.Getenv = os.Getenv
+	}
+	if opts.Stdout == nil {
+		opts.Stdout = io.Discard
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = io.Discard
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.ShutdownTimeout <= 0 {
+		opts.ShutdownTimeout = defaultShutdownTimeout
+	}
+	if opts.Listen == nil {
+		var lc net.ListenConfig
+		opts.Listen = lc.Listen
+	}
+
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return runServe(ctx, args, opts)
+	}
+
+	switch args[0] {
+	case "serve":
+		return runServe(ctx, args[1:], opts)
+	case "recover":
+		return runRecover(ctx, args[1:], opts)
+	default:
+		return fmt.Errorf("unknown subcommand %q (expected \"serve\" or \"recover\")", args[0])
+	}
+}
+
+// ParseServeConfig parses `wicket serve` flags and WICKET_* environment variables.
+// Explicit CLI flags override environment variables.
+func ParseServeConfig(args []string, getenv func(string) string, stderr io.Writer) (ServeConfig, error) {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	allowPrivateDefault := false
+	if raw := strings.TrimSpace(getenv("WICKET_ALLOW_PRIVATE_PEERS")); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return ServeConfig{}, fmt.Errorf("invalid WICKET_ALLOW_PRIVATE_PEERS value %q: %w", raw, err)
+		}
+		allowPrivateDefault = parsed
+	}
+
+	cfg := ServeConfig{
+		DataDir:           cmp.Or(strings.TrimSpace(getenv("WICKET_DATA_DIR")), defaultDataDir),
+		Domain:            strings.TrimSpace(getenv("WICKET_DOMAIN")),
+		Listen:            cmp.Or(strings.TrimSpace(getenv("WICKET_LISTEN")), defaultListenAddr),
+		PublicURL:         strings.TrimSpace(getenv("WICKET_PUBLIC_URL")),
+		TLSCert:           strings.TrimSpace(getenv("WICKET_TLS_CERT")),
+		TLSKey:            strings.TrimSpace(getenv("WICKET_TLS_KEY")),
+		AllowPrivatePeers: allowPrivateDefault,
+		SetupToken:        strings.TrimSpace(getenv("WICKET_SETUP_TOKEN")),
+		RecoveryToken:     strings.TrimSpace(getenv("WICKET_RECOVERY_TOKEN")),
+	}
+
+	fs := flag.NewFlagSet("wicket serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for wicket.db and certs/ (env: WICKET_DATA_DIR)")
+	fs.StringVar(&cfg.Domain, "domain", cfg.Domain, "domain for direct ACME TLS on :443 and :80 (env: WICKET_DOMAIN)")
+	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "listen address when --domain is unset (env: WICKET_LISTEN)")
+	fs.StringVar(&cfg.PublicURL, "public-url", cfg.PublicURL, "external HTTPS origin (required when --domain is unset; env: WICKET_PUBLIC_URL)")
+	fs.StringVar(&cfg.TLSCert, "tls-cert", cfg.TLSCert, "path to TLS certificate PEM (env: WICKET_TLS_CERT)")
+	fs.StringVar(&cfg.TLSKey, "tls-key", cfg.TLSKey, "path to TLS private key PEM (env: WICKET_TLS_KEY)")
+	fs.BoolVar(&cfg.AllowPrivatePeers, "allow-private-peers", cfg.AllowPrivatePeers, "allow loopback and private network HTTPS peers (env: WICKET_ALLOW_PRIVATE_PEERS)")
+
+	if err := fs.Parse(args); err != nil {
+		return ServeConfig{}, err
+	}
+	if fs.NArg() > 0 {
+		return ServeConfig{}, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+
+	cfg.DataDir = strings.TrimSpace(cfg.DataDir)
+	cfg.Domain = strings.ToLower(strings.TrimSpace(cfg.Domain))
+	cfg.Listen = strings.TrimSpace(cfg.Listen)
+	cfg.PublicURL = strings.TrimSpace(cfg.PublicURL)
+	cfg.TLSCert = strings.TrimSpace(cfg.TLSCert)
+	cfg.TLSKey = strings.TrimSpace(cfg.TLSKey)
+
+	if cfg.DataDir == "" {
+		return ServeConfig{}, errors.New("--data-dir must not be empty")
+	}
+
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return ServeConfig{}, errors.New("--tls-cert and --tls-key must both be provided")
+	}
+
+	if cfg.Domain != "" {
+		if cfg.TLSCert != "" || cfg.TLSKey != "" {
+			return ServeConfig{}, errors.New("--domain cannot be combined with --tls-cert or --tls-key")
+		}
+		if strings.Contains(cfg.Domain, "://") || strings.ContainsAny(cfg.Domain, "/: \t") {
+			return ServeConfig{}, fmt.Errorf("--domain must be a bare hostname without scheme, port, or path: %q", cfg.Domain)
+		}
+		if cfg.PublicURL == "" {
+			cfg.PublicURL = "https://" + cfg.Domain
+		}
+	} else {
+		if cfg.PublicURL == "" {
+			return ServeConfig{}, errors.New("--public-url (or WICKET_PUBLIC_URL) is required when --domain is not set")
+		}
+		if cfg.Listen == "" {
+			return ServeConfig{}, errors.New("--listen must not be empty")
+		}
+	}
+
+	normalized, err := peerclient.NormalizeBaseURL(cfg.PublicURL)
+	if err != nil {
+		return ServeConfig{}, fmt.Errorf("invalid --public-url: %w", err)
+	}
+	cfg.PublicURL = normalized
+
+	return cfg, nil
+}
+
+func runServe(ctx context.Context, args []string, opts CLIOptions) error {
+	cfg, err := ParseServeConfig(args, opts.Getenv, opts.Stderr)
+	if err != nil {
+		return err
+	}
+
+	app, err := NewApp(ctx, AppConfig{
+		DataDir:           cfg.DataDir,
+		PublicURL:         cfg.PublicURL,
+		AllowPrivatePeers: cfg.AllowPrivatePeers,
+		SetupToken:        cfg.SetupToken,
+		RecoveryToken:     cfg.RecoveryToken,
+		Logger:            opts.Logger,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := app.Close(); closeErr != nil {
+			opts.Logger.Error("close app failed", "err", closeErr)
+		}
+	}()
+
+	if app.BootstrapTokenGenerated {
+		_, _ = fmt.Fprintf(opts.Stdout, "First-run setup token: %s\n", app.BootstrapToken)
+	}
+
+	app.StartBackground(ctx)
+
+	if cfg.Domain != "" {
+		return serveACME(ctx, app, cfg, opts)
+	}
+	return serveSingleListener(ctx, app, cfg, opts)
+}
+
+func serveSingleListener(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) error {
+	useTLS := cfg.TLSCert != "" && cfg.TLSKey != ""
+
+	ln, err := opts.Listen(ctx, "tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.Listen, err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srv := newHTTPServer(cfg.Listen, app.Handler(), !useTLS)
+	if useTLS {
+		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+
+	opts.Logger.Info("wicket server listening",
+		"addr", ln.Addr().String(),
+		"public_url", cfg.PublicURL,
+		"tls", useTLS,
+		"h2c", !useTLS,
+	)
+	if opts.OnReady != nil {
+		opts.OnReady(ln.Addr().String())
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if useTLS {
+			errCh <- srv.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey)
+		} else {
+			errCh <- srv.Serve(ln)
+		}
+	}()
+
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr = fmt.Errorf("http server error: %w", err)
+		}
+		return serveErr
+	}
+
+	app.StopBackground()
+
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opts.ShutdownTimeout)
+	defer cancel()
+	shutdownErr := srv.Shutdown(shutdownCtx)
+
+	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		serveErr = fmt.Errorf("http server error: %w", err)
+	}
+	return errors.Join(serveErr, shutdownErr)
+}
+
+func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) error {
+	certsDir := filepath.Join(cfg.DataDir, "certs")
+	if err := os.MkdirAll(certsDir, 0o700); err != nil {
+		return fmt.Errorf("create ACME certs directory: %w", err)
+	}
+
+	mgr := &autocert.Manager{
+		Prompt:     autocert.AcceptTOS,
+		HostPolicy: autocert.HostWhitelist(cfg.Domain),
+		Cache:      autocert.DirCache(certsDir),
+	}
+
+	tlsCfg := mgr.TLSConfig()
+	tlsCfg.MinVersion = tls.VersionTLS12
+
+	httpLn, err := opts.Listen(ctx, "tcp", ":80")
+	if err != nil {
+		return fmt.Errorf("listen on :80 for ACME HTTP-01: %w", err)
+	}
+	httpsLn, err := opts.Listen(ctx, "tcp", ":443")
+	if err != nil {
+		_ = httpLn.Close()
+		return fmt.Errorf("listen on :443 for ACME HTTPS: %w", err)
+	}
+
+	httpSrv := newHTTPServer(":80", mgr.HTTPHandler(nil), false)
+	httpsSrv := newHTTPServer(":443", app.Handler(), false)
+	httpsSrv.TLSConfig = tlsCfg
+
+	opts.Logger.Info("wicket server listening with ACME TLS",
+		"domain", cfg.Domain,
+		"public_url", cfg.PublicURL,
+		"certs_dir", certsDir,
+	)
+	if opts.OnReady != nil {
+		opts.OnReady(httpsLn.Addr().String())
+	}
+
+	errCh := make(chan error, 2)
+	go func() {
+		errCh <- httpSrv.Serve(httpLn)
+	}()
+	go func() {
+		errCh <- httpsSrv.ServeTLS(httpsLn, "", "")
+	}()
+
+	var firstErr error
+	remaining := 2
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		remaining = 1
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			firstErr = err
+		}
+	}
+
+	app.StopBackground()
+
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opts.ShutdownTimeout)
+	defer cancel()
+	shutdownErr := errors.Join(
+		httpSrv.Shutdown(shutdownCtx),
+		httpsSrv.Shutdown(shutdownCtx),
+	)
+
+	var serveErr error
+	if firstErr != nil {
+		serveErr = firstErr
+	}
+	for range remaining {
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr = errors.Join(serveErr, err)
+		}
+	}
+	return errors.Join(serveErr, shutdownErr)
+}
+
+func newHTTPServer(addr string, handler http.Handler, enableH2C bool) *http.Server {
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
+		IdleTimeout:       defaultIdleTimeout,
+	}
+	if enableH2C {
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		protocols.SetUnencryptedHTTP2(true)
+		srv.Protocols = protocols
+	}
+	return srv
+}
+
+func runRecover(ctx context.Context, args []string, opts CLIOptions) error {
+	dataDir := cmp.Or(strings.TrimSpace(opts.Getenv("WICKET_DATA_DIR")), defaultDataDir)
+
+	fs := flag.NewFlagSet("wicket recover", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+	fs.StringVar(&dataDir, "data-dir", dataDir, "directory containing wicket.db (env: WICKET_DATA_DIR)")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return errors.New("--data-dir must not be empty")
+	}
+
+	dbPath := filepath.Join(dataDir, "wicket.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("server is not initialized: database not found at %s", dbPath)
+		}
+		return fmt.Errorf("stat database: %w", err)
+	}
+
+	st, err := store.Open(ctx, dbPath)
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer func() {
+		_ = st.Close()
+	}()
+
+	token, expiresAt, err := auth.CreateRecoveryTokenForStore(ctx, st, time.Now(), 0)
+	if err != nil {
+		return err
+	}
+
+	_, _ = fmt.Fprintf(opts.Stdout, "Recovery token: %s\nExpires at:     %s\n", token, expiresAt.UTC().Format(time.RFC3339))
+	return nil
+}

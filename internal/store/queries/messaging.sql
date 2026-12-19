@@ -1,0 +1,159 @@
+-- name: InsertConversation :one
+INSERT INTO conversations (public_id, kind, created_at, updated_at)
+VALUES (?, ?, ?, ?)
+RETURNING id, public_id, kind, created_at, updated_at;
+
+-- name: InsertConversationMember :exec
+INSERT OR IGNORE INTO conversation_members (conversation_id, peer_id, created_at)
+VALUES (?, ?, ?);
+
+-- name: GetConversationByID :one
+SELECT id, public_id, kind, created_at, updated_at
+FROM conversations
+WHERE id = ?;
+
+-- name: GetConversationByPublicID :one
+SELECT id, public_id, kind, created_at, updated_at
+FROM conversations
+WHERE public_id = ?;
+
+-- name: GetDMConversationByPeerID :one
+SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at
+FROM conversations c
+JOIN conversation_members cm ON cm.conversation_id = c.id
+WHERE c.kind = 'dm' AND cm.peer_id = ?
+LIMIT 1;
+
+-- name: ListConversations :many
+SELECT id, public_id, kind, created_at, updated_at
+FROM conversations
+ORDER BY updated_at DESC, id DESC;
+
+-- name: ListConversationsWithDetails :many
+SELECT
+    c.id,
+    c.public_id,
+    c.kind,
+    c.created_at,
+    c.updated_at,
+    CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,
+    p.public_id AS peer_public_id,
+    p.display_name AS peer_display_name,
+    p.base_url AS peer_base_url,
+    p.created_at AS peer_created_at,
+    CAST(COALESCE((
+        SELECT pk.key_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS peer_key_id,
+    lm.public_id AS last_message_public_id,
+    lm.direction AS last_message_direction,
+    lm.content_type AS last_message_content_type,
+    lm.body AS last_message_body,
+    lm.status AS last_message_status,
+    lm.error_message AS last_message_error_message,
+    lm.created_at AS last_message_created_at
+FROM conversations c
+LEFT JOIN conversation_members cm ON cm.id = (
+    SELECT cm2.id
+    FROM conversation_members cm2
+    WHERE cm2.conversation_id = c.id
+    ORDER BY cm2.id ASC
+    LIMIT 1
+)
+LEFT JOIN peers p ON p.id = cm.peer_id
+LEFT JOIN messages lm ON lm.id = (
+    SELECT m2.id
+    FROM messages m2
+    WHERE m2.conversation_id = c.id
+    ORDER BY m2.id DESC
+    LIMIT 1
+)
+ORDER BY COALESCE(lm.created_at, c.updated_at, c.created_at) DESC, COALESCE(lm.id, 0) DESC, c.id DESC;
+
+-- name: TouchConversation :exec
+UPDATE conversations
+SET updated_at = ?
+WHERE id = ?;
+
+-- name: DeleteConversationByID :execrows
+DELETE FROM conversations
+WHERE id = ?;
+
+-- name: ListConversationMemberPeerIDs :many
+SELECT peer_id
+FROM conversation_members
+WHERE conversation_id = ?
+ORDER BY id ASC;
+
+-- name: InsertMessage :one
+INSERT INTO messages (
+    public_id,
+    conversation_id,
+    sender_peer_id,
+    direction,
+    content_type,
+    body,
+    status,
+    error_message,
+    created_at,
+    updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at;
+
+-- name: GetMessageByID :one
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE id = ?;
+
+-- name: GetOwnerMessageByPublicID :one
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE public_id = ? AND direction = 'outgoing';
+
+-- name: CountMessagesByPublicID :one
+SELECT COUNT(*)
+FROM messages
+WHERE public_id = ?;
+
+-- name: GetPeerMessageByPublicID :one
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE sender_peer_id = ? AND public_id = ?;
+
+-- name: GetMessageByConversationAndPublicID :one
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE conversation_id = ? AND public_id = ?
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: ListMessages :many
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE conversation_id = ?
+ORDER BY id DESC
+LIMIT ?;
+
+-- name: ListMessagesBeforeID :many
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE conversation_id = ? AND id < ?
+ORDER BY id DESC
+LIMIT ?;
+
+-- name: GetLatestMessageByConversationID :one
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+FROM messages
+WHERE conversation_id = ?
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: UpdateMessageStatus :one
+UPDATE messages
+SET status = ?, error_message = ?, updated_at = ?
+WHERE id = ?
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at;

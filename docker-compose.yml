@@ -1,0 +1,19 @@
+services:
+  wicket:
+    build: .
+    image: wicket:local
+    restart: unless-stopped
+    ports:
+      - "${WICKET_PORT:-8080}:8080"
+    environment:
+      WICKET_DATA_DIR: /data
+      WICKET_LISTEN: :8080
+      WICKET_PUBLIC_URL: ${WICKET_PUBLIC_URL:-}
+      WICKET_SETUP_TOKEN: ${WICKET_SETUP_TOKEN:-}
+      WICKET_RECOVERY_TOKEN: ${WICKET_RECOVERY_TOKEN:-}
+      WICKET_ALLOW_PRIVATE_PEERS: ${WICKET_ALLOW_PRIVATE_PEERS:-false}
+    volumes:
+      - wicket_data:/data
+
+volumes:
+  wicket_data:

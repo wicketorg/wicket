@@ -1,0 +1,106 @@
+-- name: UpsertPeer :one
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (base_url) DO UPDATE SET
+    display_name = excluded.display_name,
+    supported_suites = excluded.supported_suites,
+    updated_at = excluded.updated_at
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at;
+
+-- name: GetPeerByID :one
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+FROM peers
+WHERE id = ?;
+
+-- name: GetPeerByPublicID :one
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+FROM peers
+WHERE public_id = ?;
+
+-- name: GetPeerByBaseURL :one
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+FROM peers
+WHERE base_url = ?;
+
+-- name: ListPeers :many
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+FROM peers
+ORDER BY created_at DESC, id DESC;
+
+-- name: ListContacts :many
+SELECT
+    p.id,
+    p.public_id,
+    p.base_url,
+    p.display_name,
+    p.supported_suites,
+    p.created_at,
+    p.updated_at,
+    CAST(COALESCE((
+        SELECT pk.key_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS key_id,
+    CAST(COALESCE((
+        SELECT c.public_id
+        FROM conversations c
+        JOIN conversation_members cm ON cm.conversation_id = c.id
+        WHERE c.kind = 'dm' AND cm.peer_id = p.id
+        ORDER BY c.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS conversation_id
+FROM peers p
+ORDER BY p.created_at DESC, p.id DESC;
+
+-- name: DeletePeerByID :execrows
+DELETE FROM peers
+WHERE id = ?;
+
+-- name: DeletePeerByPublicID :execrows
+DELETE FROM peers
+WHERE public_id = ?;
+
+-- name: UpsertPeerKey :one
+INSERT INTO peer_keys (peer_id, suite_id, key_id, public_key, created_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (key_id) DO UPDATE SET
+    suite_id = excluded.suite_id,
+    public_key = excluded.public_key
+WHERE peer_keys.peer_id = excluded.peer_id
+RETURNING id, peer_id, suite_id, key_id, public_key, created_at;
+
+-- name: GetPeerKeyByKeyID :one
+SELECT id, peer_id, suite_id, key_id, public_key, created_at
+FROM peer_keys
+WHERE key_id = ?;
+
+-- name: GetPeerWithKeyByKeyID :one
+SELECT
+    p.id AS peer_id,
+    p.public_id AS peer_public_id,
+    p.base_url,
+    p.display_name,
+    p.supported_suites,
+    pk.id AS peer_key_id,
+    pk.suite_id,
+    pk.key_id,
+    pk.public_key
+FROM peer_keys pk
+JOIN peers p ON p.id = pk.peer_id
+WHERE pk.key_id = ?;
+
+-- name: ListPeerKeysByPeerID :many
+SELECT id, peer_id, suite_id, key_id, public_key, created_at
+FROM peer_keys
+WHERE peer_id = ?
+ORDER BY id ASC;
+
+-- name: DeletePeerKeysByPeerID :exec
+DELETE FROM peer_keys
+WHERE peer_id = ?;
+
+-- name: DeletePeerKeysExceptKeyID :exec
+DELETE FROM peer_keys
+WHERE peer_id = ? AND key_id != ?;

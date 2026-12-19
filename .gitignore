@@ -1,0 +1,18 @@
+# Build artifacts
+/bin/
+/wicket
+coverage.out
+
+# Runtime state
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Frontend
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+
+# OS / editor
+.DS_Store

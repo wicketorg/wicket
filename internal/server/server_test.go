@@ -1,0 +1,589 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"connectrpc.com/connect"
+
+	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketchat/wicket/internal/events"
+	"github.com/wicketchat/wicket/internal/server"
+	"github.com/wicketchat/wicket/internal/store"
+	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+)
+
+type pipeListener struct {
+	addr   net.Addr
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{
+		addr:   &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8080},
+		conns:  make(chan net.Conn),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr {
+	return l.addr
+}
+
+func (l *pipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	c1, c2 := net.Pipe()
+	select {
+	case l.conns <- c2:
+		return c1, nil
+	case <-l.closed:
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		_ = c1.Close()
+		_ = c2.Close()
+		return nil, ctx.Err()
+	}
+}
+
+func newH2CClient(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: dial,
+			Protocols:   protocols,
+		},
+	}
+}
+
+func newPipeHTTPServer(t *testing.T, handler http.Handler) (*pipeListener, *http.Client) {
+	t.Helper()
+	pl := newPipeListener()
+	srv := &httptest.Server{
+		Listener: pl,
+		Config: &http.Server{
+			Handler: handler,
+		},
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	httpClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: pl.DialContext,
+		},
+	}
+	return pl, httpClient
+}
+
+func insertTestSession(t *testing.T, st *store.Store, token string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(token))
+	nowMs := time.Now().UnixMilli()
+	_, err := st.Writer().InsertSession(t.Context(), sqlcgen.InsertSessionParams{
+		TokenHash:  sum[:],
+		CreatedAt:  nowMs,
+		ExpiresAt:  nowMs + int64(time.Hour/time.Millisecond),
+		LastSeenAt: nowMs,
+	})
+	if err != nil {
+		t.Fatalf("InsertSession: %v", err)
+	}
+}
+
+func insertTestPasskey(t *testing.T, st *store.Store) {
+	t.Helper()
+	nowMs := time.Now().UnixMilli()
+	_, err := st.Writer().InsertPasskey(t.Context(), sqlcgen.InsertPasskeyParams{
+		PublicID:       "pk-test-1",
+		Name:           "Test Key",
+		CredentialID:   []byte("cred-id-1"),
+		CredentialJson: []byte(`{"id":"Y3JlZC1pZC0x"}`),
+		CreatedAt:      nowMs,
+		LastUsedAt:     sql.NullInt64{Int64: nowMs, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("InsertPasskey: %v", err)
+	}
+}
+
+func TestHTTPRoutesInviteHealthzSPAAndRPCIsolation(t *testing.T) {
+	t.Parallel()
+
+	staticFS := fstest.MapFS{
+		"dist/index.html":    &fstest.MapFile{Data: []byte("<!doctype html><html><body>Wicket SPA</body></html>")},
+		"dist/assets/app.js": &fstest.MapFile{Data: []byte("console.log('wicket');")},
+		"dist/manifest.json": &fstest.MapFile{Data: []byte(`{"name":"Wicket"}`)},
+	}
+
+	app, err := server.NewApp(t.Context(), server.AppConfig{
+		DataDir:   t.TempDir(),
+		PublicURL: "https://alice.example.com",
+		StaticFS:  staticFS,
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	_, httpClient := newPipeHTTPServer(t, app.Handler())
+	baseURL := "http://wicket.local"
+
+	t.Run("GET and HEAD /healthz", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req, err := http.NewRequestWithContext(t.Context(), method, baseURL+"/healthz", http.NoBody)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s /healthz: %v", method, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s /healthz status = %d, want 200", method, resp.StatusCode)
+			}
+			if method == http.MethodGet && string(body) != "ok\n" {
+				t.Fatalf("GET /healthz body = %q, want %q", string(body), "ok\n")
+			}
+		}
+	})
+
+	t.Run("GET and HEAD /invite", func(t *testing.T) {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req, err := http.NewRequestWithContext(t.Context(), method, baseURL+"/invite", http.NoBody)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatalf("%s /invite: %v", method, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s /invite status = %d, want 200", method, resp.StatusCode)
+			}
+			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+				t.Fatalf("%s /invite Content-Type = %q, want text/html", method, ct)
+			}
+			if method == http.MethodGet {
+				html := string(body)
+				for _, want := range []string{"window.location.hash", "Add Contact", "Copy invite code", "missing or malformed"} {
+					if !strings.Contains(html, want) {
+						t.Fatalf("GET /invite missing %q", want)
+					}
+				}
+			}
+		}
+	})
+
+	t.Run("SPA root, static files, and client-side route fallback", func(t *testing.T) {
+		cases := []struct {
+			path       string
+			wantStatus int
+			wantBody   string
+		}{
+			{path: "/", wantStatus: http.StatusOK, wantBody: "Wicket SPA"},
+			{path: "/assets/app.js", wantStatus: http.StatusOK, wantBody: "console.log('wicket');"},
+			{path: "/manifest.json", wantStatus: http.StatusOK, wantBody: `"Wicket"`},
+			{path: "/chat/conv-123", wantStatus: http.StatusOK, wantBody: "Wicket SPA"},
+			{path: "/settings/passkeys", wantStatus: http.StatusOK, wantBody: "Wicket SPA"},
+			{path: "/assets/missing.js", wantStatus: http.StatusNotFound, wantBody: ""},
+			{path: "/wicket.v1.UnknownService/UnknownMethod", wantStatus: http.StatusNotFound, wantBody: ""},
+		}
+
+		for _, tc := range cases {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+tc.path, http.NoBody)
+			if err != nil {
+				t.Fatalf("new request %s: %v", tc.path, err)
+			}
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				t.Fatalf("GET %s: %v", tc.path, err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+
+			if resp.StatusCode != tc.wantStatus {
+				t.Fatalf("GET %s status = %d, want %d", tc.path, resp.StatusCode, tc.wantStatus)
+			}
+			if tc.wantBody != "" && !strings.Contains(string(body), tc.wantBody) {
+				t.Fatalf("GET %s body = %q, want substring %q", tc.path, string(body), tc.wantBody)
+			}
+		}
+	})
+
+	t.Run("Embedded web.DistFS serves default index.html", func(t *testing.T) {
+		defaultApp, err := server.NewApp(t.Context(), server.AppConfig{
+			DataDir:   t.TempDir(),
+			PublicURL: "https://bob.example.com",
+		})
+		if err != nil {
+			t.Fatalf("NewApp default: %v", err)
+		}
+		t.Cleanup(func() { _ = defaultApp.Close() })
+
+		_, defaultClient := newPipeHTTPServer(t, defaultApp.Handler())
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://wicket.local/", http.NoBody)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := defaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /: %v", err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET / status = %d, want 200", resp.StatusCode)
+		}
+		if !strings.Contains(string(body), "<title>Wicket</title>") {
+			t.Fatalf("GET / did not return embedded index.html: %q", string(body))
+		}
+	})
+}
+
+func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
+	t.Parallel()
+
+	app, err := server.NewApp(t.Context(), server.AppConfig{
+		DataDir:   t.TempDir(),
+		PublicURL: "https://alice.example.com",
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	pl, _ := newPipeHTTPServer(t, app.Handler())
+
+	h2cClient := newH2CClient(pl.DialContext)
+	client := wicketv1connect.NewClientServiceClient(h2cClient, "http://wicket.local")
+
+	// 1. Unauthenticated stream must be rejected with CodeUnauthenticated.
+	unauthStream, err := client.SubscribeEvents(t.Context(), connect.NewRequest(&wicketv1.SubscribeEventsRequest{}))
+	if err != nil {
+		t.Fatalf("SubscribeEvents unauth call: %v", err)
+	}
+	if unauthStream.Receive() {
+		t.Fatalf("expected unauthenticated error, got event %v", unauthStream.Msg())
+	}
+	if got := connect.CodeOf(unauthStream.Err()); got != connect.CodeUnauthenticated {
+		t.Fatalf("unauth code = %v, want %v (err: %v)", got, connect.CodeUnauthenticated, unauthStream.Err())
+	}
+	_ = unauthStream.Close()
+
+	// 2. Authenticated h2c stream receives live events.
+	const sessionToken = "test-session-token-123"
+	insertTestSession(t, app.Store, sessionToken)
+
+	streamCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	req := connect.NewRequest(&wicketv1.SubscribeEventsRequest{AfterEventId: 0})
+	req.Header().Set("Cookie", "wicket_session="+sessionToken)
+
+	stream, err := client.SubscribeEvents(streamCtx, req)
+	if err != nil {
+		t.Fatalf("SubscribeEvents auth call: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	gotCh := make(chan *wicketv1.SubscribeEventsResponse, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		if stream.Receive() {
+			gotCh <- stream.Msg()
+		}
+		errCh <- stream.Err()
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for app.Broker.SubscriberCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if app.Broker.SubscriberCount() != 1 {
+		t.Fatalf("SubscriberCount = %d, want 1", app.Broker.SubscriberCount())
+	}
+
+	ev, err := events.Append(t.Context(), app.Store, events.ContactRemoved("peer-h2c", "conv-h2c"), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("events.Append: %v", err)
+	}
+
+	select {
+	case got := <-gotCh:
+		if got.GetEventId() != ev.ID || got.GetContactRemoved().GetContactId() != "peer-h2c" {
+			t.Fatalf("unexpected h2c event: %v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for h2c streamed event")
+	}
+
+	cancel()
+	<-errCh
+}
+
+func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
+	t.Parallel()
+
+	envMap := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+
+	t.Run("env vars populate defaults and flags override env", func(t *testing.T) {
+		env := envMap(map[string]string{
+			"WICKET_DATA_DIR":            "/env/data",
+			"WICKET_LISTEN":              ":9090",
+			"WICKET_PUBLIC_URL":          "https://env.example.com/",
+			"WICKET_ALLOW_PRIVATE_PEERS": "true",
+			"WICKET_SETUP_TOKEN":         "env-setup",
+			"WICKET_RECOVERY_TOKEN":      "env-recovery",
+		})
+
+		cfg, err := server.ParseServeConfig(nil, env, io.Discard)
+		if err != nil {
+			t.Fatalf("ParseServeConfig env: %v", err)
+		}
+		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != "env-setup" || cfg.RecoveryToken != "env-recovery" {
+			t.Fatalf("unexpected env cfg: %+v", cfg)
+		}
+
+		// Flags override env vars.
+		cfg2, err := server.ParseServeConfig([]string{
+			"--data-dir", "/flag/data",
+			"--listen", "127.0.0.1:8443",
+			"--public-url", "https://flag.example.com:8443",
+			"--allow-private-peers=false",
+		}, env, io.Discard)
+		if err != nil {
+			t.Fatalf("ParseServeConfig flags: %v", err)
+		}
+		if cfg2.DataDir != "/flag/data" || cfg2.Listen != "127.0.0.1:8443" || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers {
+			t.Fatalf("unexpected flag override cfg: %+v", cfg2)
+		}
+	})
+
+	t.Run("domain defaults public-url to https://<domain>", func(t *testing.T) {
+		cfg, err := server.ParseServeConfig([]string{"--domain", "chat.example.com"}, nil, io.Discard)
+		if err != nil {
+			t.Fatalf("ParseServeConfig domain: %v", err)
+		}
+		if cfg.Domain != "chat.example.com" || cfg.PublicURL != "https://chat.example.com" || cfg.DataDir != "./data" {
+			t.Fatalf("unexpected domain cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("validation errors", func(t *testing.T) {
+		cases := []struct {
+			name string
+			args []string
+			env  map[string]string
+		}{
+			{
+				name: "missing public-url without domain",
+				args: nil,
+			},
+			{
+				name: "http public-url rejected",
+				args: []string{"--public-url", "http://example.com"},
+			},
+			{
+				name: "tls-cert without tls-key",
+				args: []string{"--public-url", "https://example.com", "--tls-cert", "/tmp/cert.pem"},
+			},
+			{
+				name: "tls-key without tls-cert",
+				args: []string{"--public-url", "https://example.com", "--tls-key", "/tmp/key.pem"},
+			},
+			{
+				name: "domain combined with tls-cert and tls-key",
+				args: []string{"--domain", "chat.example.com", "--tls-cert", "a.pem", "--tls-key", "b.pem"},
+			},
+			{
+				name: "domain with scheme",
+				args: []string{"--domain", "https://chat.example.com"},
+			},
+			{
+				name: "invalid WICKET_ALLOW_PRIVATE_PEERS",
+				args: []string{"--public-url", "https://example.com"},
+				env:  map[string]string{"WICKET_ALLOW_PRIVATE_PEERS": "not-a-bool"},
+			},
+			{
+				name: "unexpected positional arg",
+				args: []string{"--public-url", "https://example.com", "extra"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := server.ParseServeConfig(tc.args, envMap(tc.env), io.Discard); err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestCLIRecoverSubcommand(t *testing.T) {
+	t.Parallel()
+
+	// 1. Non-existent data-dir fails without creating a database.
+	emptyDir := filepath.Join(t.TempDir(), "missing")
+	var stdout bytes.Buffer
+	err := server.RunCLI(t.Context(), []string{"recover", "--data-dir", emptyDir}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+		Stdout: &stdout,
+		Stderr: io.Discard,
+	})
+	if err == nil {
+		t.Fatal("expected error for missing database, got nil")
+	}
+
+	// 2. Uninitialized DB (no passkeys) fails.
+	dataDir := t.TempDir()
+	st, err := store.Open(t.Context(), filepath.Join(dataDir, "wicket.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	err = server.RunCLI(t.Context(), []string{"recover", "--data-dir", dataDir}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+		Stdout: &stdout,
+		Stderr: io.Discard,
+	})
+	if err == nil {
+		t.Fatal("expected error for uninitialized server, got nil")
+	}
+
+	// 3. Initialized DB succeeds and prints recovery token + expiry.
+	insertTestPasskey(t, st)
+	_ = st.Close()
+
+	stdout.Reset()
+	err = server.RunCLI(t.Context(), []string{"recover", "--data-dir", dataDir}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+		Stdout: &stdout,
+		Stderr: io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("wicket recover initialized: %v", err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "Recovery token: ") || !strings.Contains(out, "Expires at:") {
+		t.Fatalf("unexpected recover output: %q", out)
+	}
+
+	// Unknown subcommand returns error.
+	if err := server.RunCLI(t.Context(), []string{"bogus"}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+	}); err == nil {
+		t.Fatal("expected error for unknown subcommand, got nil")
+	}
+}
+
+func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	serveCtx, cancelServe := context.WithCancel(t.Context())
+	defer cancelServe()
+
+	pl := newPipeListener()
+	readyCh := make(chan string, 1)
+	var stdout bytes.Buffer
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- server.RunCLI(serveCtx, []string{
+			"--data-dir", dataDir,
+			"--listen", "127.0.0.1:0",
+			"--public-url", "https://serve.example.com",
+		}, server.CLIOptions{
+			Getenv: func(string) string { return "" },
+			Stdout: &stdout,
+			Stderr: io.Discard,
+			Listen: func(context.Context, string, string) (net.Listener, error) {
+				return pl, nil
+			},
+			OnReady: func(addr string) {
+				readyCh <- addr
+			},
+		})
+	}()
+
+	select {
+	case <-readyCh:
+	case err := <-errCh:
+		t.Fatalf("serve exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server ready")
+	}
+
+	// Generated bootstrap token should have been printed to stdout.
+	if !strings.Contains(stdout.String(), "First-run setup token: ") {
+		t.Fatalf("expected bootstrap token in stdout, got %q", stdout.String())
+	}
+
+	// Verify /healthz and AuthService.GetAuthStatus over h2c work.
+	h2cClient := newH2CClient(pl.DialContext)
+
+	authClient := wicketv1connect.NewAuthServiceClient(h2cClient, "http://wicket.local")
+	statusResp, err := authClient.GetAuthStatus(t.Context(), connect.NewRequest(&wicketv1.GetAuthStatusRequest{}))
+	if err != nil {
+		t.Fatalf("GetAuthStatus over h2c: %v", err)
+	}
+	if !statusResp.Msg.GetNeedsSetup() {
+		t.Fatalf("NeedsSetup = false, want true")
+	}
+
+	// Trigger graceful shutdown and ensure RunCLI returns nil cleanly.
+	cancelServe()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serve shutdown returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for graceful shutdown")
+	}
+}

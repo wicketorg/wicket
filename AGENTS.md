@@ -1,0 +1,29 @@
+# AGENTS.md
+
+Wicket is a self-hosted, decentralized 1-on-1 chat application with passkey login, out-of-band contact linking, hybrid post-quantum peer authentication, and an installable React 19 PWA embedded in a single Go binary.
+
+## Architecture and tooling
+
+- Backend: Go 1.27 (`github.com/wicketchat/wicket`), Connect/gRPC (`connectrpc.com/connect`), pure-Go SQLite (`modernc.org/sqlite`, zero CGO).
+- Frontend: React 19, strict TypeScript, Vite, Biome, and Vitest in `web/`. Built assets live in `web/dist/` and are embedded into the Go binary via `web/embed.go`.
+- Contracts: Protobuf schemas live in `proto/wicket/v1/`. Generated Go code lives in `gen/wicket/v1/` and generated TypeScript code lives in `web/src/gen/wicket/v1/`. Never edit generated files by hand.
+
+## Makefile workflow
+
+Run all common tasks through `Makefile`:
+
+- `make gen` - runs `buf generate` (and `sqlc generate` when `sqlc.yaml` exists).
+- `make lint` - runs `buf lint`, `golangci-lint run ./...`, and frontend Biome + TypeScript checks (`cd web && node --run lint`).
+- `make test` - runs Go unit/integration tests (`go test ./...`) and frontend Vitest tests (`cd web && node --run test`).
+- `make test-e2e` - runs Go-level E2E tests (`-tags=e2e`).
+- `make build` - builds the frontend SPA and compiles `bin/wicket` with `CGO_ENABLED=0`.
+- `make dev-backend` - runs the Go backend for local development (defaults `WICKET_PUBLIC_URL=https://localhost:5173`).
+- `make dev-frontend` - runs the HTTPS Vite dev server using `mkcert` certificates.
+
+## Repository rules
+
+- Strict linting: keep `golangci-lint` (v2, configured in `.golangci.yml`), `buf lint`, and Biome (`web/biome.json`) passing with zero warnings.
+- No-CGO SQLite: always use pure-Go `modernc.org/sqlite` with WAL mode, `busy_timeout=5000`, `foreign_keys=ON`, a single-writer pool (`BEGIN IMMEDIATE`), and a multi-reader pool (`query_only=ON`). Keep `CGO_ENABLED=0` builds working.
+- Codegen: after changing any `.proto` file or SQL query, run `make gen` and commit the regenerated output in the same change.
+- npm security: keep `min-release-age=7` and `ignore-scripts=true` in `web/.npmrc`. Do not bypass these settings when adding packages.
+- Commit-per-step workflow: deliver each delta-plan step as one commit on the feature branch. Run `make gen && make lint && make test` (plus `make build` / `make test-e2e` as required by the step) before committing.

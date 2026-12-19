@@ -1,0 +1,152 @@
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
+import {
+  FinishAddPasskeyResponseSchema,
+  ListPasskeysResponseSchema,
+  PasskeySchema,
+} from "../gen/wicket/v1/client_pb";
+import { createMockClients, renderApp } from "../test/mockClients";
+
+describe("SettingsPage", () => {
+  it("updates display name and shows confirmation feedback", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    renderApp(clients, "/settings");
+
+    const nameInput = await screen.findByLabelText(/display name/i);
+    expect(nameInput).toHaveValue("Alice");
+
+    await user.clear(nameInput);
+    await user.type(nameInput, "Alice Smith");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Display name updated.",
+    );
+    expect(client.updateDisplayName).toHaveBeenCalledWith({
+      displayName: "Alice Smith",
+    });
+  });
+
+  it("guards deletion of the last passkey, allows adding and deleting passkeys, and handles FailedPrecondition", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    let passkeys = [
+      create(PasskeySchema, {
+        id: "pk-1",
+        name: "Phone",
+        createdAtUnixMs: 1700000000000n,
+        lastUsedAtUnixMs: 1700000100000n,
+      }),
+    ];
+
+    client.listPasskeys.mockImplementation(async () =>
+      create(ListPasskeysResponseSchema, { passkeys }),
+    );
+    client.finishAddPasskey.mockImplementation(async (req) => {
+      const added = create(PasskeySchema, {
+        id: "pk-2",
+        name: req.name || "Passkey",
+        createdAtUnixMs: 1700000200000n,
+        lastUsedAtUnixMs: 0n,
+      });
+      passkeys = [...passkeys, added];
+      return create(FinishAddPasskeyResponseSchema, { passkey: added });
+    });
+    client.deletePasskey.mockImplementation(async (req) => {
+      passkeys = passkeys.filter((p) => p.id !== req.id);
+      return { $typeName: "wicket.v1.DeletePasskeyResponse" };
+    });
+
+    renderApp(clients, "/settings");
+
+    expect(await screen.findByText("Phone")).toBeInTheDocument();
+    const initialDeleteBtn = screen.getByRole("button", { name: /^delete$/i });
+    expect(initialDeleteBtn).toBeDisabled();
+
+    // Add a second passkey
+    await user.type(screen.getByLabelText(/new passkey label/i), "Laptop");
+    await user.click(screen.getByRole("button", { name: /add passkey/i }));
+
+    expect(await screen.findByText("Laptop")).toBeInTheDocument();
+    expect(client.finishAddPasskey).toHaveBeenCalledWith(
+      expect.objectContaining({
+        challengeId: "chal-add-1",
+        name: "Laptop",
+      }),
+    );
+
+    // Delete buttons are now enabled
+    const deleteButtons = screen.getAllByRole("button", { name: /^delete$/i });
+    expect(deleteButtons).toHaveLength(2);
+    for (const btn of deleteButtons) {
+      expect(btn).toBeEnabled();
+    }
+
+    // Trigger FailedPrecondition from server first to verify error handling
+    client.deletePasskey.mockRejectedValueOnce(
+      new ConnectError(
+        "cannot delete the last remaining passkey",
+        Code.FailedPrecondition,
+      ),
+    );
+    const secondDelete = deleteButtons[1];
+    if (!secondDelete) {
+      throw new Error("expected second delete button");
+    }
+    await user.click(secondDelete);
+    await user.click(screen.getByRole("button", { name: /confirm delete/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /cannot delete the last remaining passkey/i,
+    );
+
+    // Now delete succeeds
+    const retryDeleteButtons = screen.getAllByRole("button", {
+      name: /^delete$/i,
+    });
+    const retryBtn = retryDeleteButtons[1];
+    if (!retryBtn) {
+      throw new Error("expected retry delete button");
+    }
+    await user.click(retryBtn);
+    await user.click(screen.getByRole("button", { name: /confirm delete/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Laptop")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /^delete$/i })).toBeDisabled();
+  });
+
+  it("signs out and redirects to login", async () => {
+    const user = userEvent.setup();
+    const { clients, auth } = createMockClients();
+
+    let authed = true;
+    auth.getAuthStatus.mockImplementation(async () =>
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: false,
+        recoveryAvailable: false,
+        authenticated: authed,
+      }),
+    );
+    auth.logout.mockImplementation(async () => {
+      authed = false;
+      return { $typeName: "wicket.v1.LogoutResponse" };
+    });
+
+    renderApp(clients, "/settings");
+
+    await user.click(await screen.findByRole("button", { name: /sign out/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to Wicket" }),
+    ).toBeInTheDocument();
+  });
+});

@@ -1,0 +1,236 @@
+syntax = "proto3";
+
+package wicket.v1;
+
+service ClientService {
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  rpc UpdateDisplayName(UpdateDisplayNameRequest) returns (UpdateDisplayNameResponse);
+  rpc ListPasskeys(ListPasskeysRequest) returns (ListPasskeysResponse);
+  rpc BeginAddPasskey(BeginAddPasskeyRequest) returns (BeginAddPasskeyResponse);
+  rpc FinishAddPasskey(FinishAddPasskeyRequest) returns (FinishAddPasskeyResponse);
+  rpc DeletePasskey(DeletePasskeyRequest) returns (DeletePasskeyResponse);
+  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
+  rpc ListInvites(ListInvitesRequest) returns (ListInvitesResponse);
+  rpc RevokeInvite(RevokeInviteRequest) returns (RevokeInviteResponse);
+  rpc RedeemInvite(RedeemInviteRequest) returns (RedeemInviteResponse);
+  rpc ListContacts(ListContactsRequest) returns (ListContactsResponse);
+  rpc RemoveContact(RemoveContactRequest) returns (RemoveContactResponse);
+  rpc ListConversations(ListConversationsRequest) returns (ListConversationsResponse);
+  rpc ListMessages(ListMessagesRequest) returns (ListMessagesResponse);
+  rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
+  rpc RetryMessage(RetryMessageRequest) returns (RetryMessageResponse);
+  rpc SubscribeEvents(SubscribeEventsRequest) returns (stream SubscribeEventsResponse);
+}
+
+message Passkey {
+  string id = 1;
+  string name = 2;
+  int64 created_at_unix_ms = 3;
+  int64 last_used_at_unix_ms = 4;
+}
+
+message Invite {
+  string id = 1;
+  string label = 2;
+  int64 created_at_unix_ms = 3;
+  int64 expires_at_unix_ms = 4;
+}
+
+message Contact {
+  string id = 1;
+  string display_name = 2;
+  string base_url = 3;
+  string key_id = 4;
+  string conversation_id = 5;
+  int64 created_at_unix_ms = 6;
+}
+
+enum MessageDirection {
+  MESSAGE_DIRECTION_UNSPECIFIED = 0;
+  MESSAGE_DIRECTION_OUTGOING = 1;
+  MESSAGE_DIRECTION_INCOMING = 2;
+}
+
+enum MessageStatus {
+  MESSAGE_STATUS_UNSPECIFIED = 0;
+  MESSAGE_STATUS_PENDING = 1;
+  MESSAGE_STATUS_SENT = 2;
+  MESSAGE_STATUS_FAILED = 3;
+  MESSAGE_STATUS_RECEIVED = 4;
+}
+
+message Message {
+  string id = 1;
+  string conversation_id = 2;
+  MessageDirection direction = 3;
+  string content_type = 4;
+  string body = 5;
+  MessageStatus status = 6;
+  string error_message = 7;
+  int64 created_at_unix_ms = 8;
+}
+
+message Conversation {
+  string id = 1;
+  string kind = 2;
+  Contact peer = 3;
+  Message last_message = 4;
+  int64 updated_at_unix_ms = 5;
+}
+
+message GetProfileRequest {}
+
+message GetProfileResponse {
+  string display_name = 1;
+  string public_url = 2;
+  string key_id = 3;
+}
+
+message UpdateDisplayNameRequest {
+  string display_name = 1;
+}
+
+message UpdateDisplayNameResponse {
+  string display_name = 1;
+}
+
+message ListPasskeysRequest {}
+
+message ListPasskeysResponse {
+  repeated Passkey passkeys = 1;
+}
+
+message BeginAddPasskeyRequest {}
+
+message BeginAddPasskeyResponse {
+  string challenge_id = 1;
+  bytes creation_options_json = 2;
+}
+
+message FinishAddPasskeyRequest {
+  string challenge_id = 1;
+  string name = 2;
+  bytes credential_json = 3;
+}
+
+message FinishAddPasskeyResponse {
+  Passkey passkey = 1;
+}
+
+message DeletePasskeyRequest {
+  string id = 1;
+}
+
+message DeletePasskeyResponse {}
+
+message CreateInviteRequest {
+  string label = 1;
+}
+
+message CreateInviteResponse {
+  Invite invite = 1;
+  string invite_url = 2;
+  string invite_code = 3;
+}
+
+message ListInvitesRequest {}
+
+message ListInvitesResponse {
+  repeated Invite invites = 1;
+}
+
+message RevokeInviteRequest {
+  string id = 1;
+}
+
+message RevokeInviteResponse {}
+
+message RedeemInviteRequest {
+  string invite = 1;
+}
+
+message RedeemInviteResponse {
+  Contact contact = 1;
+  string conversation_id = 2;
+}
+
+message ListContactsRequest {}
+
+message ListContactsResponse {
+  repeated Contact contacts = 1;
+}
+
+message RemoveContactRequest {
+  string id = 1;
+}
+
+message RemoveContactResponse {}
+
+message ListConversationsRequest {}
+
+message ListConversationsResponse {
+  repeated Conversation conversations = 1;
+}
+
+message ListMessagesRequest {
+  string conversation_id = 1;
+  string before_id = 2;
+  int32 limit = 3;
+}
+
+message ListMessagesResponse {
+  repeated Message messages = 1;
+  bool has_more = 2;
+}
+
+message SendMessageRequest {
+  string conversation_id = 1;
+  string content_type = 2;
+  string body = 3;
+}
+
+message SendMessageResponse {
+  Message message = 1;
+}
+
+message RetryMessageRequest {
+  string message_id = 1;
+}
+
+message RetryMessageResponse {
+  Message message = 1;
+}
+
+message SubscribeEventsRequest {
+  int64 after_event_id = 1;
+}
+
+message SubscribeEventsResponse {
+  int64 event_id = 1;
+  oneof event {
+    MessageCreated message_created = 2;
+    MessageStatusChanged message_status_changed = 3;
+    ContactAdded contact_added = 4;
+    ContactRemoved contact_removed = 5;
+  }
+}
+
+message MessageCreated {
+  Message message = 1;
+}
+
+message MessageStatusChanged {
+  string message_id = 1;
+  string conversation_id = 2;
+  MessageStatus status = 3;
+  string error_message = 4;
+}
+
+message ContactAdded {
+  Contact contact = 1;
+}
+
+message ContactRemoved {
+  string contact_id = 1;
+  string conversation_id = 2;
+}
