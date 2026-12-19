@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ const (
 	defaultSessionTTL       = 30 * 24 * time.Hour
 	defaultChallengeTTL     = 5 * time.Minute
 	defaultRecoveryTokenTTL = 15 * time.Minute
+	bootstrapTokenTTL       = 24 * time.Hour // env setup, env recovery, and generated setup tokens
 	defaultCookieName       = "wicket_session"
 	sessionTouchIntervalMs  = int64(5 * time.Minute / time.Millisecond)
 )
@@ -57,6 +59,9 @@ type Config struct {
 
 	// Now overrides time.Now for deterministic testing.
 	Now func() time.Time
+
+	// Logger records token warnings at startup. Defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // Service implements passkey authentication, bootstrap/recovery token lifecycle,
@@ -114,6 +119,9 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	wa, err := webauthn.New(&webauthn.Config{

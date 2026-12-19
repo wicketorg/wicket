@@ -580,6 +580,66 @@ func TestLoginLogoutAndSignCountUpdate(t *testing.T) {
 	}
 }
 
+func TestBootstrapTokensExpireAfter24h(t *testing.T) {
+	// beginSetupAtExpiry checks that token works 1 minute before the 24 h
+	// expiry and fails at expiry, also after ensure (a restart) runs again.
+	beginSetupAtExpiry := func(t *testing.T, h *testHarness, token string, ensure func() error) {
+		t.Helper()
+		ctx := t.Context()
+		h.clock.Advance(24*time.Hour - time.Minute)
+		if _, err := h.authClient.BeginSetup(ctx, connect.NewRequest(&wicketv1.BeginSetupRequest{
+			Token:       token,
+			DisplayName: "Alice",
+		})); err != nil {
+			t.Fatalf("BeginSetup before expiry: %v", err)
+		}
+		h.clock.Advance(time.Minute)
+		if err := ensure(); err != nil {
+			t.Fatalf("ensure token after expiry: %v", err)
+		}
+		_, err := h.authClient.BeginSetup(ctx, connect.NewRequest(&wicketv1.BeginSetupRequest{
+			Token:       token,
+			DisplayName: "Alice",
+		}))
+		if connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("expected Unauthenticated after expiry, got %v", err)
+		}
+	}
+
+	t.Run("generated setup token", func(t *testing.T) {
+		h := newTestHarness(t)
+		token, _, err := h.svc.EnsureBootstrapToken(t.Context(), "")
+		if err != nil {
+			t.Fatalf("EnsureBootstrapToken: %v", err)
+		}
+		beginSetupAtExpiry(t, h, token, func() error { return nil })
+	})
+
+	t.Run("env setup token", func(t *testing.T) {
+		h := newTestHarness(t)
+		const envToken = "env-setup-token-0123456789abcdef"
+		ensure := func() error {
+			_, _, err := h.svc.EnsureBootstrapToken(t.Context(), envToken)
+			return err
+		}
+		if err := ensure(); err != nil {
+			t.Fatalf("EnsureBootstrapToken(env): %v", err)
+		}
+		beginSetupAtExpiry(t, h, envToken, ensure)
+	})
+
+	t.Run("env recovery token", func(t *testing.T) {
+		h := newTestHarness(t)
+		h.setupFirstRun(t, "Alice", "Key")
+		const envToken = "env-recovery-token-0123456789abc"
+		ensure := func() error { return h.svc.EnsureEnvRecoveryToken(t.Context(), envToken) }
+		if err := ensure(); err != nil {
+			t.Fatalf("EnsureEnvRecoveryToken: %v", err)
+		}
+		beginSetupAtExpiry(t, h, envToken, ensure)
+	})
+}
+
 func TestRecoveryFlowCLITokenAndEnvToken(t *testing.T) {
 	h := newTestHarness(t)
 	ctx := t.Context()

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -103,6 +105,56 @@ func TestOpenPragmasAndPools(t *testing.T) {
 	if err := st2.Close(); err != nil {
 		t.Fatalf("re-Open Close: %v", err)
 	}
+}
+
+func TestOpenFileModes(t *testing.T) {
+	assertModes := func(t *testing.T, dir, dbPath string, extra ...string) {
+		t.Helper()
+		st, err := Open(t.Context(), dbPath)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		want := map[string]fs.FileMode{dir: 0o700, dbPath: 0o600}
+		for _, path := range extra {
+			want[path] = 0o600
+		}
+		for path, want := range want {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("Stat(%q): %v", path, err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Fatalf("%s mode = %o, want %o", path, got, want)
+			}
+		}
+	}
+
+	t.Run("new database", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data")
+		assertModes(t, dir, filepath.Join(dir, "wicket.db"))
+	})
+
+	t.Run("existing 0755 dir and 0644 file become 0700 and 0600", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data")
+		dbPath := filepath.Join(dir, "wicket.db")
+		walPath := dbPath + "-wal"
+		// A first Store keeps a live WAL file, so SQLite does not recreate it.
+		first, err := Open(t.Context(), dbPath)
+		if err != nil {
+			t.Fatalf("Open first: %v", err)
+		}
+		t.Cleanup(func() { _ = first.Close() })
+		if err = os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{dbPath, walPath} {
+			if err = os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertModes(t, dir, dbPath, walPath)
+	})
 }
 
 func TestWithTxBeginImmediateAndRollback(t *testing.T) {

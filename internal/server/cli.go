@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/acme/autocert"
 
@@ -31,6 +32,7 @@ const (
 	defaultIdleTimeout       = 120 * time.Second
 	defaultShutdownTimeout   = 10 * time.Second
 	healthcheckTimeout       = 5 * time.Second
+	minEnvTokenLen           = 32
 )
 
 // ServeConfig holds resolved configuration for `wicket serve`.
@@ -157,6 +159,15 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 		return ServeConfig{}, errors.New("--data-dir must not be empty")
 	}
 
+	for _, env := range []struct{ name, token string }{
+		{"WICKET_SETUP_TOKEN", cfg.SetupToken},
+		{"WICKET_RECOVERY_TOKEN", cfg.RecoveryToken},
+	} {
+		if env.token != "" && utf8.RuneCountInString(env.token) < minEnvTokenLen {
+			return ServeConfig{}, fmt.Errorf("%s must be at least %d characters", env.name, minEnvTokenLen)
+		}
+	}
+
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
 		return ServeConfig{}, errors.New("--tls-cert and --tls-key must both be provided")
 	}
@@ -213,7 +224,7 @@ func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 	}()
 
 	if app.BootstrapTokenGenerated {
-		_, _ = fmt.Fprintf(opts.Stdout, "First-run setup token: %s\n", app.BootstrapToken)
+		_, _ = fmt.Fprintf(opts.Stdout, "First-run setup token: %s (expires in 24 h; restart for a new token)\n", app.BootstrapToken)
 	}
 
 	app.StartBackground(ctx)

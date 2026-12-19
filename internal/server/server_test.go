@@ -399,21 +399,26 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 		return func(k string) string { return m[k] }
 	}
 
+	const (
+		setupToken    = "env-setup-token-0123456789abcdef"
+		recoveryToken = "env-recovery-token-0123456789abc"
+	)
+
 	t.Run("env vars populate defaults and flags override env", func(t *testing.T) {
 		env := envMap(map[string]string{
 			"WICKET_DATA_DIR":            "/env/data",
 			"WICKET_LISTEN":              ":9090",
 			"WICKET_PUBLIC_URL":          "https://env.example.com/",
 			"WICKET_ALLOW_PRIVATE_PEERS": "true",
-			"WICKET_SETUP_TOKEN":         "env-setup",
-			"WICKET_RECOVERY_TOKEN":      "env-recovery",
+			"WICKET_SETUP_TOKEN":         setupToken,
+			"WICKET_RECOVERY_TOKEN":      recoveryToken,
 		})
 
 		cfg, err := server.ParseServeConfig(nil, env, io.Discard)
 		if err != nil {
 			t.Fatalf("ParseServeConfig env: %v", err)
 		}
-		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != "env-setup" || cfg.RecoveryToken != "env-recovery" {
+		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != setupToken || cfg.RecoveryToken != recoveryToken {
 			t.Fatalf("unexpected env cfg: %+v", cfg)
 		}
 
@@ -439,6 +444,17 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 		}
 		if cfg.Domain != "chat.example.com" || cfg.PublicURL != "https://chat.example.com" || cfg.DataDir != "./data" {
 			t.Fatalf("unexpected domain cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("short env tokens fail", func(t *testing.T) {
+		for _, name := range []string{"WICKET_SETUP_TOKEN", "WICKET_RECOVERY_TOKEN"} {
+			env := envMap(map[string]string{name: strings.Repeat("x", 31)})
+			_, err := server.ParseServeConfig([]string{"--public-url", "https://example.com"}, env, io.Discard)
+			want := name + " must be at least 32 characters"
+			if err == nil || err.Error() != want {
+				t.Fatalf("%s: got error %v, want %q", name, err, want)
+			}
 		}
 	})
 

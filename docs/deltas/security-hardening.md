@@ -236,7 +236,7 @@ Rejected: per-contact rate and byte quota, because contacts are semi-trusted and
   - Note: `make audit` builds and scans the `linux/amd64` image (Fly deploys amd64). When this was written, Alpine had no fixed arm64 busybox for CVE-2026-124747.
   - Note: `golang.org/x/net` is v0.65.0, not v0.64.0, because the audit tools need it. It includes the GO-2026-7051 fix.
   - Note: DS-0026 (no HEALTHCHECK) is fixed with `wicket healthcheck`, which uses the `serve` listen flags and env to call `/healthz` on the local listener. The container HEALTHCHECK reads WICKET_* env only, so configure container deployments with env, not CMD flags.
-- [ ] 2. Secret lifecycle: token length, token expiry, DB file mode (MR)
+- [x] 2. Secret lifecycle: token length, token expiry, DB file mode (MR)
   - Done when: tests show a setup or recovery env token shorter than 32 characters fails startup with the Experience message; env setup, env recovery, and generated setup tokens fail 24 h after insert, and `wicket recover` tokens keep their 15 min expiry; a new DB has directory mode 0700 and file mode 0600, and an existing 0644 file becomes 0600 (stories 3, 8).
   - Checks: `make gen && make lint && make test`
 - [ ] 3. Edge layer: client IP header, per-client rate limits, per-route body limits and read deadline, security headers, theme script file, `fly.toml` sets `Fly-Client-IP` (MR)
