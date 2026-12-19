@@ -105,9 +105,10 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   );
 
   const newestMessageId = messages[messages.length - 1]?.id ?? null;
+  const [sendScrollCount, setSendScrollCount] = useState(0);
   const previousNewestIdRef = useRef<string | null>(null);
+  const handledSendScrollCountRef = useRef(0);
   const isNearBottomRef = useRef(true);
-  const shouldScrollOnNextMessageRef = useRef(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const handleMessageScroll = (event: UIEvent<HTMLDivElement>) => {
@@ -115,18 +116,22 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   };
 
   useEffect(() => {
-    if (!newestMessageId || newestMessageId === previousNewestIdRef.current) {
+    const hasNewMessage =
+      newestMessageId !== null &&
+      newestMessageId !== previousNewestIdRef.current;
+    const isUserSend = sendScrollCount !== handledSendScrollCountRef.current;
+
+    if (!hasNewMessage && !isUserSend) {
       return;
     }
 
-    const isInitialLoad = previousNewestIdRef.current === null;
-    previousNewestIdRef.current = newestMessageId;
+    const isInitialLoad = hasNewMessage && previousNewestIdRef.current === null;
+    if (hasNewMessage) {
+      previousNewestIdRef.current = newestMessageId;
+    }
+    handledSendScrollCountRef.current = sendScrollCount;
 
-    const shouldScroll =
-      isInitialLoad ||
-      shouldScrollOnNextMessageRef.current ||
-      isNearBottomRef.current;
-    shouldScrollOnNextMessageRef.current = false;
+    const shouldScroll = isInitialLoad || isUserSend || isNearBottomRef.current;
 
     if (shouldScroll) {
       isNearBottomRef.current = true;
@@ -135,7 +140,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
         el.scrollIntoView({ block: "end" });
       }
     }
-  }, [newestMessageId]);
+  }, [newestMessageId, sendScrollCount]);
 
   const sendMutation = useMutation({
     mutationFn: (body: string) =>
@@ -148,8 +153,8 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       setDraft("");
       setSendError(null);
       if (resp.message) {
-        shouldScrollOnNextMessageRef.current = true;
         upsertMessageInCache(queryClient, resp.message);
+        setSendScrollCount((count) => count + 1);
       }
       void queryClient.invalidateQueries({
         queryKey: queryKeys.conversations,

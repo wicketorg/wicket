@@ -581,4 +581,146 @@ describe("ChatPage", () => {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it("scrolls after sendMessage resolves even if SSE delivers the sent message first while scrolled up", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    const sentMessage = create(MessageSchema, {
+      id: "msg-2",
+      conversationId: "conv-1",
+      direction: MessageDirection.OUTGOING,
+      body: "Race reply",
+      status: MessageStatus.PENDING,
+      createdAtUnixMs: 1700000200000n,
+    });
+
+    let resolveSend:
+      | ((
+          value: ReturnType<typeof create<typeof SendMessageResponseSchema>>,
+        ) => void)
+      | undefined;
+
+    try {
+      client.listConversations.mockResolvedValue(
+        create(ListConversationsResponseSchema, {
+          conversations: [makeConversation("conv-1", "Bob")],
+        }),
+      );
+      client.listMessages.mockResolvedValue(
+        create(ListMessagesResponseSchema, {
+          messages: [
+            create(MessageSchema, {
+              id: "msg-1",
+              conversationId: "conv-1",
+              direction: MessageDirection.INCOMING,
+              body: "Initial message",
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000100000n,
+            }),
+          ],
+          hasMore: false,
+        }),
+      );
+      client.sendMessage.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSend = resolve;
+          }),
+      );
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ApiProvider clients={clients}>
+            <MemoryRouter initialEntries={["/chat/conv-1"]}>
+              <Routes>
+                <Route path="/chat/:conversationId" element={<ChatPage />} />
+              </Routes>
+            </MemoryRouter>
+          </ApiProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText("Initial message")).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+
+      const log = screen.getByRole("log", { name: /messages/i });
+      const scrollPane = log.parentElement;
+      expect(scrollPane).not.toBeNull();
+      if (!scrollPane) {
+        return;
+      }
+
+      Object.defineProperty(scrollPane, "scrollHeight", {
+        configurable: true,
+        value: 1000,
+      });
+      Object.defineProperty(scrollPane, "clientHeight", {
+        configurable: true,
+        value: 400,
+      });
+      Object.defineProperty(scrollPane, "scrollTop", {
+        configurable: true,
+        writable: true,
+        value: 100,
+      });
+      fireEvent.scroll(scrollPane);
+
+      const composer = screen.getByRole("textbox", { name: /message/i });
+      await user.type(composer, "Race reply{Enter}");
+
+      await waitFor(() => {
+        expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      });
+
+      // SSE delivers the sent message before sendMessage resolves.
+      act(() => {
+        upsertMessageInCache(queryClient, sentMessage);
+      });
+
+      expect(await screen.findByText("Race reply")).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1);
+
+      // Resolving sendMessage should still scroll to the bottom.
+      act(() => {
+        resolveSend?.(
+          create(SendMessageResponseSchema, { message: sentMessage }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+      });
+
+      // Scrolling up again and receiving a peer message must not hijack scroll.
+      scrollPane.scrollTop = 100;
+      fireEvent.scroll(scrollPane);
+
+      act(() => {
+        upsertMessageInCache(
+          queryClient,
+          create(MessageSchema, {
+            id: "msg-3",
+            conversationId: "conv-1",
+            direction: MessageDirection.INCOMING,
+            body: "Later peer message",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000300000n,
+          }),
+        );
+      });
+
+      expect(await screen.findByText("Later peer message")).toBeInTheDocument();
+      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

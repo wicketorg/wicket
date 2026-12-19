@@ -86,6 +86,7 @@ export function SetupPage({ mode }: SetupPageProps) {
     }
 
     if (nextErrors.token || nextErrors.displayName) {
+      setupMutation.reset();
       setFieldErrors(nextErrors);
       if (nextErrors.token) {
         tokenInputRef.current?.focus();
