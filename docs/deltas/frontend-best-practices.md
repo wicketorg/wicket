@@ -86,7 +86,7 @@ Not relevant: no new libraries, frameworks, or build tools are introduced.
 - [x] 2. Global shell, theming, accessibility, and CSS foundations (MR)
   - Done when: light/dark `<meta name="theme-color">` (`#f8fafc` / `#020617`) and PWA manifest `theme_color` (`#f8fafc`) are set; base CSS sets `color-scheme: light dark`, `touch-action: manipulation`, and `.message-item` `content-visibility: auto`; shell adds a skip-to-main link, visible `:focus-visible` rings, non-redundant branding announcements (`aria-hidden` monogram and `translate="no"` brand name), and scroll padding for sticky bars (stories 4, 5).
   - Checks: `make lint && make test`
-- [ ] 3. Auth pages polish and inline validation (MR)
+- [x] 3. Auth pages polish and inline validation (MR)
   - Done when: initial setup shows inline field validation errors and moves focus to the first invalid field on submit while keeping form-level `role="alert"` for server and WebAuthn errors; auth pages use consistent accessibility attributes (`aria-hidden` monograms, `text-balance`, `autoComplete="off"` on passkey label), `:focus-visible` rings, and Unicode ellipsis (`…`) (story 5).
   - Checks: `make lint && make test`
 - [ ] 4. Contacts and Settings state and UX improvements (MR)

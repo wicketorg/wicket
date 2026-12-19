@@ -205,4 +205,108 @@ describe("Authentication and routing flows", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("shows inline validation errors and focuses the first invalid field on setup submit", async () => {
+    const user = userEvent.setup();
+    const { clients, auth } = createMockClients();
+
+    auth.getAuthStatus.mockResolvedValue(
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: true,
+        recoveryAvailable: false,
+        authenticated: false,
+      }),
+    );
+
+    renderApp(clients, "/");
+
+    expect(
+      await screen.findByRole("heading", { name: "Set up Wicket" }),
+    ).toBeInTheDocument();
+
+    const tokenInput = screen.getByLabelText(/bootstrap token/i);
+    const displayNameInput = screen.getByLabelText(/display name/i);
+    const submitBtn = screen.getByRole("button", {
+      name: /create passkey & finish setup/i,
+    });
+
+    await user.click(submitBtn);
+
+    expect(tokenInput).toHaveAttribute("aria-invalid", "true");
+    expect(tokenInput).toHaveAccessibleDescription(
+      "Enter your bootstrap setup token.",
+    );
+    expect(displayNameInput).toHaveAttribute("aria-invalid", "true");
+    expect(displayNameInput).toHaveAccessibleDescription(
+      "Enter a display name.",
+    );
+    expect(tokenInput).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(auth.beginSetup).not.toHaveBeenCalled();
+
+    await user.type(tokenInput, "boot-token-123");
+    expect(tokenInput).not.toHaveAttribute("aria-invalid", "true");
+
+    await user.click(submitBtn);
+    expect(displayNameInput).toHaveFocus();
+    expect(displayNameInput).toHaveAttribute("aria-invalid", "true");
+    expect(auth.beginSetup).not.toHaveBeenCalled();
+  });
+
+  it("keeps form-level alert for server errors during setup", async () => {
+    const user = userEvent.setup();
+    const { clients, auth } = createMockClients();
+
+    auth.getAuthStatus.mockResolvedValue(
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: true,
+        recoveryAvailable: false,
+        authenticated: false,
+      }),
+    );
+    auth.beginSetup.mockRejectedValue(
+      new ConnectError("invalid bootstrap token", Code.PermissionDenied),
+    );
+
+    renderApp(clients, "/");
+
+    expect(
+      await screen.findByRole("heading", { name: "Set up Wicket" }),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/bootstrap token/i), "bad-token");
+    await user.type(screen.getByLabelText(/display name/i), "Alice");
+    await user.click(
+      screen.getByRole("button", { name: /create passkey & finish setup/i }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /invalid bootstrap token/i,
+    );
+  });
+
+  it("uses Unicode ellipsis in passkey loading states", async () => {
+    const user = userEvent.setup();
+    const { clients, auth } = createMockClients();
+
+    auth.getAuthStatus.mockResolvedValue(
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: false,
+        recoveryAvailable: false,
+        authenticated: false,
+      }),
+    );
+    auth.beginLogin.mockImplementation(() => new Promise(() => {}));
+
+    renderApp(clients, "/");
+
+    const signInBtn = await screen.findByRole("button", {
+      name: /sign in with passkey/i,
+    });
+    await user.click(signInBtn);
+
+    expect(
+      await screen.findByRole("button", { name: "Waiting for passkey…" }),
+    ).toBeDisabled();
+  });
 });
