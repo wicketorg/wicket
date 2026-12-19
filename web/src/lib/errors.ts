@@ -77,13 +77,15 @@ export function extractInviteHost(raw: string): string | null {
   }
 }
 
+const timestampFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 export function formatTimestamp(unixMs: bigint): string {
   const ms = Number(unixMs);
   if (!Number.isFinite(ms) || ms <= 0) {
     return "Never";
   }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(ms));
+  return timestampFormatter.format(new Date(ms));
 }

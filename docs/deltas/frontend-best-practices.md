@@ -80,7 +80,7 @@ Not relevant: no new libraries, frameworks, or build tools are introduced.
 - Repo rules: `AGENTS.md`. Delivery uses one commit per `(MR)` step on `fix/ui-best-practices`. Target environments: modern evergreen browsers and iOS/Android PWA standalone mode.
 
 ## Steps
-- [ ] 1. Core library and React 19 cleanups (MR)
+- [x] 1. Core library and React 19 cleanups (MR)
   - Done when: API context uses `<ApiContext value={...}>` and `use(ApiContext)`; timestamp formatting uses one module-level `Intl.DateTimeFormat`; the event stream hook updates its refs in a `useEffect` declared before the stream `useEffect`; existing tests pass.
   - Checks: `make lint && make test`
 - [ ] 2. Global shell, theming, accessibility, and CSS foundations (MR)
