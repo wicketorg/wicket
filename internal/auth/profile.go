@@ -13,8 +13,8 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 // GetProfile returns the owner's display name, configured public URL, and

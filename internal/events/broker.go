@@ -3,7 +3,7 @@ package events
 import (
 	"sync"
 
-	"github.com/wicketchat/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store"
 )
 
 var _ store.EventBroker = (*Broker)(nil)

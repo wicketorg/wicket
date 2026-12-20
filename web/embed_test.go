@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wicketchat/wicket/web"
+	"github.com/wicketorg/wicket/web"
 )
 
 func TestDistFSEmbedded(t *testing.T) {

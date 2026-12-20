@@ -2570,8 +2570,8 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\fListMessages\x12\x1e.wicket.v1.ListMessagesRequest\x1a\x1f.wicket.v1.ListMessagesResponse\x12L\n" +
 	"\vSendMessage\x12\x1d.wicket.v1.SendMessageRequest\x1a\x1e.wicket.v1.SendMessageResponse\x12O\n" +
 	"\fRetryMessage\x12\x1e.wicket.v1.RetryMessageRequest\x1a\x1f.wicket.v1.RetryMessageResponse\x12Z\n" +
-	"\x0fSubscribeEvents\x12!.wicket.v1.SubscribeEventsRequest\x1a\".wicket.v1.SubscribeEventsResponse0\x01B\x96\x01\n" +
-	"\rcom.wicket.v1B\vClientProtoP\x01Z3github.com/wicketchat/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
+	"\x0fSubscribeEvents\x12!.wicket.v1.SubscribeEventsRequest\x1a\".wicket.v1.SubscribeEventsResponse0\x01B\x95\x01\n" +
+	"\rcom.wicket.v1B\vClientProtoP\x01Z2github.com/wicketorg/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
 	"Wicket::V1b\x06proto3"
 
 var (

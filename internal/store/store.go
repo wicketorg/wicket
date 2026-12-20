@@ -15,7 +15,7 @@ import (
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite" // Pure-Go SQLite driver (zero CGO).
 
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 //go:embed migrations/*.sql

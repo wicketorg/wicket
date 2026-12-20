@@ -11,7 +11,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/wicketchat/wicket/internal/edge"
+	"github.com/wicketorg/wicket/internal/edge"
 )
 
 func clientCtx(t *testing.T, ip string) context.Context {

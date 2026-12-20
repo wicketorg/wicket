@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/wicketchat/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peercrypto"
 )
 
 func TestDefaultRegistry(t *testing.T) {

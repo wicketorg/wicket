@@ -22,7 +22,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 )
 
 const (

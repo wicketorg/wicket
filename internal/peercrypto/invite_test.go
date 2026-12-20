@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wicketchat/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peercrypto"
 )
 
 func TestInviteFormatAndParse(t *testing.T) {

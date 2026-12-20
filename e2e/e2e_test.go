@@ -26,12 +26,12 @@ import (
 
 	"connectrpc.com/connect"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/messaging"
-	"github.com/wicketchat/wicket/internal/peerclient"
-	"github.com/wicketchat/wicket/internal/server"
-	"github.com/wicketchat/wicket/internal/webauthntest"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/messaging"
+	"github.com/wicketorg/wicket/internal/peerclient"
+	"github.com/wicketorg/wicket/internal/server"
+	"github.com/wicketorg/wicket/internal/webauthntest"
 )
 
 type pipeListener struct {

@@ -4,7 +4,7 @@ Wicket is a self-hosted, decentralized 1-on-1 chat application with passkey logi
 
 ## Architecture and tooling
 
-- Backend: Go 1.27 (`github.com/wicketchat/wicket`), Connect/gRPC (`connectrpc.com/connect`), pure-Go SQLite (`modernc.org/sqlite`, zero CGO).
+- Backend: Go 1.27 (`github.com/wicketorg/wicket`), Connect/gRPC (`connectrpc.com/connect`), pure-Go SQLite (`modernc.org/sqlite`, zero CGO).
 - Frontend: React 19, strict TypeScript, Vite, Biome, and Vitest in `web/`. Built assets live in `web/dist/` and are embedded into the Go binary via `web/embed.go`.
 - Website: Astro (static output), strict TypeScript, and Biome in `site/` for `https://wicket.chat`. Built output lives in `site/dist/`.
 - Contracts: Protobuf schemas live in `proto/wicket/v1/`. Generated Go code lives in `gen/wicket/v1/` and generated TypeScript code lives in `web/src/gen/wicket/v1/`. Never edit generated files by hand.
