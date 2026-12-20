@@ -37,7 +37,12 @@ Pending invites show under "Invite someone". Select "Revoke" next to an invite t
 
 ## Remove a contact
 
-Remove the contact on the Contacts page. Wicket deletes the contact's keys, the conversation, and all its messages from your server. Wicket does not tell the contact. To chat again, link again with a new invite.
+Remove the contact on the Contacts page.
+
+- If the contact shares no groups with you (active or past), Wicket deletes the contact's keys, the conversation, and all its messages from your server.
+- If the contact shares a group with you, Wicket removes them as a 1-on-1 contact and deletes only the direct conversation. Their server key stays on your server so group membership and history remain readable with sender attribution.
+
+Wicket does not tell the contact. To chat 1-on-1 again, link again with a new invite or accept a direct message request from a shared group.
 
 ## Troubleshooting
 

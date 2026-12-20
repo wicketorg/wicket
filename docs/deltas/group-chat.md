@@ -268,7 +268,7 @@ Zero new Go or npm dependencies. Reuse `internal/peercrypto`, Connect/gRPC, pure
   - Needs: 3, 4
   - Done when: Vitest tests and production build pass for group chat list items (rounded-square avatars, sender-prefixed previews), collapsible pending group invites and DM requests section, new group dialog, `N members` header, collapsible flat Members panel (Your server first, badges, `Unreachable` hint, on-demand member/admin/leave/DM-request actions), thread sender+domain headers, quiet system events, and inline partial delivery status with retry and per-member details (stories 1-7).
   - Checks: `make gen && make lint && make test && make build`
-- [ ] 6. Multi-server E2E tests and Diataxis documentation (MR)
+- [x] 6. Multi-server E2E tests and Diataxis documentation (MR)
   - Needs: 5
   - Done when: Go E2E tests verify 3+ server group lifecycle (create, invite, accept, message fan-out, partial offline delivery and retry, promote, remove, step-down, last-admin leave with successor, group-only DM request accept and silent decline); affected Diataxis docs in `docs/` and `docs/README.md` are updated (stories 1-8).
   - Checks: `make gen && make lint && make test && make test-e2e && make build`
