@@ -3,20 +3,25 @@
 package e2e_test
 
 import (
+	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketchat/wicket/internal/group"
 	"github.com/wicketchat/wicket/internal/messaging"
 	"github.com/wicketchat/wicket/internal/peerclient"
 	"github.com/wicketchat/wicket/internal/peercrypto"
+	"github.com/wicketchat/wicket/internal/store/sqlcgen"
 )
 
 func linkContacts(
@@ -180,8 +185,8 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
 	aliceConvID := createResp.Msg.GetConversation().GetId()
-	if createResp.Msg.GetConversation().GetOwnRole() != "admin" {
-		t.Fatalf("Alice own_role = %q, want admin", createResp.Msg.GetConversation().GetOwnRole())
+	if createResp.Msg.GetConversation().GetOwnRole() != "owner" {
+		t.Fatalf("Alice own_role = %q, want owner", createResp.Msg.GetConversation().GetOwnRole())
 	}
 
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Field Crew")
@@ -288,13 +293,14 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		}
 		hasSystemRename := false
 		for _, m := range msgsResp.Msg.GetMessages() {
-			if m.GetIsSystem() && strings.Contains(m.GetBody(), "Field Ops") {
+			se := m.GetSystemEvent()
+			if m.GetIsSystem() && strings.Contains(m.GetBody(), "Field Ops") && se != nil && se.GetType() == group.EventGroupRenamed && se.GetNewName() == "Field Ops" {
 				hasSystemRename = true
 				break
 			}
 		}
 		if !hasSystemRename {
-			t.Fatalf("%s missing system event message after rename", pair.node.host)
+			t.Fatalf("%s missing structured system event message after rename", pair.node.host)
 		}
 	}
 
@@ -313,19 +319,19 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 	bobMembers = waitForGroupMembers(t, bob, bobConvID, 3, bobIsAdmin)
 	waitForGroupMembers(t, charlie, charlieConvID, 3, bobIsAdmin)
 
-	// Admin non-removal invariant: Bob cannot remove Alice, Alice cannot remove Bob.
+	// Admin cannot remove or demote owner.
 	alicePeerOnBob := findMemberByBaseURL(t, bobMembers, alice.baseURL).GetPeerId()
 	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
 		ConversationId: bobConvID,
 		PeerId:         alicePeerOnBob,
 	})); err == nil {
-		t.Fatalf("expected Bob RemoveGroupMember(Alice admin) to fail")
+		t.Fatalf("expected Bob RemoveGroupMember(Alice owner) to fail")
 	}
-	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
-		ConversationId: aliceConvID,
-		PeerId:         bobPeerOnAlice,
+	if _, err = bob.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+		ConversationId: bobConvID,
+		PeerId:         alicePeerOnBob,
 	})); err == nil {
-		t.Fatalf("expected Alice RemoveGroupMember(Bob admin) to fail")
+		t.Fatalf("expected Bob DemoteGroupAdmin(Alice owner) to fail")
 	}
 
 	// Bob (admin) removes Charlie (non-admin).
@@ -348,7 +354,7 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		t.Fatalf("removed Charlie SendMessage code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
-	// Bob steps down from admin while Alice is still admin.
+	// Bob steps down from admin while Alice is still owner.
 	if _, err = bob.clientCli.StepDownGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.StepDownGroupAdminRequest{
 		ConversationId: bobConvID,
 	})); err != nil {
@@ -360,21 +366,21 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 	waitForGroupMembers(t, alice, aliceConvID, 2, bobIsMember)
 	waitForGroupMembers(t, bob, bobConvID, 2, bobIsMember)
 
-	// Alice cannot step down as sole admin.
+	// Alice (owner) cannot step down from admin role.
 	if _, err = alice.clientCli.StepDownGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.StepDownGroupAdminRequest{
 		ConversationId: aliceConvID,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("sole admin Alice StepDownGroupAdmin code = %v, want FailedPrecondition", connect.CodeOf(err))
+		t.Fatalf("owner Alice StepDownGroupAdmin code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
-	// Alice cannot leave without a successor while Bob remains.
+	// Alice (owner) cannot leave without a successor while Bob remains.
 	if _, err = alice.clientCli.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
 		ConversationId: aliceConvID,
 	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-		t.Fatalf("sole admin Alice LeaveGroup without successor code = %v, want FailedPrecondition", connect.CodeOf(err))
+		t.Fatalf("owner Alice LeaveGroup without successor code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
-	// Last-admin leave with successor handoff promotes Bob to admin.
+	// Owner leave with successor handoff promotes Bob to owner.
 	if _, err = alice.clientCli.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
 		ConversationId:  aliceConvID,
 		SuccessorPeerId: bobPeerOnAlice,
@@ -385,15 +391,15 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		return getConversation(t, alice, aliceConvID).GetLeftAtUnixMs() > 0
 	})
 	waitForGroupMembers(t, bob, bobConvID, 1, func(members []*wicketv1.GroupMember) bool {
-		return members[0].GetIsSelf() && members[0].GetRole() == "admin"
+		return members[0].GetIsSelf() && members[0].GetRole() == "owner"
 	})
 
-	// Bob can now perform admin actions.
+	// Bob can now perform owner/admin actions.
 	if _, err = bob.clientCli.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
 		ConversationId: bobConvID,
 		Name:           "Bob Ops",
 	})); err != nil {
-		t.Fatalf("new admin Bob RenameGroup: %v", err)
+		t.Fatalf("new owner Bob RenameGroup: %v", err)
 	}
 	if got := getConversation(t, bob, bobConvID).GetName(); got != "Bob Ops" {
 		t.Fatalf("Bob group name after handoff rename = %q, want Bob Ops", got)
@@ -845,4 +851,1025 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 	if findMemberByBaseURL(t, charlieMembers, dave.baseURL).GetIsContact() {
 		t.Fatalf("expected Charlie and Dave to remain is_contact=false after decline")
 	}
+}
+
+func newMeshPeerClient(t *testing.T, mesh *testMesh, targetBaseURL string) wicketv1connect.PeerServiceClient {
+	t.Helper()
+	rawTransport := mesh.newBaseTransport()
+	t.Cleanup(rawTransport.CloseIdleConnections)
+	pc := peerclient.New(peerclient.Config{
+		AllowPrivatePeers: true,
+		Transport:         rawTransport,
+		Timeout:           5 * time.Second,
+	})
+	cli, err := pc.PeerServiceClient(targetBaseURL)
+	if err != nil {
+		t.Fatalf("PeerServiceClient(%s): %v", targetBaseURL, err)
+	}
+	return cli
+}
+
+func signAndDeliverGroupEvent(
+	t *testing.T,
+	mesh *testMesh,
+	sender *e2eNode,
+	target *e2eNode,
+	evReq *wicketv1.DeliverGroupEventRequest,
+) error {
+	t.Helper()
+	senderKey, err := sender.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load %s active key: %v", sender.host, err)
+	}
+	coder := peercrypto.NewEnvelopeCoder()
+	env, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverGroupEventProcedure,
+		peercrypto.DirectionRequest,
+		senderKey.SuiteID,
+		senderKey.KeyID,
+		senderKey.PrivateKey,
+		target.baseURL,
+		nil,
+		evReq,
+	)
+	if err != nil {
+		t.Fatalf("sign DeliverGroupEvent envelope: %v", err)
+	}
+	peerCli := newMeshPeerClient(t, mesh, target.baseURL)
+	_, err = peerCli.DeliverGroupEvent(t.Context(), connect.NewRequest(env))
+	return err
+}
+
+func TestE2E_ServerKeyProofOfPossession(t *testing.T) {
+	mesh := newTestMesh(t)
+	alice := mesh.addNode(t, "alice.pop.test")
+	alice.completeInitialSetup(t, "Alice", "Alice Key")
+
+	peerCli := newMeshPeerClient(t, mesh, alice.baseURL)
+
+	// Missing nonce is rejected.
+	if _, err := peerCli.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("GetServerKey(empty nonce) code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+
+	// Short nonce is rejected.
+	if _, err := peerCli.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{
+		Nonce: make([]byte, 16),
+	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("GetServerKey(short nonce) code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+
+	// Valid 32-byte nonce returns signed proof bound to base_url and key ID.
+	nonce := make([]byte, peercrypto.ServerKeyNonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatalf("rand.Read nonce: %v", err)
+	}
+	resp, err := peerCli.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{
+		Nonce: nonce,
+	}))
+	if err != nil {
+		t.Fatalf("GetServerKey(valid nonce): %v", err)
+	}
+	msg := resp.Msg
+	if msg.GetBaseUrl() != alice.baseURL {
+		t.Fatalf("GetServerKey base_url = %q, want %q", msg.GetBaseUrl(), alice.baseURL)
+	}
+	aliceKey, err := alice.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load Alice active key: %v", err)
+	}
+	gotKeyID := peercrypto.KeyID(msg.GetSuiteId(), msg.GetPublicKey())
+	if gotKeyID != aliceKey.KeyID {
+		t.Fatalf("GetServerKey KeyID = %q, want %q", gotKeyID, aliceKey.KeyID)
+	}
+	if err = peercrypto.VerifyServerKeyProof(peercrypto.DefaultRegistry(), msg.GetSuiteId(), msg.GetPublicKey(), msg.GetBaseUrl(), nonce, msg.GetSignature()); err != nil {
+		t.Fatalf("VerifyServerKeyProof failed: %v", err)
+	}
+
+	// Proof fails under a different nonce or URL.
+	wrongNonce := slices.Clone(nonce)
+	wrongNonce[0] ^= 0xFF
+	if err = peercrypto.VerifyServerKeyProof(peercrypto.DefaultRegistry(), msg.GetSuiteId(), msg.GetPublicKey(), msg.GetBaseUrl(), wrongNonce, msg.GetSignature()); err == nil {
+		t.Fatalf("expected VerifyServerKeyProof to reject wrong nonce")
+	}
+	if err = peercrypto.VerifyServerKeyProof(peercrypto.DefaultRegistry(), msg.GetSuiteId(), msg.GetPublicKey(), "https://evil.test", nonce, msg.GetSignature()); err == nil {
+		t.Fatalf("expected VerifyServerKeyProof to reject wrong base_url")
+	}
+}
+
+func TestE2E_GroupEventAndSnapshotForgeryRejection(t *testing.T) {
+	mesh := newTestMesh(t)
+	alice := mesh.addNode(t, "alice.forge.test")
+	bob := mesh.addNode(t, "bob.forge.test")
+	charlie := mesh.addNode(t, "charlie.forge.test")
+
+	alice.completeInitialSetup(t, "Alice", "Alice Key")
+	bob.completeInitialSetup(t, "Bob", "Bob Key")
+	charlie.completeInitialSetup(t, "Charlie", "Charlie Key")
+
+	aliceEvents := startEventCollector(t, alice)
+	bobEvents := startEventCollector(t, bob)
+	charlieEvents := startEventCollector(t, charlie)
+
+	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
+	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
+
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       "Security Room",
+		ContactIds: []string{bobOnAlice, charlieOnAlice},
+	}))
+	if err != nil {
+		t.Fatalf("Alice CreateGroup: %v", err)
+	}
+	aliceConvID := createResp.Msg.GetConversation().GetId()
+	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Security Room")
+	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Security Room")
+
+	allVerified := func(members []*wicketv1.GroupMember) bool {
+		for _, m := range members {
+			if !m.GetKeyVerified() {
+				return false
+			}
+		}
+		return true
+	}
+	aliceMembers := waitForGroupMembers(t, alice, aliceConvID, 3, allVerified)
+	waitForGroupMembers(t, bob, bobConvID, 3, allVerified)
+	waitForGroupMembers(t, charlie, charlieConvID, 3, allVerified)
+
+	aliceKey, err := alice.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load Alice key: %v", err)
+	}
+	bobKey, err := bob.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load Bob key: %v", err)
+	}
+	charlieKey, err := charlie.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load Charlie key: %v", err)
+	}
+	reg := peercrypto.DefaultRegistry()
+
+	// Promote Bob to admin so we can test valid/invalid admin events.
+	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
+	}
+	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetRole() == "admin"
+	})
+
+	nowMs := time.Now().UnixMilli()
+
+	// 1. Valid rename from Bob succeeds, then non-monotonic replay fails.
+	aliceMaxTs, err := alice.app.Store.Reader().GetMaxGroupEventTimestampByGroupID(t.Context(), aliceConvID)
+	if err != nil {
+		t.Fatalf("Alice GetMaxGroupEventTimestampByGroupID: %v", err)
+	}
+	validRenameTs := max(nowMs, aliceMaxTs+1)
+	validRenameEv, err := peercrypto.SignGroupEvent(reg, bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Valid Bob Rename",
+		TimestampUnixMs: validRenameTs,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(validRename): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, bob, alice, validRenameEv); err != nil {
+		t.Fatalf("expected valid Bob GROUP_RENAMED to succeed, got %v", err)
+	}
+	if got := getConversation(t, alice, aliceConvID).GetName(); got != "Valid Bob Rename" {
+		t.Fatalf("Alice group name = %q, want Valid Bob Rename", got)
+	}
+
+	olderEv, err := peercrypto.SignGroupEvent(reg, bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Replayed Older Rename",
+		TimestampUnixMs: validRenameTs,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(older): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, bob, alice, olderEv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("non-monotonic/replayed timestamp code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+
+	// 2. Missing event_signature rejected (sent to Charlie to stay below per-key rate burst).
+	missingSigEv := &wicketv1.DeliverGroupEventRequest{
+		EventId:         "missing-sig-event",
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Hacked Missing Sig",
+		TimestampUnixMs: validRenameTs + 1000,
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, bob, charlie, missingSigEv); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("missing event_signature code = %v, want InvalidArgument (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 3. Forged event_signature rejected.
+	forgedEv, err := peercrypto.SignGroupEvent(reg, bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Hacked Forged Sig",
+		TimestampUnixMs: validRenameTs + 2000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(forged): %v", err)
+	}
+	forgedEv.EventSignature[0] ^= 0xFF
+	forgedID, err := peercrypto.GroupEventID(forgedEv)
+	if err != nil {
+		t.Fatalf("GroupEventID(forged): %v", err)
+	}
+	forgedEv.EventId = forgedID
+	if err = signAndDeliverGroupEvent(t, mesh, bob, charlie, forgedEv); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("forged event_signature code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 4. Tampered event_id rejected.
+	tamperedIDEv, err := peercrypto.SignGroupEvent(reg, bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Hacked Event ID",
+		TimestampUnixMs: validRenameTs + 3000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(tamperedID): %v", err)
+	}
+	tamperedIDEv.EventId = "tampered-event-id"
+	if err = signAndDeliverGroupEvent(t, mesh, bob, charlie, tamperedIDEv); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("tampered event_id code = %v, want InvalidArgument (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 5. Non-admin event forgery rejected.
+	nonAdminEv, err := peercrypto.SignGroupEvent(reg, charlieKey.SuiteID, charlieKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      charlieKey.KeyID,
+		GroupName:       "Charlie Hack",
+		TimestampUnixMs: validRenameTs + 4000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(nonAdmin): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, charlie, alice, nonAdminEv); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("non-admin GROUP_RENAMED code = %v, want PermissionDenied", connect.CodeOf(err))
+	}
+
+	// 6. Stale and future timestamps rejected (checked using Alice -> Charlie so Bob's burst stays clear).
+	futureEv, err := peercrypto.SignGroupEvent(reg, aliceKey.SuiteID, aliceKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      aliceKey.KeyID,
+		GroupName:       "Future Rename",
+		TimestampUnixMs: nowMs + int64(10*time.Minute/time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(future): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, alice, charlie, futureEv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("future timestamp code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+
+	staleEv, err := peercrypto.SignGroupEvent(reg, aliceKey.SuiteID, aliceKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      aliceKey.KeyID,
+		GroupName:       "Stale Rename",
+		TimestampUnixMs: nowMs - int64(8*24*time.Hour/time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(stale): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, alice, charlie, staleEv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("stale timestamp code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+
+	// 7. Non-admin / forged snapshot rejected via DeliverGroupInvite.
+	newGroupID := uuid.NewV7().String()
+	newInviteID := uuid.NewV7().String()
+	proof, err := peercrypto.SignGroupInviteProof(reg, &wicketv1.GroupInviteProof{
+		InviteId:        newInviteID,
+		GroupId:         newGroupID,
+		SuiteId:         charlieKey.SuiteID,
+		InviterKeyId:    charlieKey.KeyID,
+		InviteeBaseUrl:  alice.baseURL,
+		InviteeKeyId:    aliceKey.KeyID,
+		IssuedAtUnixMs:  nowMs,
+		ExpiresAtUnixMs: nowMs + int64(time.Hour/time.Millisecond),
+	}, charlieKey.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignGroupInviteProof(nonAdmin): %v", err)
+	}
+	nonAdminSnap, err := peercrypto.SignGroupSnapshot(reg, &wicketv1.GroupSnapshot{
+		GroupId:          newGroupID,
+		GroupName:        "Forged Group",
+		SnapshotAtUnixMs: nowMs,
+		SuiteId:          charlieKey.SuiteID,
+		SignerKeyId:      charlieKey.KeyID,
+		Roster: []*wicketv1.GroupMemberRef{
+			{
+				BaseUrl:     charlie.baseURL,
+				DisplayName: "Charlie",
+				KeyId:       charlieKey.KeyID,
+				Role:        group.RoleMember,
+			},
+		},
+	}, charlieKey.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignGroupSnapshot(nonAdmin): %v", err)
+	}
+	coder := peercrypto.NewEnvelopeCoder()
+	peerCli := newMeshPeerClient(t, mesh, alice.baseURL)
+	invEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverGroupInviteProcedure,
+		peercrypto.DirectionRequest,
+		charlieKey.SuiteID,
+		charlieKey.KeyID,
+		charlieKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverGroupInviteRequest{
+			Proof:              proof,
+			Snapshot:           nonAdminSnap,
+			InviterBaseUrl:     charlie.baseURL,
+			InviterDisplayName: "Charlie",
+		},
+	)
+	if err != nil {
+		t.Fatalf("sign DeliverGroupInvite envelope(nonAdmin): %v", err)
+	}
+	if _, err = peerCli.DeliverGroupInvite(t.Context(), connect.NewRequest(invEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("non-admin snapshot DeliverGroupInvite code = %v, want PermissionDenied", connect.CodeOf(err))
+	}
+
+	// Forged snapshot signature (valid admin role claimed, corrupted signature) rejected.
+	forgedSnap, err := peercrypto.SignGroupSnapshot(reg, &wicketv1.GroupSnapshot{
+		GroupId:          newGroupID,
+		GroupName:        "Forged Sig Group",
+		SnapshotAtUnixMs: nowMs,
+		SuiteId:          charlieKey.SuiteID,
+		SignerKeyId:      charlieKey.KeyID,
+		Roster: []*wicketv1.GroupMemberRef{
+			{
+				BaseUrl:     charlie.baseURL,
+				DisplayName: "Charlie",
+				KeyId:       charlieKey.KeyID,
+				Role:        group.RoleOwner,
+			},
+		},
+	}, charlieKey.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignGroupSnapshot(forged): %v", err)
+	}
+	forgedSnap.Signature[0] ^= 0xFF
+	forgedEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverGroupInviteProcedure,
+		peercrypto.DirectionRequest,
+		charlieKey.SuiteID,
+		charlieKey.KeyID,
+		charlieKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverGroupInviteRequest{
+			Proof:              proof,
+			Snapshot:           forgedSnap,
+			InviterBaseUrl:     charlie.baseURL,
+			InviterDisplayName: "Charlie",
+		},
+	)
+	if err != nil {
+		t.Fatalf("sign DeliverGroupInvite envelope(forgedSnap): %v", err)
+	}
+	if _, err = peerCli.DeliverGroupInvite(t.Context(), connect.NewRequest(forgedEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("forged snapshot DeliverGroupInvite code = %v, want Unauthenticated", connect.CodeOf(err))
+	}
+
+	// 8. Removed-admin event forgery rejected.
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice RemoveGroupMember(Bob): %v", err)
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+	waitUntil(t, "Bob marked read-only after removal", func() bool {
+		return getConversation(t, bob, bobConvID).GetLeftAtUnixMs() > 0
+	})
+	nameBeforeForged := getConversation(t, alice, aliceConvID).GetName()
+	removedAdminEv, err := peercrypto.SignGroupEvent(reg, bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         aliceConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Removed Admin Hack",
+		TimestampUnixMs: validRenameTs + 5000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(removedAdmin): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, bob, alice, removedAdminEv); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("removed admin GROUP_RENAMED code = %v, want PermissionDenied", connect.CodeOf(err))
+	}
+	if got := getConversation(t, alice, aliceConvID).GetName(); got != nameBeforeForged || got == "Removed Admin Hack" {
+		t.Fatalf("Alice group name mutated by forged/removed event: got %q, want %q", got, nameBeforeForged)
+	}
+}
+
+func TestE2E_GroupOwnerAndAdminRoles(t *testing.T) {
+	mesh := newTestMesh(t)
+	alice := mesh.addNode(t, "alice.roles.test")
+	bob := mesh.addNode(t, "bob.roles.test")
+	charlie := mesh.addNode(t, "charlie.roles.test")
+
+	alice.completeInitialSetup(t, "Alice", "Alice Key")
+	bob.completeInitialSetup(t, "Bob", "Bob Key")
+	charlie.completeInitialSetup(t, "Charlie", "Charlie Key")
+
+	aliceEvents := startEventCollector(t, alice)
+	bobEvents := startEventCollector(t, bob)
+	charlieEvents := startEventCollector(t, charlie)
+
+	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
+	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
+
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       "Role Hierarchy",
+		ContactIds: []string{bobOnAlice, charlieOnAlice},
+	}))
+	if err != nil {
+		t.Fatalf("Alice CreateGroup: %v", err)
+	}
+	aliceConvID := createResp.Msg.GetConversation().GetId()
+	if createResp.Msg.GetConversation().GetOwnRole() != "owner" {
+		t.Fatalf("creator own_role = %q, want owner", createResp.Msg.GetConversation().GetOwnRole())
+	}
+
+	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Role Hierarchy")
+	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Role Hierarchy")
+
+	allVerified := func(members []*wicketv1.GroupMember) bool {
+		for _, m := range members {
+			if !m.GetKeyVerified() {
+				return false
+			}
+		}
+		return true
+	}
+	aliceMembers := waitForGroupMembers(t, alice, aliceConvID, 3, allVerified)
+	bobMembers := waitForGroupMembers(t, bob, bobConvID, 3, allVerified)
+	waitForGroupMembers(t, charlie, charlieConvID, 3, allVerified)
+
+	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
+	alicePeerOnBob := findMemberByBaseURL(t, bobMembers, alice.baseURL).GetPeerId()
+
+	// Promote Bob to admin.
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
+	}
+	isBobAdmin := func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetRole() == "admin"
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 3, isBobAdmin)
+	waitForGroupMembers(t, bob, bobConvID, 3, isBobAdmin)
+	waitForGroupMembers(t, charlie, charlieConvID, 3, isBobAdmin)
+
+	// Admin cannot demote or remove owner.
+	if _, err = bob.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+		ConversationId: bobConvID,
+		PeerId:         alicePeerOnBob,
+	})); err == nil {
+		t.Fatalf("expected admin Bob DemoteGroupAdmin(owner Alice) to fail")
+	}
+	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+		ConversationId: bobConvID,
+		PeerId:         alicePeerOnBob,
+	})); err == nil {
+		t.Fatalf("expected admin Bob RemoveGroupMember(owner Alice) to fail")
+	}
+
+	// Owner can demote admin.
+	if _, err = alice.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("owner Alice DemoteGroupAdmin(Bob): %v", err)
+	}
+	isBobMember := func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetRole() == "member"
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 3, isBobMember)
+	waitForGroupMembers(t, bob, bobConvID, 3, isBobMember)
+	waitForGroupMembers(t, charlie, charlieConvID, 3, isBobMember)
+
+	// Promote Bob again, then verify owner can remove admin.
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice re-PromoteGroupMember(Bob): %v", err)
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 3, isBobAdmin)
+	waitForGroupMembers(t, bob, bobConvID, 3, isBobAdmin)
+
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("owner Alice RemoveGroupMember(admin Bob): %v", err)
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+	waitForGroupMembers(t, charlie, charlieConvID, 2, nil)
+	waitUntil(t, "removed admin Bob marked read-only", func() bool {
+		return getConversation(t, bob, bobConvID).GetLeftAtUnixMs() > 0
+	})
+}
+
+func TestE2E_GroupInviteRevocation(t *testing.T) {
+	mesh := newTestMesh(t)
+	alice := mesh.addNode(t, "alice.revoke.test")
+	bob := mesh.addNode(t, "bob.revoke.test")
+	charlie := mesh.addNode(t, "charlie.revoke.test")
+
+	alice.completeInitialSetup(t, "Alice", "Alice Key")
+	bob.completeInitialSetup(t, "Bob", "Bob Key")
+	charlie.completeInitialSetup(t, "Charlie", "Charlie Key")
+
+	aliceEvents := startEventCollector(t, alice)
+	bobEvents := startEventCollector(t, bob)
+	charlieEvents := startEventCollector(t, charlie)
+
+	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
+	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
+
+	// Alice creates group with Bob and invites Charlie later.
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       "Revoke Test",
+		ContactIds: []string{bobOnAlice},
+	}))
+	if err != nil {
+		t.Fatalf("Alice CreateGroup: %v", err)
+	}
+	aliceConvID := createResp.Msg.GetConversation().GetId()
+	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Revoke Test")
+	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+	waitForGroupMembers(t, bob, bobConvID, 2, nil)
+
+	// Phase A: RevokeGroupInvite cancels pending invite before acceptance.
+	invResp, err := alice.clientCli.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+		ConversationId: aliceConvID,
+		ContactId:      charlieOnAlice,
+	}))
+	if err != nil {
+		t.Fatalf("Alice InviteToGroup(Charlie): %v", err)
+	}
+	revokedInvID := invResp.Msg.GetInvite().GetInviteId()
+
+	// Wait until Charlie receives the invite before Alice revokes it.
+	charlieEvents.waitFor(t, "Charlie receives pending invite", func(ev *wicketv1.SubscribeEventsResponse) bool {
+		gi := ev.GetGroupInviteReceived()
+		return gi != nil && gi.GetInvite().GetInviteId() == revokedInvID
+	})
+
+	revResp, err := alice.clientCli.RevokeGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RevokeGroupInviteRequest{
+		InviteId: revokedInvID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice RevokeGroupInvite: %v", err)
+	}
+	if revResp.Msg.GetInvite().GetStatus() != group.InviteStatusRevoked {
+		t.Fatalf("revoked invite status = %q, want %q", revResp.Msg.GetInvite().GetStatus(), group.InviteStatusRevoked)
+	}
+
+	// Wait for INVITE_REVOKED to propagate to Bob's consumed invites.
+	waitUntil(t, "Bob records revoked invite ID", func() bool {
+		consumed, consErr := bob.app.Store.Reader().ListUnexpiredConsumedInviteIDs(t.Context(), sqlcgen.ListUnexpiredConsumedInviteIDsParams{
+			GroupID:   bobConvID,
+			ExpiresAt: sql.NullInt64{Int64: time.Now().UnixMilli(), Valid: true},
+		})
+		if consErr != nil {
+			return false
+		}
+		return slices.Contains(consumed, revokedInvID)
+	})
+
+	// Wait for INVITE_REVOKED to be processed on Alice, then Charlie tries to accept.
+	if _, err = charlie.clientCli.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+		InviteId: revokedInvID,
+		Accept:   true,
+	})); err != nil {
+		t.Fatalf("Charlie RespondGroupInvite(revoked): %v", err)
+	}
+	waitUntil(t, "Charlie control_outbox drains after revoked invite rejection", func() bool {
+		cnt, cntErr := charlie.app.Store.Reader().CountControlOutbox(t.Context())
+		return cntErr == nil && cnt == 0
+	})
+	// Verify Charlie never becomes an active member on Alice or Bob.
+	aliceMembers := waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+	for _, m := range aliceMembers {
+		if m.GetBaseUrl() == charlie.baseURL {
+			t.Fatalf("Alice added Charlie despite revoked invite")
+		}
+	}
+	bobMembers := waitForGroupMembers(t, bob, bobConvID, 2, nil)
+	for _, m := range bobMembers {
+		if m.GetBaseUrl() == charlie.baseURL {
+			t.Fatalf("Bob added Charlie despite revoked invite")
+		}
+	}
+
+	// Phase B: RemoveGroupMember blocks rejoin with pre-removal invite.
+	// Use a fresh invitee (Dave) so Phase A's async rejection on Charlie never races Phase B.
+	dave := mesh.addNode(t, "dave.revoke.test")
+	dave.completeInitialSetup(t, "Dave", "Dave Key")
+	daveEvents := startEventCollector(t, dave)
+	daveOnAlice := linkContacts(t, alice, dave, aliceEvents, daveEvents)
+
+	reinvResp, err := alice.clientCli.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+		ConversationId: aliceConvID,
+		ContactId:      daveOnAlice,
+	}))
+	if err != nil {
+		t.Fatalf("Alice InviteToGroup(Dave): %v", err)
+	}
+	joinInvID := reinvResp.Msg.GetInvite().GetInviteId()
+	daveEvents.waitFor(t, "Dave receives invite #2", func(ev *wicketv1.SubscribeEventsResponse) bool {
+		gi := ev.GetGroupInviteReceived()
+		return gi != nil && gi.GetInvite().GetInviteId() == joinInvID
+	})
+	joinInvRow, err := dave.app.Store.Reader().GetGroupInviteByInviteID(t.Context(), joinInvID)
+	if err != nil {
+		t.Fatalf("Dave load invite #2 row: %v", err)
+	}
+	var joinProof wicketv1.GroupInviteProof
+	if err = proto.Unmarshal(joinInvRow.Proof, &joinProof); err != nil {
+		t.Fatalf("unmarshal invite #2 proof: %v", err)
+	}
+	if _, err = dave.clientCli.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+		InviteId: joinInvID,
+		Accept:   true,
+	})); err != nil {
+		t.Fatalf("Dave accept invite #2: %v", err)
+	}
+	aliceMembers = waitForGroupMembers(t, alice, aliceConvID, 3, nil)
+	davePeerOnAlice := findMemberByBaseURL(t, aliceMembers, dave.baseURL).GetPeerId()
+
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         davePeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice RemoveGroupMember(Dave): %v", err)
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+
+	// Replay the pre-removal invite proof as a signed MEMBER_JOINED event.
+	daveKey, err := dave.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load Dave key: %v", err)
+	}
+	replayJoinEv, err := peercrypto.SignGroupEvent(peercrypto.DefaultRegistry(), daveKey.SuiteID, daveKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:           aliceConvID,
+		EventType:         group.EventMemberJoined,
+		ActorKeyId:        daveKey.KeyID,
+		TargetBaseUrl:     dave.baseURL,
+		TargetDisplayName: "Dave",
+		InviteProof:       &joinProof,
+		TimestampUnixMs:   time.Now().UnixMilli() + 5000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(replayJoin): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, dave, alice, replayJoinEv); err == nil {
+		t.Fatalf("expected pre-removal invite rejoin to be rejected")
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+}
+
+func TestE2E_PeerBlocking(t *testing.T) {
+	mesh := newTestMesh(t)
+	alice := mesh.addNode(t, "alice.block.test")
+	bob := mesh.addNode(t, "bob.block.test")
+	charlie := mesh.addNode(t, "charlie.block.test")
+
+	alice.completeInitialSetup(t, "Alice", "Alice Key")
+	bob.completeInitialSetup(t, "Bob", "Bob Key")
+	charlie.completeInitialSetup(t, "Charlie", "Charlie Key")
+
+	aliceEvents := startEventCollector(t, alice)
+	bobEvents := startEventCollector(t, bob)
+	charlieEvents := startEventCollector(t, charlie)
+
+	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
+	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
+
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       "Block Room",
+		ContactIds: []string{bobOnAlice, charlieOnAlice},
+	}))
+	if err != nil {
+		t.Fatalf("Alice CreateGroup: %v", err)
+	}
+	aliceConvID := createResp.Msg.GetConversation().GetId()
+	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Block Room")
+	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Block Room")
+
+	allVerified := func(members []*wicketv1.GroupMember) bool {
+		for _, m := range members {
+			if !m.GetKeyVerified() {
+				return false
+			}
+		}
+		return true
+	}
+	aliceMembers := waitForGroupMembers(t, alice, aliceConvID, 3, allVerified)
+	bobMembers := waitForGroupMembers(t, bob, bobConvID, 3, allVerified)
+	charlieMembers := waitForGroupMembers(t, charlie, charlieConvID, 3, allVerified)
+
+	bobPeerOnCharlie := findMemberByBaseURL(t, charlieMembers, bob.baseURL).GetPeerId()
+	charliePeerOnBob := findMemberByBaseURL(t, bobMembers, charlie.baseURL).GetPeerId()
+	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
+
+	// Promote Bob to admin so we can also test blocking Bob's direct group event.
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
+	}
+	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetRole() == "admin"
+	})
+
+	// Charlie blocks group-only peer Bob.
+	if _, err = charlie.clientCli.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+		PeerId:  bobPeerOnCharlie,
+		Blocked: true,
+	})); err != nil {
+		t.Fatalf("Charlie SetPeerBlocked(Bob, true): %v", err)
+	}
+	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetIsBlocked()
+	})
+
+	// Blocked Bob cannot deliver group messages, group events, or DM requests to Charlie.
+	blockedMsgResp, err := bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		ConversationId: bobConvID,
+		Body:           "Blocked group msg",
+	}))
+	if err != nil {
+		t.Fatalf("Bob SendMessage(blocked): %v", err)
+	}
+	blockedMsgID := blockedMsgResp.Msg.GetMessage().GetId()
+	aliceEvents.waitFor(t, "Alice receives Bob group msg", func(ev *wicketv1.SubscribeEventsResponse) bool {
+		mc := ev.GetMessageCreated()
+		return mc != nil && mc.GetMessage().GetBody() == "Blocked group msg"
+	})
+	waitUntil(t, "Bob delivery to blocked Charlie fails", func() bool {
+		delivResp, delivErr := bob.clientCli.GetMessageDeliveries(t.Context(), connect.NewRequest(&wicketv1.GetMessageDeliveriesRequest{
+			MessageId: blockedMsgID,
+		}))
+		if delivErr != nil {
+			return false
+		}
+		for _, d := range delivResp.Msg.GetDeliveries() {
+			if d.GetBaseUrl() == charlie.baseURL {
+				return d.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
+			}
+		}
+		return false
+	})
+
+	bobKey, err := bob.app.Store.Reader().GetActiveServerKey(t.Context())
+	if err != nil {
+		t.Fatalf("load Bob key: %v", err)
+	}
+	blockedRenameEv, err := peercrypto.SignGroupEvent(peercrypto.DefaultRegistry(), bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         charlieConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Blocked Rename",
+		TimestampUnixMs: time.Now().UnixMilli() + 2000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(blockedRename): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, bob, charlie, blockedRenameEv); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("blocked peer DeliverGroupEvent code = %v, want PermissionDenied", connect.CodeOf(err))
+	}
+
+	if _, err = bob.clientCli.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        charliePeerOnBob,
+		SharedGroupId: bobConvID,
+	})); err != nil {
+		t.Fatalf("Bob SendDMRequest(blocked Charlie): %v", err)
+	}
+	waitUntil(t, "Bob control_outbox drains after blocked DM request rejection", func() bool {
+		cnt, cntErr := bob.app.Store.Reader().CountControlOutbox(t.Context())
+		return cntErr == nil && cnt == 0
+	})
+
+	// Verify Charlie never received the blocked message, rename, or DM request.
+	charlieMsgs, err := charlie.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		ConversationId: charlieConvID,
+		Limit:          20,
+	}))
+	if err != nil {
+		t.Fatalf("Charlie ListMessages: %v", err)
+	}
+	for _, m := range charlieMsgs.Msg.GetMessages() {
+		if m.GetBody() == "Blocked group msg" {
+			t.Fatalf("Charlie received message from blocked peer Bob")
+		}
+	}
+	if got := getConversation(t, charlie, charlieConvID).GetName(); got == "Blocked Rename" {
+		t.Fatalf("Charlie applied rename event from blocked peer Bob")
+	}
+	charlieDMs, err := charlie.clientCli.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	if err != nil {
+		t.Fatalf("Charlie ListDMRequests: %v", err)
+	}
+	if len(charlieDMs.Msg.GetRequests()) != 0 {
+		t.Fatalf("Charlie received DM request from blocked peer Bob: %+v", charlieDMs.Msg.GetRequests())
+	}
+
+	// Unblocking Bob restores delivery.
+	if _, err = charlie.clientCli.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+		PeerId:  bobPeerOnCharlie,
+		Blocked: false,
+	})); err != nil {
+		t.Fatalf("Charlie SetPeerBlocked(Bob, false): %v", err)
+	}
+	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
+		return !findMemberByBaseURL(t, members, bob.baseURL).GetIsBlocked()
+	})
+
+	if _, err = bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		ConversationId: bobConvID,
+		Body:           "Unblocked group msg",
+	})); err != nil {
+		t.Fatalf("Bob SendMessage(unblocked): %v", err)
+	}
+	charlieEvents.waitFor(t, "Charlie receives Bob msg after unblock", func(ev *wicketv1.SubscribeEventsResponse) bool {
+		mc := ev.GetMessageCreated()
+		return mc != nil && mc.GetMessage().GetBody() == "Unblocked group msg"
+	})
+
+	unblockedRenameEv, err := peercrypto.SignGroupEvent(peercrypto.DefaultRegistry(), bobKey.SuiteID, bobKey.PrivateKey, &wicketv1.DeliverGroupEventRequest{
+		GroupId:         charlieConvID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bobKey.KeyID,
+		GroupName:       "Unblocked Rename",
+		TimestampUnixMs: time.Now().UnixMilli() + 5000,
+	})
+	if err != nil {
+		t.Fatalf("SignGroupEvent(unblockedRename): %v", err)
+	}
+	if err = signAndDeliverGroupEvent(t, mesh, bob, charlie, unblockedRenameEv); err != nil {
+		t.Fatalf("unblocked peer DeliverGroupEvent failed: %v", err)
+	}
+	if got := getConversation(t, charlie, charlieConvID).GetName(); got != "Unblocked Rename" {
+		t.Fatalf("Charlie group name after unblock rename = %q, want Unblocked Rename", got)
+	}
+}
+
+func TestE2E_GroupStructuredSystemNotices(t *testing.T) {
+	mesh := newTestMesh(t)
+	alice := mesh.addNode(t, "alice.notice.test")
+	bob := mesh.addNode(t, "bob.notice.test")
+	charlie := mesh.addNode(t, "charlie.notice.test")
+
+	alice.completeInitialSetup(t, "Alice", "Alice Key")
+	bob.completeInitialSetup(t, "Bob", "Bob Key")
+	charlie.completeInitialSetup(t, "Charlie", "Charlie Key")
+
+	aliceEvents := startEventCollector(t, alice)
+	bobEvents := startEventCollector(t, bob)
+	charlieEvents := startEventCollector(t, charlie)
+
+	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
+	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
+
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       "Notice Lab",
+		ContactIds: []string{bobOnAlice, charlieOnAlice},
+	}))
+	if err != nil {
+		t.Fatalf("Alice CreateGroup: %v", err)
+	}
+	aliceConvID := createResp.Msg.GetConversation().GetId()
+	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Notice Lab")
+	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Notice Lab")
+
+	allVerified := func(members []*wicketv1.GroupMember) bool {
+		for _, m := range members {
+			if !m.GetKeyVerified() {
+				return false
+			}
+		}
+		return true
+	}
+	aliceMembers := waitForGroupMembers(t, alice, aliceConvID, 3, allVerified)
+	waitForGroupMembers(t, bob, bobConvID, 3, allVerified)
+	waitForGroupMembers(t, charlie, charlieConvID, 3, allVerified)
+
+	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
+	charliePeerOnAlice := findMemberByBaseURL(t, aliceMembers, charlie.baseURL).GetPeerId()
+
+	// Rename
+	if _, err = alice.clientCli.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+		ConversationId: aliceConvID,
+		Name:           "Notice Lab v2",
+	})); err != nil {
+		t.Fatalf("Alice RenameGroup: %v", err)
+	}
+	// Promote Bob
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
+	}
+	bobIsAdmin := func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetRole() == "admin"
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 3, bobIsAdmin)
+	waitForGroupMembers(t, bob, bobConvID, 3, bobIsAdmin)
+	// Demote Bob
+	if _, err = alice.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+		ConversationId: aliceConvID,
+		PeerId:         bobPeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice DemoteGroupAdmin(Bob): %v", err)
+	}
+	bobIsMember := func(members []*wicketv1.GroupMember) bool {
+		return findMemberByBaseURL(t, members, bob.baseURL).GetRole() == "member"
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 3, bobIsMember)
+	waitForGroupMembers(t, bob, bobConvID, 3, bobIsMember)
+	// Remove Charlie
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+		ConversationId: aliceConvID,
+		PeerId:         charliePeerOnAlice,
+	})); err != nil {
+		t.Fatalf("Alice RemoveGroupMember(Charlie): %v", err)
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
+	waitForGroupMembers(t, bob, bobConvID, 2, nil)
+	// Bob leaves
+	if _, err = bob.clientCli.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+		ConversationId: bobConvID,
+	})); err != nil {
+		t.Fatalf("Bob LeaveGroup: %v", err)
+	}
+	waitForGroupMembers(t, alice, aliceConvID, 1, nil)
+
+	// Verify all 6 structured SystemEvent types appear on Alice.
+	wantTypes := []string{
+		group.EventMemberJoined,
+		group.EventGroupRenamed,
+		group.EventMemberPromoted,
+		group.EventAdminDemoted,
+		group.EventMemberRemoved,
+		group.EventMemberLeft,
+	}
+	waitUntil(t, "Alice has all structured SystemEvent notices", func() bool {
+		msgsResp, listErr := alice.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+			ConversationId: aliceConvID,
+			Limit:          50,
+		}))
+		if listErr != nil {
+			return false
+		}
+		seen := make(map[string]*wicketv1.SystemEvent)
+		for _, m := range msgsResp.Msg.GetMessages() {
+			if se := m.GetSystemEvent(); se != nil {
+				seen[se.GetType()] = se
+			}
+		}
+		for _, wt := range wantTypes {
+			if _, ok := seen[wt]; !ok {
+				return false
+			}
+		}
+		if got := seen[group.EventGroupRenamed].GetNewName(); got != "Notice Lab v2" {
+			return false
+		}
+		return seen[group.EventMemberPromoted].GetActorIsSelf() &&
+			seen[group.EventAdminDemoted].GetActorIsSelf() &&
+			seen[group.EventMemberRemoved].GetActorIsSelf() &&
+			seen[group.EventMemberLeft].GetActorPeerId() == bobPeerOnAlice
+	})
 }

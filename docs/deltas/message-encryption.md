@@ -103,7 +103,6 @@ Proposed: keep per-message overhead within `peerclient.MaxBodyBytes` (128 KB) an
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
-- `group-chat-security-hardening`: `messages` unique index and `system_event_json`, plus `PeerService` envelope validation (`DiscardUnknown`). Agreed: ordered (`group-chat-security-hardening` ships first on `feat/group-chat`).
 - `group-chat`: `PeerService` message delivery and `messages` storage. Agreed: ordered (this plan comes after `group-chat`).
 - `key-rotation`: server signing/encryption key lifecycle and `server_keys` storage. Agreed: to be settled during grilling.
 - `file-attachments`: attachment blobs, metadata (`filename`, `content_type`), and per-file encryption keys at rest and in transit. Agreed: to be settled during grilling.

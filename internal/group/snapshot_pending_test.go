@@ -125,6 +125,9 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSignedSnapshotTx: %v", err)
 	}
+	if builtSnap.GetSnapshotAtUnixMs() != nowMs {
+		t.Fatalf("built snapshot_at_unix_ms = %d, want %d", builtSnap.GetSnapshotAtUnixMs(), nowMs)
+	}
 	foundCarol := slices.ContainsFunc(builtSnap.GetRoster(), func(m *wicketv1.GroupMemberRef) bool {
 		return m.GetKeyId() == pendingKeyID && m.GetRole() == RoleAdmin && m.GetBaseUrl() == pendingURL
 	})

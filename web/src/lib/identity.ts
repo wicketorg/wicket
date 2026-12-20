@@ -41,6 +41,8 @@ export interface PeerIdentityEntry {
 /**
  * Normalizes a display or group name for collision detection using NFKC
  * compatibility decomposition, lowercasing, and combining-mark stripping.
+ * Avoids a UTS #39 confusables table to limit dependency and bundle size;
+ * inline verified hosts prevent spoofing when lookalikes differ.
  */
 export function normalizeNameForCollision(name: string): string {
   return name

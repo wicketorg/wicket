@@ -2499,6 +2499,18 @@ func (s *Service) buildSignedSnapshotTx(
 	localDisplayName string,
 	nowMs int64,
 ) (*wicketv1.GroupSnapshot, error) {
+	return s.buildSignedSnapshotWithCutoffTx(ctx, q, conv, localKey, localDisplayName, nowMs, false)
+}
+
+func (s *Service) buildSignedSnapshotWithCutoffTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	conv sqlcgen.Conversation,
+	localKey sqlcgen.ServerKey,
+	localDisplayName string,
+	nowMs int64,
+	advanceSnapshotAt bool,
+) (*wicketv1.GroupSnapshot, error) {
 	members, err := q.ListGroupMembersWithDetails(ctx, conv.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list group members for snapshot: %w", err)
@@ -2514,12 +2526,16 @@ func (s *Service) buildSignedSnapshotTx(
 	var roster []*wicketv1.GroupMemberRef
 	var prevSnapshotHash string
 	var baseIncluded []string
+	snapshotAtMs := nowMs
 
 	if len(conv.BaseSnapshot) > 0 {
 		var curSnap wicketv1.GroupSnapshot
 		if unmErr := unmarshalDiscardUnknown(conv.BaseSnapshot, &curSnap); unmErr == nil {
 			prevSnapshotHash = cmp.Or(conv.BaseSnapshotHash, curSnap.GetSnapshotHash())
 			baseIncluded = curSnap.GetIncludedEventIds()
+			if !advanceSnapshotAt && curSnap.GetSnapshotAtUnixMs() > 0 {
+				snapshotAtMs = curSnap.GetSnapshotAtUnixMs()
+			}
 		}
 
 		folded, foldErr := foldConversationTx(ctx, q, conv, localKey.KeyID, nowMs)
@@ -2635,7 +2651,7 @@ func (s *Service) buildSignedSnapshotTx(
 	return peercrypto.SignGroupSnapshot(s.registry, &wicketv1.GroupSnapshot{
 		GroupId:           conv.PublicID,
 		GroupName:         groupName,
-		SnapshotAtUnixMs:  nowMs,
+		SnapshotAtUnixMs:  snapshotAtMs,
 		SuiteId:           localKey.SuiteID,
 		SignerKeyId:       localKey.KeyID,
 		Roster:            roster,
@@ -2680,7 +2696,7 @@ func (s *Service) compactGroupSnapshotIfNeededTx(
 		return fmt.Errorf("load server identity for compaction: %w", idErr)
 	}
 
-	snap, err := s.buildSignedSnapshotTx(ctx, q, conv, localKey, localDisplayName, snapAt)
+	snap, err := s.buildSignedSnapshotWithCutoffTx(ctx, q, conv, localKey, localDisplayName, snapAt, true)
 	if err != nil {
 		return fmt.Errorf("build compacted snapshot: %w", err)
 	}

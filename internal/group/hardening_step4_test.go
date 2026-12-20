@@ -61,6 +61,20 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("PromoteGroupMember: %v", err)
 	}
+	waitFor(t, 3*time.Second, func() bool {
+		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		}))
+		if memErr != nil {
+			return false
+		}
+		for _, m := range resp.Msg.GetMembers() {
+			if m.GetIsSelf() && m.GetRole() == group.RoleAdmin {
+				return true
+			}
+		}
+		return false
+	}, "Bob applies MEMBER_PROMOTED before demote")
 	if _, err = alice.groupSvc.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
 		ConversationId: groupID,
 		PeerId:         bobOnAlice,

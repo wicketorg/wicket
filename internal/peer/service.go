@@ -688,6 +688,7 @@ func (s *Service) IsOwnAudience(audience string) bool {
 // GetServerKey implements PeerService.GetServerKey. It is unauthenticated and
 // returns this server's active public key along with a proof-of-possession
 // signature bound to the caller's 32-byte nonce and this server's base URL.
+// There is no legacy unsigned fallback because a downgrade path reopens key spoofing.
 func (s *Service) GetServerKey(
 	ctx context.Context,
 	req *connect.Request[wicketv1.GetServerKeyRequest],

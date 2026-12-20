@@ -108,7 +108,9 @@ CREATE TABLE message_deliveries (
 CREATE INDEX idx_message_deliveries_peer_id ON message_deliveries (peer_id);
 
 CREATE TABLE control_outbox (
-    id INTEGER PRIMARY KEY,
+    -- AUTOINCREMENT prevents SQLite from reusing an ID after deletion while an
+    -- older worker delivery for that ID is still in flight.
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     rpc_type TEXT NOT NULL CHECK (rpc_type IN (
         'deliver_group_invite',
         'deliver_group_event',
@@ -130,6 +132,8 @@ CREATE TABLE control_outbox (
 CREATE INDEX idx_control_outbox_next_attempt_at ON control_outbox (next_attempt_at);
 CREATE INDEX idx_control_outbox_peer_id ON control_outbox (peer_id);
 
+-- Unverified group roster entries are isolated here instead of peers so an
+-- inviter cannot poison the peer table before GetServerKey verifies the key.
 CREATE TABLE group_pending_peers (
     conversation_id INTEGER NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
     expected_key_id TEXT NOT NULL,

@@ -126,7 +126,6 @@ Not relevant: one outbound request per contact per rotation.
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
-- `group-chat-security-hardening`: `GetServerKeyResponse` fields (`base_url = 3`, `signature = 4`), `KeyID` binding `suite_id`, `group_events.actor_key_id`, and `control_outbox.rpc_type` CHECK constraint. Agreed: ordered (`group-chat-security-hardening` ships first on `feat/group-chat`).
 - `group-chat`: `PeerService`, `peers`/`peer_keys`, `group_events.actor_key_id`, and outbound control queue. Agreed: accepted with a note (`group-chat` adds `control_outbox`, which this plan can reuse; this plan must fan out rotations to `peers.is_contact = 0` group-only peers and resolve rotated keys for `group_events.actor_key_id`).
 - `message-encryption`: server signing/encryption key lifecycle and `server_keys` / `WICKET_KEY_ENCRYPTION_KEY` storage. Agreed: to be settled when `message-encryption` is grilled.
 - `group-sync`: `group_events.actor_key_id` and snapshot signer verification when catching up across rotated keys. Agreed: to be settled during grilling.

@@ -101,7 +101,6 @@ Proposed: keep each `SyncGroupEvents` response within `peerclient.MaxBodyBytes` 
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
-- `group-chat-security-hardening`: `GroupSnapshot` compaction/hash chaining, `group_events.event_signature`, and content-addressed `event_id`. Agreed: ordered (`group-chat-security-hardening` ships first on `feat/group-chat`).
 - `key-rotation`: `group_events.actor_key_id` and snapshot signer verification when catching up across rotated keys. Agreed: to be settled during grilling.
 - `domain-migration`: `peers.base_url` resolution when a peer moved domains while the local server was offline. Agreed: to be settled during grilling.
 - `pinned-notes`: if pinned notes use `group_events`, `GroupSnapshot` and `SyncGroupEvents` must carry them. Agreed: to be settled during grilling.

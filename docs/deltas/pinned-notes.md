@@ -103,6 +103,5 @@ Proposed: cap pinned note length (e.g. 500-2000 bytes) so event payloads stay sm
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
-- `group-chat-security-hardening`: `group_events.event_type` CHECK constraint, signed event validation, and `GroupSnapshot` fields. Agreed: ordered (`group-chat-security-hardening` ships first on `feat/group-chat`).
 - `message-encryption`: pinned note content stored in SQLite and sent across `PeerService` / `ClientService`. Agreed: to be settled during grilling.
 - `group-sync`: if pinned note uses `group_events`, `GroupSnapshot` and `SyncGroupEvents` must carry it. Agreed: to be settled during grilling.

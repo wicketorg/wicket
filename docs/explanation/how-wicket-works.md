@@ -52,6 +52,8 @@ The fingerprint is the reason to send invites through a channel that you trust. 
 
 Each server has a hybrid signing key, `mldsa65-ed25519-v1`. It combines ML-DSA-65, a post-quantum algorithm, with Ed25519, a classical algorithm. A signature is valid only if both parts are valid. If one algorithm is broken in the future, the other still protects the link.
 
+Each peer key ID binds both the algorithm suite and public key: `base64url(SHA-256(suite_id || "\x00" || public_key))`. When a server calls `GetServerKey`, it sends a random 32-byte nonce and checks that the response includes a valid proof-of-possession signature over the server's `base_url` and nonce.
+
 Each message between servers is in a signed envelope. The receiving server checks the signature against the pinned key and refuses messages with a different key. That is why a changed contact key needs you to link again.
 
 ## Delivery when a server is offline
@@ -59,7 +61,9 @@ Each message between servers is in a signed envelope. The receiving server check
 Your server uses two durable SQLite queues backed by bounded worker pools (8 workers each):
 
 - The message `outbox` delivers 1-on-1 and group chat messages. It retries with exponential backoff and jitter for up to 24 hours. For group messages, each recipient has its own delivery status so one offline server does not block the others, and you can retry only failed recipients.
-- The `control_outbox` delivers signed control calls (group invites, membership events, and direct message requests) and background key checks. It retries with exponential backoff and jitter for up to 7 days.
+- The `control_outbox` delivers signed control calls (group invites, membership events, and direct message requests). It retries with exponential backoff and jitter for up to 7 days.
+
+Both queues cap in-flight deliveries at 2 per peer so one slow server cannot block delivery to others. Delivery errors shown in the UI are mapped to fixed local strings based on the transport status code rather than raw remote error text.
 
 Errors that cannot succeed on retry (such as `Unimplemented` from an older server or `FailedPrecondition` for a rejected request) fail immediately without waiting out the retry window. See [Lifetimes and limits](../reference/lifetimes.md).
 
@@ -73,23 +77,31 @@ A group roster carries compact key ID fingerprints (about 43 bytes each) instead
 
 Every remote server moves through up to three trust stages on your server:
 
-1. Referenced: learned from an admin-signed group snapshot, with an expected key ID but no stored public key yet.
-2. Verified group-only peer: your server fetches the remote key with `GetServerKey` and stores it after confirming its fingerprint matches the expected key ID. This lets the peer exchange group events and group messages, but not 1-on-1 messages.
-3. 1-on-1 contact: promoted after an out-of-band contact invite or an accepted in-app direct message request. Group snapshots never overwrite the local display name of an existing 1-on-1 contact.
+1. Pending verification (`group_pending_peers`): learned from an owner- or admin-signed group snapshot, with an expected key ID and no stored public key yet. Keeping unverified entries out of the `peers` table prevents an inviter from poisoning known peers. A background poller calls `GetServerKey` (with `singleflight` deduplication and a 30-second negative cache, up to 10 attempts) until the key verifies or the entry expires.
+2. Verified group-only peer (`peers` with `is_contact = 0`): promoted after `GetServerKey` succeeds with a valid proof-of-possession signature and matching key ID and URL. This lets the peer exchange group events and group messages, but not 1-on-1 messages. You can block or unblock any group-only peer locally; blocked peers are rejected before handlers process their requests.
+3. 1-on-1 contact (`peers` with `is_contact = 1`): promoted after an out-of-band contact invite or an accepted in-app direct message request. Display names claimed by a peer itself (from 1-on-1 linking, signed `MEMBER_JOINED`, or signed DM requests) are never overwritten by third-party group snapshot claims.
 
 ### Deterministic state fold
 
-Each group stores a verified admin-signed base snapshot and an append-only log of signed membership events (`MEMBER_JOINED`, `MEMBER_REMOVED`, `MEMBER_LEFT`, `MEMBER_PROMOTED`, `ADMIN_STEPPED_DOWN`, and `GROUP_RENAMED`). Every server computes the same roster and roles with one uniform fold:
+Groups use a ranked role hierarchy: `owner > admin > member`. Only the owner can demote or remove an admin, and the owner cannot be removed or step down.
 
-1. Start from the base snapshot (the creator's initial snapshot or the newest verified admin-signed snapshot received when joining).
-2. Apply all verified events not already listed in the snapshot's `included_event_ids`, ordered by `(timestamp_unix_ms, event_id)`.
-3. Re-check each event's actor authorization during the fold.
+Each group stores a verified owner- or admin-signed base snapshot and an append-only log of signed membership events (`MEMBER_JOINED`, `MEMBER_REMOVED`, `MEMBER_LEFT`, `MEMBER_PROMOTED`, `ADMIN_DEMOTED`, `ADMIN_STEPPED_DOWN`, `GROUP_RENAMED`, and `INVITE_REVOKED`). Every event carries a content-addressed `event_id` and an inner `event_signature`, and must pass timestamp freshness bounds (up to +5 minutes ahead of local time and -7 days behind the envelope timestamp, strictly monotonic per actor, and not older than the base snapshot).
 
-The snapshot also carries unexpired `consumed_invite_ids` so a removed member cannot replay an old invite. Because there is no timestamp cutoff, delayed or out-of-order events converge once delivered.
+Every server computes the same roster and roles with one uniform fold:
+
+1. Start from the base snapshot (the creator's initial snapshot or a verified snapshot chained via `prev_snapshot_hash` to the prior base snapshot hash).
+2. Apply all verified events not already listed in the snapshot's `included_event_ids` and not older than `snapshot_at_unix_ms`, ordered by `(timestamp_unix_ms, event_id)`.
+3. Re-check each event's actor authorization and role rank during the fold.
+
+When post-snapshot events reach 200, owners and admins compact the group state into a new signed snapshot carrying at most 200 recent `included_event_ids`, set `snapshot_at_unix_ms` as the single cutoff, link `prev_snapshot_hash`, and prune older events. The snapshot also carries unexpired `consumed_invite_ids` so revoked or used invites cannot be replayed, and the fold rejects `MEMBER_JOINED` events whose invite `issued_at_unix_ms` precedes the member's latest removal.
+
+The client renders group system notices locally from structured `SystemEvent` data rather than trusting stored or remote prose.
 
 ### Consent-based invites and DM requests
 
-You cannot be added to a group without accepting a signed, single-use invite from an existing 1-on-1 contact. Likewise, group-only peers cannot send 1-on-1 messages directly. To start a private chat, one peer sends a direct message request referencing an active shared group. Accepting promotes both servers to 1-on-1 contacts. Declining records the decision locally, sends no network response, and silently ignores repeat requests. If both peers send requests at the same time, both servers accept automatically.
+You cannot be added to a group without accepting a signed, single-use invite from an existing 1-on-1 contact. Owners and admins can revoke pending invites before they are accepted (`INVITE_REVOKED`), and removing a member automatically revokes any pending invites for that member.
+
+Likewise, group-only peers cannot send 1-on-1 messages directly. To start a private chat, one peer sends a direct message request referencing an active shared group. Pending requests expire after 30 days and can be cancelled by the sender before acceptance. Accepting re-checks that the peers still share an active group and promotes both servers to 1-on-1 contacts. Declining records the decision locally, sends no network response, and silently ignores repeat requests. If both peers send requests at the same time, both servers accept automatically.
 
 ## One binary
 
