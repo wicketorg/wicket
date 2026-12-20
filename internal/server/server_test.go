@@ -17,7 +17,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -331,18 +332,17 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	pl, _ := newPipeHTTPServer(t, app.Handler())
 
 	h2cClient := newH2CClient(pl.DialContext)
-	client := wicketv1connect.NewClientServiceClient(h2cClient, "http://wicket.local")
+	client := wicketv1connect.NewClientServiceClient(connect.NewClient(connecthttp.NewTransport(h2cClient, "http://wicket.local")))
 
 	// 1. Unauthenticated stream must be rejected with CodeUnauthenticated.
-	unauthStream, err := client.SubscribeEvents(t.Context(), connect.NewRequest(&wicketv1.SubscribeEventsRequest{}))
+	unauthStream, err := client.SubscribeEvents(t.Context(), &wicketv1.SubscribeEventsRequest{})
 	if err != nil {
 		t.Fatalf("SubscribeEvents unauth call: %v", err)
 	}
-	if unauthStream.Receive() {
-		t.Fatalf("expected unauthenticated error, got event %v", unauthStream.Msg())
-	}
-	if got := connect.CodeOf(unauthStream.Err()); got != connect.CodeUnauthenticated {
-		t.Fatalf("unauth code = %v, want %v (err: %v)", got, connect.CodeUnauthenticated, unauthStream.Err())
+	if msg, recvErr := unauthStream.Receive(); recvErr == nil {
+		t.Fatalf("expected unauthenticated error, got event %v", msg)
+	} else if got := connect.CodeOf(recvErr); got != connect.CodeUnauthenticated {
+		t.Fatalf("unauth code = %v, want %v (err: %v)", got, connect.CodeUnauthenticated, recvErr)
 	}
 	_ = unauthStream.Close()
 
@@ -353,10 +353,10 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	streamCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	req := connect.NewRequest(&wicketv1.SubscribeEventsRequest{AfterEventId: 0})
-	req.Header().Set("Cookie", "wicket_session="+sessionToken)
+	callCtx, callInfo := connect.NewClientContext(streamCtx)
+	callInfo.RequestHeader().Set("Cookie", "wicket_session="+sessionToken)
 
-	stream, err := client.SubscribeEvents(streamCtx, req)
+	stream, err := client.SubscribeEvents(callCtx, &wicketv1.SubscribeEventsRequest{AfterEventId: 0})
 	if err != nil {
 		t.Fatalf("SubscribeEvents auth call: %v", err)
 	}
@@ -365,10 +365,11 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	gotCh := make(chan *wicketv1.SubscribeEventsResponse, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		if stream.Receive() {
-			gotCh <- stream.Msg()
+		msg, recvErr := stream.Receive()
+		if recvErr == nil {
+			gotCh <- msg
 		}
-		errCh <- stream.Err()
+		errCh <- recvErr
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -618,12 +619,12 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 	// Verify /healthz and AuthService.GetAuthStatus over h2c work.
 	h2cClient := newH2CClient(pl.DialContext)
 
-	authClient := wicketv1connect.NewAuthServiceClient(h2cClient, "http://wicket.local")
-	statusResp, err := authClient.GetAuthStatus(t.Context(), connect.NewRequest(&wicketv1.GetAuthStatusRequest{}))
+	authClient := wicketv1connect.NewAuthServiceClient(connect.NewClient(connecthttp.NewTransport(h2cClient, "http://wicket.local")))
+	statusResp, err := authClient.GetAuthStatus(t.Context(), &wicketv1.GetAuthStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetAuthStatus over h2c: %v", err)
 	}
-	if !statusResp.Msg.GetNeedsSetup() {
+	if !statusResp.GetNeedsSetup() {
 		t.Fatalf("NeedsSetup = false, want true")
 	}
 

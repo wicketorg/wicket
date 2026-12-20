@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -57,14 +57,14 @@ func (rt *handlerRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 
 type stubPeerServer struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
-	getServerKey func(ctx context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error)
+	getServerKey func(ctx context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error)
 }
 
-func (s *stubPeerServer) GetServerKey(ctx context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+func (s *stubPeerServer) GetServerKey(ctx context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 	if s.getServerKey != nil {
 		return s.getServerKey(ctx, req)
 	}
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("unimplemented"))
+	return nil, connect.NewError(connect.CodeUnimplemented, "unimplemented")
 }
 
 func openTestStore(t *testing.T, now func() time.Time) *store.Store {
@@ -154,7 +154,7 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 		RequiresPeerKey: true,
 		Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
 			attempts.Add(1)
-			return connect.NewError(connect.CodeUnavailable, errors.New("temporarily offline"))
+			return connect.NewError(connect.CodeUnavailable, "temporarily offline")
 		},
 		OnPermanentFailure: func(_ context.Context, _ sqlcgen.ControlOutbox, _ string) {
 			permFailed.Store(true)
@@ -343,7 +343,7 @@ func TestControlOutboxPermanentErrorsFailImmediately(t *testing.T) {
 			if _, scanErr := fmt.Sscanf(dc.Row.DedupeKey, "perm_%d", &code); scanErr != nil {
 				return scanErr
 			}
-			return connect.NewError(code, errors.New("permanent"))
+			return connect.NewError(code, "permanent")
 		},
 		OnPermanentFailure: func(_ context.Context, _ sqlcgen.ControlOutbox, _ string) {
 			failedCount.Add(1)
@@ -404,37 +404,37 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 
 	var keyAvailable atomic.Bool
 	rt := newHandlerRoundTripper()
-	_, goodHandler := wicketv1connect.NewPeerServiceHandler(&stubPeerServer{
-		getServerKey: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	_, goodHandler := peerclient.NewPeerServiceHandler(&stubPeerServer{
+		getServerKey: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 			if !keyAvailable.Load() {
-				return nil, connect.NewError(connect.CodeUnavailable, errors.New("offline"))
+				return nil, connect.NewError(connect.CodeUnavailable, "offline")
 			}
-			sig, sigErr := peercrypto.SignServerKeyProof(nil, suite.ID(), remotePriv, "https://stage1.example.com", req.Msg.GetNonce())
+			sig, sigErr := peercrypto.SignServerKeyProof(nil, suite.ID(), remotePriv, "https://stage1.example.com", req.GetNonce())
 			if sigErr != nil {
 				return nil, sigErr
 			}
-			return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+			return &wicketv1.GetServerKeyResponse{
 				SuiteId:   suite.ID(),
 				PublicKey: remotePub,
 				BaseUrl:   "https://stage1.example.com",
 				Signature: sig,
-			}), nil
+			}, nil
 		},
 	})
 	rt.register("https://stage1.example.com", goodHandler)
 
-	_, mismatchHandler := wicketv1connect.NewPeerServiceHandler(&stubPeerServer{
-		getServerKey: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
-			sig, sigErr := peercrypto.SignServerKeyProof(nil, suite.ID(), wrongPriv, "https://mismatch.example.com", req.Msg.GetNonce())
+	_, mismatchHandler := peerclient.NewPeerServiceHandler(&stubPeerServer{
+		getServerKey: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+			sig, sigErr := peercrypto.SignServerKeyProof(nil, suite.ID(), wrongPriv, "https://mismatch.example.com", req.GetNonce())
 			if sigErr != nil {
 				return nil, sigErr
 			}
-			return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+			return &wicketv1.GetServerKeyResponse{
 				SuiteId:   suite.ID(),
 				PublicKey: wrongPub,
 				BaseUrl:   "https://mismatch.example.com",
 				Signature: sig,
-			}), nil
+			}, nil
 		},
 	})
 	rt.register("https://mismatch.example.com", mismatchHandler)
@@ -520,14 +520,16 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 	currentMs.Store(currentMs.Load() + 100)
 	w.Wake()
 
-	waitUntil(t, materialized.Load, "pending peer promoted and materialized")
-
-	if _, lookupErr := st.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  remoteKeyID,
-	}); !errors.Is(lookupErr, sql.ErrNoRows) {
-		t.Fatalf("promoted pending peer row should be deleted, err=%v", lookupErr)
-	}
+	waitUntil(t, func() bool {
+		if !materialized.Load() {
+			return false
+		}
+		_, lookupErr := st.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
+			ConversationID: conv.ID,
+			ExpectedKeyID:  remoteKeyID,
+		})
+		return errors.Is(lookupErr, sql.ErrNoRows)
+	}, "pending peer promoted, materialized, and committed")
 	promoted, err := st.Reader().GetPeerByBaseURL(t.Context(), "https://stage1.example.com")
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL promoted: %v", err)
@@ -617,21 +619,21 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 
 	rt := newHandlerRoundTripper()
 	serveKey := func(baseURL, sID string, pKey, sKey []byte, hook func()) http.Handler {
-		_, h := wicketv1connect.NewPeerServiceHandler(&stubPeerServer{
-			getServerKey: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+		_, h := peerclient.NewPeerServiceHandler(&stubPeerServer{
+			getServerKey: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 				if hook != nil {
 					hook()
 				}
-				sig, sigErr := peercrypto.SignServerKeyProof(nil, sID, sKey, baseURL, req.Msg.GetNonce())
+				sig, sigErr := peercrypto.SignServerKeyProof(nil, sID, sKey, baseURL, req.GetNonce())
 				if sigErr != nil {
 					return nil, sigErr
 				}
-				return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+				return &wicketv1.GetServerKeyResponse{
 					SuiteId:   sID,
 					PublicKey: pKey,
 					BaseUrl:   baseURL,
 					Signature: sig,
-				}), nil
+				}, nil
 			},
 		})
 		return h
@@ -841,10 +843,10 @@ func TestPendingPeerNegativeCacheDoesNotBurnAttempts(t *testing.T) {
 	st := openTestStore(t, nowFn)
 	var calls atomic.Int32
 	rt := newHandlerRoundTripper()
-	_, offlineHandler := wicketv1connect.NewPeerServiceHandler(&stubPeerServer{
-		getServerKey: func(_ context.Context, _ *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	_, offlineHandler := peerclient.NewPeerServiceHandler(&stubPeerServer{
+		getServerKey: func(_ context.Context, _ *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 			calls.Add(1)
-			return nil, connect.NewError(connect.CodeUnavailable, errors.New("offline"))
+			return nil, connect.NewError(connect.CodeUnavailable, "offline")
 		},
 	})
 	const offlineURL = "https://cached-offline.example.com"
@@ -980,7 +982,7 @@ func TestControlOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
 			}
 			<-releaseA
 			aActive.Add(-1)
-			return connect.NewError(connect.CodeUnavailable, errors.New(secret))
+			return connect.NewError(connect.CodeUnavailable, secret)
 		},
 	})
 

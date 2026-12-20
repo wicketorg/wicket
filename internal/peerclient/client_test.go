@@ -18,8 +18,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"connectrpc.com/connect"
-
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/peerclient"
@@ -489,10 +487,10 @@ type stubPeerHandler struct {
 
 func (h *stubPeerHandler) AcceptInvite(
 	_ context.Context,
-	_ *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	_ *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
 	h.called.Add(1)
-	return connect.NewResponse(&wicketv1.SignedEnvelope{}), nil
+	return &wicketv1.SignedEnvelope{}, nil
 }
 
 func TestInboundPeerServiceBodyCap(t *testing.T) {
@@ -527,7 +525,7 @@ func TestInboundPeerServiceBodyCap(t *testing.T) {
 		KeyId:   "k",
 		Payload: bytes.Repeat([]byte("x"), peerclient.MaxBodyBytes+1024),
 	}
-	_, err = rpcClient.AcceptInvite(t.Context(), connect.NewRequest(oversized))
+	_, err = rpcClient.AcceptInvite(t.Context(), oversized)
 	if err == nil {
 		t.Fatal("expected oversized AcceptInvite to fail")
 	}
@@ -541,7 +539,7 @@ func TestInboundPeerServiceBodyCap(t *testing.T) {
 		KeyId:   "k",
 		Payload: []byte("ok"),
 	}
-	if _, err := rpcClient.AcceptInvite(t.Context(), connect.NewRequest(small)); err != nil {
+	if _, err := rpcClient.AcceptInvite(t.Context(), small); err != nil {
 		t.Fatalf("small AcceptInvite failed: %v", err)
 	}
 	if stub.called.Load() != 1 {

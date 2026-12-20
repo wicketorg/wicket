@@ -9,7 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -107,13 +107,13 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "Hardened",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)
@@ -169,7 +169,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		GroupName:       "Bad",
 		TimestampUnixMs: nowMs,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(badGroupEnv)); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), badGroupEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
 		t.Fatalf("invalid group_id code = %v, want CodeInvalidArgument", connect.CodeOf(rpcErr))
 	}
 
@@ -181,7 +181,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		InviteId:        "not-a-uuid",
 		TimestampUnixMs: nowMs,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(badInvEnv)); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), badInvEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
 		t.Fatalf("invalid invite_id code = %v, want CodeInvalidArgument", connect.CodeOf(rpcErr))
 	}
 
@@ -200,7 +200,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 			GroupName:       tc.groupName,
 			TimestampUnixMs: nowMs + 2,
 		})
-		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(badNameEnv)); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
+		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), badNameEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
 			t.Fatalf("%s code = %v, want CodeInvalidArgument", tc.name, connect.CodeOf(rpcErr))
 		}
 		if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), ev.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -222,7 +222,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage badID: %v", err)
 	}
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(badIDEnv)); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), badIDEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
 		t.Fatalf("mismatched event_id code = %v, want CodeInvalidArgument", connect.CodeOf(rpcErr))
 	}
 
@@ -242,7 +242,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 			GroupName:       tc.name,
 			TimestampUnixMs: tc.ts,
 		})
-		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(env)); connect.CodeOf(rpcErr) != connect.CodeFailedPrecondition {
+		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), env); connect.CodeOf(rpcErr) != connect.CodeFailedPrecondition {
 			t.Fatalf("%s event code = %v, want CodeFailedPrecondition", tc.name, connect.CodeOf(rpcErr))
 		}
 		if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), ev.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -260,10 +260,10 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		GroupName:       "Renamed Once",
 		TimestampUnixMs: nowMs + 100,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(acceptedEnv)); rpcErr != nil {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), acceptedEnv); rpcErr != nil {
 		t.Fatalf("first valid event: %v", rpcErr)
 	}
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(acceptedEnv)); rpcErr != nil {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), acceptedEnv); rpcErr != nil {
 		t.Fatalf("idempotent replay of %s: %v", acceptedEv.GetEventId(), rpcErr)
 	}
 
@@ -274,7 +274,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		GroupName:       "Older",
 		TimestampUnixMs: nowMs + 100,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(nonMonoEnv)); connect.CodeOf(rpcErr) != connect.CodeFailedPrecondition {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), nonMonoEnv); connect.CodeOf(rpcErr) != connect.CodeFailedPrecondition {
 		t.Fatalf("non-monotonic event code = %v, want CodeFailedPrecondition", connect.CodeOf(rpcErr))
 	}
 	if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), nonMonoEv.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -327,7 +327,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 	}
 	for _, tc := range unauthCases {
 		ev, env := signEventEnvelope(t, now, tc.key.SuiteID, tc.key.KeyID, tc.priv, tc.ev)
-		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(env)); connect.CodeOf(rpcErr) != connect.CodePermissionDenied {
+		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), env); connect.CodeOf(rpcErr) != connect.CodePermissionDenied {
 			t.Fatalf("%s code = %v, want CodePermissionDenied", tc.name, connect.CodeOf(rpcErr))
 		}
 		if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), ev.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -343,13 +343,13 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "Roles",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)
@@ -387,43 +387,43 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 	}
 
 	// Owner promotes Bob -> admin, then demotes Bob -> member.
-	if _, promErr := svc.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, promErr := svc.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: groupID,
 		PeerId:         adminPeer.PublicID,
-	})); promErr != nil {
+	}); promErr != nil {
 		t.Fatalf("PromoteGroupMember: %v", promErr)
 	}
-	if _, demErr := svc.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, demErr := svc.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: groupID,
 		PeerId:         adminPeer.PublicID,
-	})); demErr != nil {
+	}); demErr != nil {
 		t.Fatalf("DemoteGroupAdmin: %v", demErr)
 	}
-	members, err := svc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+	members, err := svc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 		ConversationId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ListGroupMembers: %v", err)
 	}
-	for _, m := range members.Msg.GetMembers() {
+	for _, m := range members.GetMembers() {
 		if m.GetKeyId() == adminKey.KeyID && m.GetRole() != RoleMember {
 			t.Fatalf("Bob role after demote = %q, want member", m.GetRole())
 		}
 	}
 
 	// Demoting a member (not an admin) fails with CodeFailedPrecondition.
-	if _, demErr := svc.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, demErr := svc.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: groupID,
 		PeerId:         adminPeer.PublicID,
-	})); connect.CodeOf(demErr) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(demErr) != connect.CodeFailedPrecondition {
 		t.Fatalf("DemoteGroupAdmin(member) code = %v, want CodeFailedPrecondition", connect.CodeOf(demErr))
 	}
 
 	// Re-promote Bob so he can deliver INVITE_REVOKED for a pending invite.
-	if _, promErr := svc.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, promErr := svc.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: groupID,
 		PeerId:         adminPeer.PublicID,
-	})); promErr != nil {
+	}); promErr != nil {
 		t.Fatalf("re-PromoteGroupMember: %v", promErr)
 	}
 
@@ -454,7 +454,7 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 		InviteId:        revokedInviteID,
 		TimestampUnixMs: nowMs + 50,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(revEnv)); rpcErr != nil {
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), revEnv); rpcErr != nil {
 		t.Fatalf("DeliverGroupEvent(INVITE_REVOKED): %v", rpcErr)
 	}
 
@@ -481,13 +481,13 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "Compact",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)
@@ -807,13 +807,13 @@ func TestNextLocalEventTimestampMonotonicAfterCompaction(t *testing.T) {
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "Monotonic",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)

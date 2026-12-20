@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -35,45 +35,45 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 	aliceBobID := linkContacts(t, alice, bob)
 	bobCharlieID := linkContacts(t, bob, charlie)
 
-	createResp, err := alice.groupSvc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       groupName,
 		ContactIds: []string{aliceBobID},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 
 	// Bob accepts Alice's invite.
 	var bobInviteID string
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
-		if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
 		}
-		bobInviteID = resp.Msg.GetInvites()[0].GetInviteId()
+		bobInviteID = resp.GetInvites()[0].GetInviteId()
 		return true
 	}, "Bob to receive group invite")
 
-	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: bobInviteID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob RespondGroupInvite: %v", err)
 	}
 
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
-		}))
-		return listErr == nil && len(resp.Msg.GetMembers()) == 2
+		})
+		return listErr == nil && len(resp.GetMembers()) == 2
 	}, "Alice to see Bob in group")
 
 	// Alice promotes Bob to admin so Bob can invite Charlie.
-	if _, err = alice.groupSvc.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.groupSvc.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: groupID,
 		PeerId:         aliceBobID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 
@@ -83,27 +83,27 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 	}, "Bob to become group admin")
 
 	// Bob invites Charlie.
-	if _, err = bob.groupSvc.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+	if _, err = bob.groupSvc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
 		ConversationId: groupID,
 		ContactId:      bobCharlieID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob InviteToGroup(Charlie): %v", err)
 	}
 
 	var charlieInviteID string
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := charlie.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
-		if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+		resp, listErr := charlie.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
 		}
-		charlieInviteID = resp.Msg.GetInvites()[0].GetInviteId()
+		charlieInviteID = resp.GetInvites()[0].GetInviteId()
 		return true
 	}, "Charlie to receive group invite")
 
-	if _, err = charlie.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err = charlie.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: charlieInviteID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie RespondGroupInvite: %v", err)
 	}
 
@@ -143,41 +143,41 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 	}
 
 	// Alice sends a DM request to group-only peer Charlie.
-	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendDMRequest: %v", err)
 	}
-	reqID := sendResp.Msg.GetRequest().GetRequestId()
+	reqID := sendResp.GetRequest().GetRequestId()
 	if reqID == "" {
 		t.Fatalf("expected non-empty request_id")
 	}
-	if sendResp.Msg.GetRequest().GetDirection() != "outgoing" || sendResp.Msg.GetRequest().GetStatus() != group.DMRequestStatusPending {
-		t.Fatalf("unexpected outgoing request state: %+v", sendResp.Msg.GetRequest())
+	if sendResp.GetRequest().GetDirection() != "outgoing" || sendResp.GetRequest().GetStatus() != group.DMRequestStatusPending {
+		t.Fatalf("unexpected outgoing request state: %+v", sendResp.GetRequest())
 	}
 
 	// Sending again while pending is idempotent.
-	dupResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	dupResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice duplicate SendDMRequest: %v", err)
 	}
-	if dupResp.Msg.GetRequest().GetRequestId() != reqID {
-		t.Fatalf("duplicate SendDMRequest returned %q, want %q", dupResp.Msg.GetRequest().GetRequestId(), reqID)
+	if dupResp.GetRequest().GetRequestId() != reqID {
+		t.Fatalf("duplicate SendDMRequest returned %q, want %q", dupResp.GetRequest().GetRequestId(), reqID)
 	}
 
 	// Charlie receives RequestDirectMessage and sees it in ListDMRequests.
 	var incoming *wicketv1.DMRequest
 	waitFor(t, 5*time.Second, func() bool {
-		listResp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
-		if listErr != nil || len(listResp.Msg.GetRequests()) == 0 {
+		listResp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
+		if listErr != nil || len(listResp.GetRequests()) == 0 {
 			return false
 		}
-		incoming = listResp.Msg.GetRequests()[0]
+		incoming = listResp.GetRequests()[0]
 		return true
 	}, "Charlie to receive DM request")
 
@@ -195,17 +195,17 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 	}
 
 	// Charlie accepts the DM request.
-	respAccept, err := charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	respAccept, err := charlie.groupSvc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: reqID,
 		Accept:    true,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Charlie RespondDMRequest(accept=true): %v", err)
 	}
-	if respAccept.Msg.GetRequest().GetStatus() != group.DMRequestStatusAccepted {
-		t.Fatalf("Charlie request status = %q, want accepted", respAccept.Msg.GetRequest().GetStatus())
+	if respAccept.GetRequest().GetStatus() != group.DMRequestStatusAccepted {
+		t.Fatalf("Charlie request status = %q, want accepted", respAccept.GetRequest().GetStatus())
 	}
-	if respAccept.Msg.GetContact() == nil || respAccept.Msg.GetConversationId() == "" {
+	if respAccept.GetContact() == nil || respAccept.GetConversationId() == "" {
 		t.Fatalf("expected contact and conversation_id on Charlie accept")
 	}
 	if !hasEventType(t, charlie.store, events.TypeDMRequestUpdated) || !hasEventType(t, charlie.store, events.TypeContactAdded) {
@@ -247,10 +247,10 @@ func TestDMRequestSharedGroupEnforcement(t *testing.T) {
 	}
 
 	// ClientService.SendDMRequest rejects a non-shared group_id.
-	if _, err = alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: "non-existent-group",
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("SendDMRequest non-shared group: got %v, want FailedPrecondition", err)
 	}
 
@@ -279,35 +279,35 @@ func TestDMRequestSharedGroupEnforcement(t *testing.T) {
 
 	if _, err = charlie.groupSvc.RequestDirectMessage(
 		t.Context(),
-		connect.NewRequest(signDMReq(alice, charlie, "req-bad-group", "non-existent-group")),
+		signDMReq(alice, charlie, "req-bad-group", "non-existent-group"),
 	); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("RequestDirectMessage non-shared group: got %v, want PermissionDenied", err)
 	}
 
 	// Charlie leaves the group; neither side can now initiate a DM request using groupID.
-	if _, err = charlie.groupSvc.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err = charlie.groupSvc.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId: groupID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie LeaveGroup: %v", err)
 	}
 
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
-		}))
-		return listErr == nil && len(resp.Msg.GetMembers()) == 2
+		})
+		return listErr == nil && len(resp.GetMembers()) == 2
 	}, "Alice to process Charlie leaving the group")
 
-	if _, err = alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("SendDMRequest after leave: got %v, want FailedPrecondition", err)
 	}
 
 	if _, err = charlie.groupSvc.RequestDirectMessage(
 		t.Context(),
-		connect.NewRequest(signDMReq(alice, charlie, "req-after-leave", groupID)),
+		signDMReq(alice, charlie, "req-after-leave", groupID),
 	); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("RequestDirectMessage after leave: got %v, want PermissionDenied", err)
 	}
@@ -352,16 +352,16 @@ func TestDMRequestSimultaneousMutualAutoAccept(t *testing.T) {
 	}
 
 	// Both Alice and Charlie initiate DM requests simultaneously before either arrives.
-	if _, err = alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice SendDMRequest: %v", err)
 	}
-	if _, err = charlie.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = charlie.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        charlieAlicePeer.PublicID,
 		SharedGroupId: groupID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie SendDMRequest: %v", err)
 	}
 
@@ -420,30 +420,30 @@ func TestDMRequestSilentDeclineBlocksRepeat(t *testing.T) {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
 
-	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendDMRequest: %v", err)
 	}
-	reqID := sendResp.Msg.GetRequest().GetRequestId()
+	reqID := sendResp.GetRequest().GetRequestId()
 
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
-		return listErr == nil && len(resp.Msg.GetRequests()) == 1
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
+		return listErr == nil && len(resp.GetRequests()) == 1
 	}, "Charlie to receive DM request")
 
 	// Charlie declines silently.
-	decResp, err := charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	decResp, err := charlie.groupSvc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: reqID,
 		Accept:    false,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Charlie RespondDMRequest(accept=false): %v", err)
 	}
-	if decResp.Msg.GetRequest().GetStatus() != group.DMRequestStatusDeclined {
-		t.Fatalf("Charlie request status = %q, want declined", decResp.Msg.GetRequest().GetStatus())
+	if decResp.GetRequest().GetStatus() != group.DMRequestStatusDeclined {
+		t.Fatalf("Charlie request status = %q, want declined", decResp.GetRequest().GetStatus())
 	}
 
 	// Verify no control_outbox task was enqueued on Charlie and zero RespondDirectMessage RPCs hit Alice.
@@ -498,7 +498,7 @@ func TestDMRequestSilentDeclineBlocksRepeat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage repeat request: %v", err)
 	}
-	if _, err = charlie.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(repeatEnv)); err != nil {
+	if _, err = charlie.groupSvc.RequestDirectMessage(t.Context(), repeatEnv); err != nil {
 		t.Fatalf("repeat RequestDirectMessage should succeed silently, got: %v", err)
 	}
 
@@ -557,15 +557,15 @@ func TestLocalContactDisplayNameNeverOverwritten(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage: %v", err)
 	}
-	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(env)); err != nil {
+	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), env); err != nil {
 		t.Fatalf("RequestDirectMessage: %v", err)
 	}
 
 	// Also verify a group event/rename fold does not overwrite Bob's contact display_name.
-	if _, err = bob.groupSvc.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+	if _, err = bob.groupSvc.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: groupID,
 		Name:           "Ops Renamed",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob RenameGroup: %v", err)
 	}
 	waitFor(t, 5*time.Second, func() bool {
@@ -593,24 +593,24 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
 
-	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendDMRequest: %v", err)
 	}
-	reqID := sendResp.Msg.GetRequest().GetRequestId()
+	reqID := sendResp.GetRequest().GetRequestId()
 
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
-		return listErr == nil && len(resp.Msg.GetRequests()) == 1
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
+		return listErr == nil && len(resp.GetRequests()) == 1
 	}, "Charlie to receive DM request")
 
-	if _, err = charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	if _, err = charlie.groupSvc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: reqID,
 		Accept:    true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie RespondDMRequest: %v", err)
 	}
 
@@ -620,9 +620,9 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 	}, "Alice to promote Charlie to contact")
 
 	// Alice removes Charlie as a 1-on-1 contact (downgrading to group-only since they share a group).
-	if _, err = alice.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+	if _, err = alice.peerSvc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
 		Id: aliceCharliePeer.PublicID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RemoveContact(Charlie): %v", err)
 	}
 	downgraded, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
@@ -648,7 +648,7 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 	if err != nil {
 		t.Fatalf("SignMessage replay: %v", err)
 	}
-	if _, err = alice.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(replayEnv)); err != nil {
+	if _, err = alice.groupSvc.RespondDirectMessage(t.Context(), replayEnv); err != nil {
 		t.Fatalf("RespondDirectMessage replay should return OK no-op, got: %v", err)
 	}
 
@@ -681,10 +681,10 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 		Payload:       []byte("corrupt-unparsed-payload"),
 		Signature:     []byte("fake-sig"),
 	}
-	if _, err := alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(unknownReqEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	if _, err := alice.groupSvc.RequestDirectMessage(t.Context(), unknownReqEnv); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("RequestDirectMessage unknown key: got %v, want Unauthenticated", err)
 	}
-	if _, err := alice.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(unknownReqEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	if _, err := alice.groupSvc.RespondDirectMessage(t.Context(), unknownReqEnv); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("RespondDirectMessage unknown key: got %v, want Unauthenticated", err)
 	}
 
@@ -749,7 +749,7 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage RequestDirectMessage: %v", err)
 	}
-	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(reqEnv)); err != nil {
+	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), reqEnv); err != nil {
 		t.Fatalf("RequestDirectMessage from pending peer should promote on demand, got: %v", err)
 	}
 	if _, err = alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.baseURL); err != nil {
@@ -803,7 +803,7 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage RespondDirectMessage: %v", err)
 	}
-	if _, err = bob.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(respEnv)); connect.CodeOf(err) != connect.CodeNotFound {
+	if _, err = bob.groupSvc.RespondDirectMessage(t.Context(), respEnv); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("RespondDirectMessage from pending peer code = %v, want NotFound (err=%v)", connect.CodeOf(err), err)
 	}
 	if _, err = bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL); err != nil {
@@ -878,15 +878,15 @@ func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
 		t.Fatalf("InsertDMRequest: %v", err)
 	}
 
-	listResp, err := alice.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	listResp, err := alice.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 	if err != nil {
 		t.Fatalf("ListDMRequests: %v", err)
 	}
-	if len(listResp.Msg.GetRequests()) != 1 {
-		t.Fatalf("got %d requests, want 1", len(listResp.Msg.GetRequests()))
+	if len(listResp.GetRequests()) != 1 {
+		t.Fatalf("got %d requests, want 1", len(listResp.GetRequests()))
 	}
 	wantNames := []string{"Alpha", "Zeta"}
-	gotNames := listResp.Msg.GetRequests()[0].GetSharedGroupNames()
+	gotNames := listResp.GetRequests()[0].GetSharedGroupNames()
 	if !slices.Equal(gotNames, wantNames) {
 		t.Fatalf("shared_group_names = %v, want %v", gotNames, wantNames)
 	}
@@ -917,14 +917,14 @@ func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
 
-	firstResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	firstResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendDMRequest: %v", err)
 	}
-	firstReqID := firstResp.Msg.GetRequest().GetRequestId()
+	firstReqID := firstResp.GetRequest().GetRequestId()
 
 	// Wait for control_outbox permanent failure callback to transition the outgoing request to declined.
 	waitFor(t, 5*time.Second, func() bool {
@@ -937,21 +937,21 @@ func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
 	router.handlers[charlie.baseURL] = origCharlieHandler
 	router.mu.Unlock()
 
-	secondResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	secondResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice retry SendDMRequest after permanent failure: %v", err)
 	}
-	secondReqID := secondResp.Msg.GetRequest().GetRequestId()
+	secondReqID := secondResp.GetRequest().GetRequestId()
 	if secondReqID == firstReqID {
 		t.Fatalf("expected new request_id after permanent failure, got same %q", secondReqID)
 	}
 
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
-		return listErr == nil && len(resp.Msg.GetRequests()) == 1 && resp.Msg.GetRequests()[0].GetRequestId() == secondReqID
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
+		return listErr == nil && len(resp.GetRequests()) == 1 && resp.GetRequests()[0].GetRequestId() == secondReqID
 	}, "Charlie to receive retried DM request")
 }
 
@@ -971,24 +971,24 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	}
 
 	// Step 1: Alice sends a DM request to Charlie; Charlie silently declines it.
-	firstResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	firstResp, err := alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        aliceCharliePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendDMRequest: %v", err)
 	}
-	firstReqID := firstResp.Msg.GetRequest().GetRequestId()
+	firstReqID := firstResp.GetRequest().GetRequestId()
 
 	waitFor(t, 5*time.Second, func() bool {
-		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
-		return listErr == nil && len(resp.Msg.GetRequests()) == 1
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
+		return listErr == nil && len(resp.GetRequests()) == 1
 	}, "Charlie to receive Alice's first DM request")
 
-	if _, err = charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	if _, err = charlie.groupSvc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: firstReqID,
 		Accept:    false,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie RespondDMRequest(accept=false): %v", err)
 	}
 
@@ -1013,14 +1013,14 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	})
 	router.mu.Unlock()
 
-	outResp, err := charlie.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	outResp, err := charlie.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        charlieAlicePeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Charlie SendDMRequest: %v", err)
 	}
-	charlieOutReqID := outResp.Msg.GetRequest().GetRequestId()
+	charlieOutReqID := outResp.GetRequest().GetRequestId()
 
 	// Step 3: Simultaneous RequestDirectMessage from Alice arrives at Charlie.
 	// Charlie must auto-accept rather than silently ignoring it due to the older decline.
@@ -1042,7 +1042,7 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage simultaneous RequestDirectMessage: %v", err)
 	}
-	if _, err = charlie.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(simultaneousEnv)); err != nil {
+	if _, err = charlie.groupSvc.RequestDirectMessage(t.Context(), simultaneousEnv); err != nil {
 		t.Fatalf("Charlie RequestDirectMessage: %v", err)
 	}
 

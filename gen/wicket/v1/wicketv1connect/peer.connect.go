@@ -5,310 +5,351 @@
 package wicketv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/wicketorg/wicket/gen/wicket/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// PeerServiceName is the fully-qualified name of the PeerService service.
 	PeerServiceName = "wicket.v1.PeerService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// PeerServiceAcceptInviteProcedure is the fully-qualified name of the PeerService's AcceptInvite
-	// RPC.
+	// PeerServiceAcceptInviteProcedure is the procedure name of the PeerService's AcceptInvite RPC.
 	PeerServiceAcceptInviteProcedure = "/wicket.v1.PeerService/AcceptInvite"
-	// PeerServiceDeliverMessageProcedure is the fully-qualified name of the PeerService's
-	// DeliverMessage RPC.
+	// PeerServiceDeliverMessageProcedure is the procedure name of the PeerService's DeliverMessage RPC.
 	PeerServiceDeliverMessageProcedure = "/wicket.v1.PeerService/DeliverMessage"
-	// PeerServiceGetServerKeyProcedure is the fully-qualified name of the PeerService's GetServerKey
-	// RPC.
+	// PeerServiceGetServerKeyProcedure is the procedure name of the PeerService's GetServerKey RPC.
 	PeerServiceGetServerKeyProcedure = "/wicket.v1.PeerService/GetServerKey"
-	// PeerServiceDeliverGroupInviteProcedure is the fully-qualified name of the PeerService's
+	// PeerServiceDeliverGroupInviteProcedure is the procedure name of the PeerService's
 	// DeliverGroupInvite RPC.
 	PeerServiceDeliverGroupInviteProcedure = "/wicket.v1.PeerService/DeliverGroupInvite"
-	// PeerServiceDeliverGroupEventProcedure is the fully-qualified name of the PeerService's
+	// PeerServiceDeliverGroupEventProcedure is the procedure name of the PeerService's
 	// DeliverGroupEvent RPC.
 	PeerServiceDeliverGroupEventProcedure = "/wicket.v1.PeerService/DeliverGroupEvent"
-	// PeerServiceDeliverGroupMessageProcedure is the fully-qualified name of the PeerService's
+	// PeerServiceDeliverGroupMessageProcedure is the procedure name of the PeerService's
 	// DeliverGroupMessage RPC.
 	PeerServiceDeliverGroupMessageProcedure = "/wicket.v1.PeerService/DeliverGroupMessage"
-	// PeerServiceRequestDirectMessageProcedure is the fully-qualified name of the PeerService's
+	// PeerServiceRequestDirectMessageProcedure is the procedure name of the PeerService's
 	// RequestDirectMessage RPC.
 	PeerServiceRequestDirectMessageProcedure = "/wicket.v1.PeerService/RequestDirectMessage"
-	// PeerServiceRespondDirectMessageProcedure is the fully-qualified name of the PeerService's
+	// PeerServiceRespondDirectMessageProcedure is the procedure name of the PeerService's
 	// RespondDirectMessage RPC.
 	PeerServiceRespondDirectMessageProcedure = "/wicket.v1.PeerService/RespondDirectMessage"
 )
 
+var (
+	peerServiceAcceptInviteSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("AcceptInvite"),
+			Procedure:  PeerServiceAcceptInviteProcedure,
+		}
+	})
+	peerServiceDeliverMessageSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("DeliverMessage"),
+			Procedure:  PeerServiceDeliverMessageProcedure,
+		}
+	})
+	peerServiceGetServerKeySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("GetServerKey"),
+			Procedure:  PeerServiceGetServerKeyProcedure,
+		}
+	})
+	peerServiceDeliverGroupInviteSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("DeliverGroupInvite"),
+			Procedure:  PeerServiceDeliverGroupInviteProcedure,
+		}
+	})
+	peerServiceDeliverGroupEventSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("DeliverGroupEvent"),
+			Procedure:  PeerServiceDeliverGroupEventProcedure,
+		}
+	})
+	peerServiceDeliverGroupMessageSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("DeliverGroupMessage"),
+			Procedure:  PeerServiceDeliverGroupMessageProcedure,
+		}
+	})
+	peerServiceRequestDirectMessageSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("RequestDirectMessage"),
+			Procedure:  PeerServiceRequestDirectMessageProcedure,
+		}
+	})
+	peerServiceRespondDirectMessageSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("RespondDirectMessage"),
+			Procedure:  PeerServiceRespondDirectMessageProcedure,
+		}
+	})
+)
+
 // PeerServiceClient is a client for the wicket.v1.PeerService service.
 type PeerServiceClient interface {
-	AcceptInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	DeliverMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
+	AcceptInvite(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 	// Unauthenticated. Returns this server's active public key.
-	GetServerKey(context.Context, *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error)
-	DeliverGroupInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	DeliverGroupEvent(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	DeliverGroupMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	RequestDirectMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	RespondDirectMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
+	GetServerKey(context.Context, *v1.GetServerKeyRequest) (*v1.GetServerKeyResponse, error)
+	DeliverGroupInvite(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverGroupEvent(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverGroupMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	RequestDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	RespondDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 }
 
-// NewPeerServiceClient constructs a client for the wicket.v1.PeerService service. By default, it
-// uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and sends
-// uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or
-// connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewPeerServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) PeerServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	peerServiceMethods := v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods()
-	return &peerServiceClient{
-		acceptInvite: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceAcceptInviteProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("AcceptInvite")),
-			connect.WithClientOptions(opts...),
-		),
-		deliverMessage: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceDeliverMessageProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("DeliverMessage")),
-			connect.WithClientOptions(opts...),
-		),
-		getServerKey: connect.NewClient[v1.GetServerKeyRequest, v1.GetServerKeyResponse](
-			httpClient,
-			baseURL+PeerServiceGetServerKeyProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("GetServerKey")),
-			connect.WithClientOptions(opts...),
-		),
-		deliverGroupInvite: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceDeliverGroupInviteProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("DeliverGroupInvite")),
-			connect.WithClientOptions(opts...),
-		),
-		deliverGroupEvent: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceDeliverGroupEventProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("DeliverGroupEvent")),
-			connect.WithClientOptions(opts...),
-		),
-		deliverGroupMessage: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceDeliverGroupMessageProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("DeliverGroupMessage")),
-			connect.WithClientOptions(opts...),
-		),
-		requestDirectMessage: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceRequestDirectMessageProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("RequestDirectMessage")),
-			connect.WithClientOptions(opts...),
-		),
-		respondDirectMessage: connect.NewClient[v1.SignedEnvelope, v1.SignedEnvelope](
-			httpClient,
-			baseURL+PeerServiceRespondDirectMessageProcedure,
-			connect.WithSchema(peerServiceMethods.ByName("RespondDirectMessage")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// peerServiceClient implements PeerServiceClient.
-type peerServiceClient struct {
-	acceptInvite         *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-	deliverMessage       *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-	getServerKey         *connect.Client[v1.GetServerKeyRequest, v1.GetServerKeyResponse]
-	deliverGroupInvite   *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-	deliverGroupEvent    *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-	deliverGroupMessage  *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-	requestDirectMessage *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-	respondDirectMessage *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
-}
-
-// AcceptInvite calls wicket.v1.PeerService.AcceptInvite.
-func (c *peerServiceClient) AcceptInvite(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.acceptInvite.CallUnary(ctx, req)
-}
-
-// DeliverMessage calls wicket.v1.PeerService.DeliverMessage.
-func (c *peerServiceClient) DeliverMessage(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.deliverMessage.CallUnary(ctx, req)
-}
-
-// GetServerKey calls wicket.v1.PeerService.GetServerKey.
-func (c *peerServiceClient) GetServerKey(ctx context.Context, req *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error) {
-	return c.getServerKey.CallUnary(ctx, req)
-}
-
-// DeliverGroupInvite calls wicket.v1.PeerService.DeliverGroupInvite.
-func (c *peerServiceClient) DeliverGroupInvite(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.deliverGroupInvite.CallUnary(ctx, req)
-}
-
-// DeliverGroupEvent calls wicket.v1.PeerService.DeliverGroupEvent.
-func (c *peerServiceClient) DeliverGroupEvent(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.deliverGroupEvent.CallUnary(ctx, req)
-}
-
-// DeliverGroupMessage calls wicket.v1.PeerService.DeliverGroupMessage.
-func (c *peerServiceClient) DeliverGroupMessage(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.deliverGroupMessage.CallUnary(ctx, req)
-}
-
-// RequestDirectMessage calls wicket.v1.PeerService.RequestDirectMessage.
-func (c *peerServiceClient) RequestDirectMessage(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.requestDirectMessage.CallUnary(ctx, req)
-}
-
-// RespondDirectMessage calls wicket.v1.PeerService.RespondDirectMessage.
-func (c *peerServiceClient) RespondDirectMessage(ctx context.Context, req *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return c.respondDirectMessage.CallUnary(ctx, req)
+// NewPeerServiceClient constructs a client for the wicket.v1.PeerService service. Multiple service
+// clients may share a single connect.Client.
+func NewPeerServiceClient(client *connect.Client) PeerServiceClient {
+	return &peerServiceClient{client: client}
 }
 
 // PeerServiceHandler is an implementation of the wicket.v1.PeerService service.
 type PeerServiceHandler interface {
-	AcceptInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	DeliverMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
+	AcceptInvite(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 	// Unauthenticated. Returns this server's active public key.
-	GetServerKey(context.Context, *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error)
-	DeliverGroupInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	DeliverGroupEvent(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	DeliverGroupMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	RequestDirectMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
-	RespondDirectMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
+	GetServerKey(context.Context, *v1.GetServerKeyRequest) (*v1.GetServerKeyResponse, error)
+	DeliverGroupInvite(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverGroupEvent(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverGroupMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	RequestDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	RespondDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 }
 
-// NewPeerServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewPeerServiceHandler(svc PeerServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	peerServiceMethods := v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods()
-	peerServiceAcceptInviteHandler := connect.NewUnaryHandler(
-		PeerServiceAcceptInviteProcedure,
-		svc.AcceptInvite,
-		connect.WithSchema(peerServiceMethods.ByName("AcceptInvite")),
-		connect.WithHandlerOptions(opts...),
+// RegisterPeerServiceHandler registers svc as the wicket.v1.PeerService implementation on server.
+func RegisterPeerServiceHandler(server *connect.Server, svc PeerServiceHandler) {
+	adapter := peerServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: peerServiceAcceptInviteSpec(), Handler: adapter.acceptInvite},
+		connect.Method{Spec: peerServiceDeliverMessageSpec(), Handler: adapter.deliverMessage},
+		connect.Method{Spec: peerServiceGetServerKeySpec(), Handler: adapter.getServerKey},
+		connect.Method{Spec: peerServiceDeliverGroupInviteSpec(), Handler: adapter.deliverGroupInvite},
+		connect.Method{Spec: peerServiceDeliverGroupEventSpec(), Handler: adapter.deliverGroupEvent},
+		connect.Method{Spec: peerServiceDeliverGroupMessageSpec(), Handler: adapter.deliverGroupMessage},
+		connect.Method{Spec: peerServiceRequestDirectMessageSpec(), Handler: adapter.requestDirectMessage},
+		connect.Method{Spec: peerServiceRespondDirectMessageSpec(), Handler: adapter.respondDirectMessage},
 	)
-	peerServiceDeliverMessageHandler := connect.NewUnaryHandler(
-		PeerServiceDeliverMessageProcedure,
-		svc.DeliverMessage,
-		connect.WithSchema(peerServiceMethods.ByName("DeliverMessage")),
-		connect.WithHandlerOptions(opts...),
-	)
-	peerServiceGetServerKeyHandler := connect.NewUnaryHandler(
-		PeerServiceGetServerKeyProcedure,
-		svc.GetServerKey,
-		connect.WithSchema(peerServiceMethods.ByName("GetServerKey")),
-		connect.WithHandlerOptions(opts...),
-	)
-	peerServiceDeliverGroupInviteHandler := connect.NewUnaryHandler(
-		PeerServiceDeliverGroupInviteProcedure,
-		svc.DeliverGroupInvite,
-		connect.WithSchema(peerServiceMethods.ByName("DeliverGroupInvite")),
-		connect.WithHandlerOptions(opts...),
-	)
-	peerServiceDeliverGroupEventHandler := connect.NewUnaryHandler(
-		PeerServiceDeliverGroupEventProcedure,
-		svc.DeliverGroupEvent,
-		connect.WithSchema(peerServiceMethods.ByName("DeliverGroupEvent")),
-		connect.WithHandlerOptions(opts...),
-	)
-	peerServiceDeliverGroupMessageHandler := connect.NewUnaryHandler(
-		PeerServiceDeliverGroupMessageProcedure,
-		svc.DeliverGroupMessage,
-		connect.WithSchema(peerServiceMethods.ByName("DeliverGroupMessage")),
-		connect.WithHandlerOptions(opts...),
-	)
-	peerServiceRequestDirectMessageHandler := connect.NewUnaryHandler(
-		PeerServiceRequestDirectMessageProcedure,
-		svc.RequestDirectMessage,
-		connect.WithSchema(peerServiceMethods.ByName("RequestDirectMessage")),
-		connect.WithHandlerOptions(opts...),
-	)
-	peerServiceRespondDirectMessageHandler := connect.NewUnaryHandler(
-		PeerServiceRespondDirectMessageProcedure,
-		svc.RespondDirectMessage,
-		connect.WithSchema(peerServiceMethods.ByName("RespondDirectMessage")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/wicket.v1.PeerService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case PeerServiceAcceptInviteProcedure:
-			peerServiceAcceptInviteHandler.ServeHTTP(w, r)
-		case PeerServiceDeliverMessageProcedure:
-			peerServiceDeliverMessageHandler.ServeHTTP(w, r)
-		case PeerServiceGetServerKeyProcedure:
-			peerServiceGetServerKeyHandler.ServeHTTP(w, r)
-		case PeerServiceDeliverGroupInviteProcedure:
-			peerServiceDeliverGroupInviteHandler.ServeHTTP(w, r)
-		case PeerServiceDeliverGroupEventProcedure:
-			peerServiceDeliverGroupEventHandler.ServeHTTP(w, r)
-		case PeerServiceDeliverGroupMessageProcedure:
-			peerServiceDeliverGroupMessageHandler.ServeHTTP(w, r)
-		case PeerServiceRequestDirectMessageProcedure:
-			peerServiceRequestDirectMessageHandler.ServeHTTP(w, r)
-		case PeerServiceRespondDirectMessageProcedure:
-			peerServiceRespondDirectMessageHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedPeerServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedPeerServiceHandler struct{}
 
-func (UnimplementedPeerServiceHandler) AcceptInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.AcceptInvite is not implemented"))
+func (UnimplementedPeerServiceHandler) AcceptInvite(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.AcceptInvite is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) DeliverMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.DeliverMessage is not implemented"))
+func (UnimplementedPeerServiceHandler) DeliverMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.DeliverMessage is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) GetServerKey(context.Context, *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.GetServerKey is not implemented"))
+func (UnimplementedPeerServiceHandler) GetServerKey(context.Context, *v1.GetServerKeyRequest) (*v1.GetServerKeyResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.GetServerKey is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) DeliverGroupInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.DeliverGroupInvite is not implemented"))
+func (UnimplementedPeerServiceHandler) DeliverGroupInvite(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.DeliverGroupInvite is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) DeliverGroupEvent(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.DeliverGroupEvent is not implemented"))
+func (UnimplementedPeerServiceHandler) DeliverGroupEvent(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.DeliverGroupEvent is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) DeliverGroupMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.DeliverGroupMessage is not implemented"))
+func (UnimplementedPeerServiceHandler) DeliverGroupMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.DeliverGroupMessage is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) RequestDirectMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.RequestDirectMessage is not implemented"))
+func (UnimplementedPeerServiceHandler) RequestDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.RequestDirectMessage is not implemented")
 }
 
-func (UnimplementedPeerServiceHandler) RespondDirectMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.RespondDirectMessage is not implemented"))
+func (UnimplementedPeerServiceHandler) RespondDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.RespondDirectMessage is not implemented")
+}
+
+type peerServiceClient struct {
+	client *connect.Client
+}
+
+func (c *peerServiceClient) AcceptInvite(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceAcceptInviteSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) DeliverMessage(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceDeliverMessageSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) GetServerKey(ctx context.Context, req *v1.GetServerKeyRequest) (*v1.GetServerKeyResponse, error) {
+	var res v1.GetServerKeyResponse
+	if err := c.client.CallUnary(ctx, peerServiceGetServerKeySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) DeliverGroupInvite(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceDeliverGroupInviteSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) DeliverGroupEvent(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceDeliverGroupEventSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) DeliverGroupMessage(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceDeliverGroupMessageSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) RequestDirectMessage(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceRequestDirectMessageSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) RespondDirectMessage(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceRespondDirectMessageSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type peerServiceHandler struct{ svc PeerServiceHandler }
+
+func (h peerServiceHandler) acceptInvite(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AcceptInvite(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) deliverMessage(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeliverMessage(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) getServerKey(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetServerKeyRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetServerKey(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) deliverGroupInvite(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeliverGroupInvite(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) deliverGroupEvent(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeliverGroupEvent(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) deliverGroupMessage(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeliverGroupMessage(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) requestDirectMessage(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RequestDirectMessage(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) respondDirectMessage(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RespondDirectMessage(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

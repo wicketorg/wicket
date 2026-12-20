@@ -12,7 +12,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -31,16 +31,16 @@ func linkContacts(
 ) string {
 	t.Helper()
 
-	invResp, err := inviter.clientCli.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	invResp, err := inviter.clientCli.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: "Link " + invitee.host,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("%s CreateInvite for %s: %v", inviter.host, invitee.host, err)
 	}
 
-	if _, err = invitee.clientCli.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: invResp.Msg.GetInviteUrl(),
-	})); err != nil {
+	if _, err = invitee.clientCli.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: invResp.GetInviteUrl(),
+	}); err != nil {
 		t.Fatalf("%s RedeemInvite from %s: %v", invitee.host, inviter.host, err)
 	}
 
@@ -69,13 +69,13 @@ func waitForGroupMembers(
 
 	var latest []*wicketv1.GroupMember
 	waitUntil(t, fmt.Sprintf("%s group %s reaches %d members", node.host, convID, wantCount), func() bool {
-		resp, err := node.clientCli.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, err := node.clientCli.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: convID,
-		}))
+		})
 		if err != nil {
 			return false
 		}
-		members := resp.Msg.GetMembers()
+		members := resp.GetMembers()
 		if len(members) != wantCount {
 			return false
 		}
@@ -113,29 +113,29 @@ func acceptPendingGroupInvite(
 	})
 	inviteID := ev.GetGroupInviteReceived().GetInvite().GetInviteId()
 
-	listResp, err := invitee.clientCli.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
+	listResp, err := invitee.clientCli.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 	if err != nil {
 		t.Fatalf("%s ListGroupInvites: %v", invitee.host, err)
 	}
 	found := false
-	for _, inv := range listResp.Msg.GetInvites() {
+	for _, inv := range listResp.GetInvites() {
 		if inv.GetInviteId() == inviteID && inv.GetStatus() == "pending" && inv.GetDirection() == "incoming" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("%s ListGroupInvites missing pending incoming invite %s: %+v", invitee.host, inviteID, listResp.Msg.GetInvites())
+		t.Fatalf("%s ListGroupInvites missing pending incoming invite %s: %+v", invitee.host, inviteID, listResp.GetInvites())
 	}
 
-	resp, err := invitee.clientCli.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	resp, err := invitee.clientCli.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: inviteID,
 		Accept:   true,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("%s RespondGroupInvite(accept=true): %v", invitee.host, err)
 	}
-	convID := resp.Msg.GetConversation().GetId()
+	convID := resp.GetConversation().GetId()
 	if convID == "" {
 		t.Fatalf("%s RespondGroupInvite returned empty conversation ID", invitee.host)
 	}
@@ -145,11 +145,11 @@ func acceptPendingGroupInvite(
 func getConversation(t *testing.T, node *e2eNode, convID string) *wicketv1.Conversation {
 	t.Helper()
 
-	resp, err := node.clientCli.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	resp, err := node.clientCli.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("%s ListConversations: %v", node.host, err)
 	}
-	for _, conv := range resp.Msg.GetConversations() {
+	for _, conv := range resp.GetConversations() {
 		if conv.GetId() == convID {
 			return conv
 		}
@@ -177,16 +177,16 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
 	// Create group with Bob and Charlie.
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Field Crew",
 		ContactIds: []string{bobOnAlice, charlieOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
-	if createResp.Msg.GetConversation().GetOwnRole() != "owner" {
-		t.Fatalf("Alice own_role = %q, want owner", createResp.Msg.GetConversation().GetOwnRole())
+	aliceConvID := createResp.GetConversation().GetId()
+	if createResp.GetConversation().GetOwnRole() != "owner" {
+		t.Fatalf("Alice own_role = %q, want owner", createResp.GetConversation().GetOwnRole())
 	}
 
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Field Crew")
@@ -227,14 +227,14 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		receiverEvents []*eventCollector,
 	) {
 		t.Helper()
-		sendResp, sendErr := sender.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		sendResp, sendErr := sender.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: senderConvID,
 			Body:           body,
-		}))
+		})
 		if sendErr != nil {
 			t.Fatalf("%s SendMessage(%q): %v", sender.host, body, sendErr)
 		}
-		msgID := sendResp.Msg.GetMessage().GetId()
+		msgID := sendResp.GetMessage().GetId()
 
 		senderEvents.waitFor(t, fmt.Sprintf("%s message %q SENT to 2", sender.host, body), func(ev *wicketv1.SubscribeEventsResponse) bool {
 			dc := ev.GetMessageDeliveryChanged()
@@ -267,10 +267,10 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		[]*e2eNode{alice, bob}, []*eventCollector{aliceEvents, bobEvents})
 
 	// Rename group converges on all 3 servers with a quiet system event message.
-	if _, err = alice.clientCli.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+	if _, err = alice.clientCli.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: aliceConvID,
 		Name:           "Field Ops",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RenameGroup: %v", err)
 	}
 	for _, pair := range []struct {
@@ -284,15 +284,15 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 		waitUntil(t, fmt.Sprintf("%s sees renamed group Field Ops", pair.node.host), func() bool {
 			return getConversation(t, pair.node, pair.convID).GetName() == "Field Ops"
 		})
-		msgsResp, listErr := pair.node.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		msgsResp, listErr := pair.node.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: pair.convID,
 			Limit:          10,
-		}))
+		})
 		if listErr != nil {
 			t.Fatalf("%s ListMessages after rename: %v", pair.node.host, listErr)
 		}
 		hasSystemRename := false
-		for _, m := range msgsResp.Msg.GetMessages() {
+		for _, m := range msgsResp.GetMessages() {
 			se := m.GetSystemEvent()
 			if m.GetIsSystem() && strings.Contains(m.GetBody(), "Field Ops") && se != nil && se.GetType() == group.EventGroupRenamed && se.GetNewName() == "Field Ops" {
 				hasSystemRename = true
@@ -306,10 +306,10 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 
 	// Promote Bob to admin.
 	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
-	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 	bobIsAdmin := func(members []*wicketv1.GroupMember) bool {
@@ -321,25 +321,25 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 
 	// Admin cannot remove or demote owner.
 	alicePeerOnBob := findMemberByBaseURL(t, bobMembers, alice.baseURL).GetPeerId()
-	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: bobConvID,
 		PeerId:         alicePeerOnBob,
-	})); err == nil {
+	}); err == nil {
 		t.Fatalf("expected Bob RemoveGroupMember(Alice owner) to fail")
 	}
-	if _, err = bob.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, err = bob.clientCli.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: bobConvID,
 		PeerId:         alicePeerOnBob,
-	})); err == nil {
+	}); err == nil {
 		t.Fatalf("expected Bob DemoteGroupAdmin(Alice owner) to fail")
 	}
 
 	// Bob (admin) removes Charlie (non-admin).
 	charliePeerOnBob := findMemberByBaseURL(t, bobMembers, charlie.baseURL).GetPeerId()
-	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: bobConvID,
 		PeerId:         charliePeerOnBob,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob RemoveGroupMember(Charlie): %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
@@ -347,17 +347,17 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 	waitUntil(t, "Charlie conversation marked read-only", func() bool {
 		return getConversation(t, charlie, charlieConvID).GetLeftAtUnixMs() > 0
 	})
-	if _, err = charlie.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err = charlie.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: charlieConvID,
 		Body:           "Should be rejected",
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("removed Charlie SendMessage code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
 	// Bob steps down from admin while Alice is still owner.
-	if _, err = bob.clientCli.StepDownGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.StepDownGroupAdminRequest{
+	if _, err = bob.clientCli.StepDownGroupAdmin(t.Context(), &wicketv1.StepDownGroupAdminRequest{
 		ConversationId: bobConvID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob StepDownGroupAdmin: %v", err)
 	}
 	bobIsMember := func(members []*wicketv1.GroupMember) bool {
@@ -367,24 +367,24 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 	waitForGroupMembers(t, bob, bobConvID, 2, bobIsMember)
 
 	// Alice (owner) cannot step down from admin role.
-	if _, err = alice.clientCli.StepDownGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.StepDownGroupAdminRequest{
+	if _, err = alice.clientCli.StepDownGroupAdmin(t.Context(), &wicketv1.StepDownGroupAdminRequest{
 		ConversationId: aliceConvID,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("owner Alice StepDownGroupAdmin code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
 	// Alice (owner) cannot leave without a successor while Bob remains.
-	if _, err = alice.clientCli.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err = alice.clientCli.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId: aliceConvID,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("owner Alice LeaveGroup without successor code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
 	// Owner leave with successor handoff promotes Bob to owner.
-	if _, err = alice.clientCli.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err = alice.clientCli.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId:  aliceConvID,
 		SuccessorPeerId: bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice LeaveGroup with successor Bob: %v", err)
 	}
 	waitUntil(t, "Alice conversation marked read-only after leave", func() bool {
@@ -395,10 +395,10 @@ func TestE2E_GroupCreateInviteAcceptMessagesAndRoles(t *testing.T) {
 	})
 
 	// Bob can now perform owner/admin actions.
-	if _, err = bob.clientCli.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+	if _, err = bob.clientCli.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: bobConvID,
 		Name:           "Bob Ops",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("new owner Bob RenameGroup: %v", err)
 	}
 	if got := getConversation(t, bob, bobConvID).GetName(); got != "Bob Ops" {
@@ -431,14 +431,14 @@ func TestE2E_GroupPartialOfflineDeliveryAndRetry(t *testing.T) {
 	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Offline Test",
 		ContactIds: []string{bobOnAlice, charlieOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
+	aliceConvID := createResp.GetConversation().GetId()
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Offline Test")
 	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Offline Test")
 
@@ -457,14 +457,14 @@ func TestE2E_GroupPartialOfflineDeliveryAndRetry(t *testing.T) {
 	// Phase A: Charlie offline until Alice's short retry window exhausts -> explicit RetryMessage.
 	mesh.SetOffline(charlie.host, true)
 
-	failSend, err := alice.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	failSend, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceConvID,
 		Body:           "Retry Charlie later",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendMessage while Charlie offline: %v", err)
 	}
-	failMsgID := failSend.Msg.GetMessage().GetId()
+	failMsgID := failSend.GetMessage().GetId()
 
 	bobEvents.waitFor(t, "Bob receives message while Charlie offline", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		mc := ev.GetMessageCreated()
@@ -481,16 +481,16 @@ func TestE2E_GroupPartialOfflineDeliveryAndRetry(t *testing.T) {
 			dc.GetFailedCount() == 1
 	})
 
-	delivResp, err := alice.clientCli.GetMessageDeliveries(t.Context(), connect.NewRequest(&wicketv1.GetMessageDeliveriesRequest{
+	delivResp, err := alice.clientCli.GetMessageDeliveries(t.Context(), &wicketv1.GetMessageDeliveriesRequest{
 		MessageId: failMsgID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice GetMessageDeliveries: %v", err)
 	}
-	if len(delivResp.Msg.GetDeliveries()) != 2 {
-		t.Fatalf("expected 2 delivery records, got %d", len(delivResp.Msg.GetDeliveries()))
+	if len(delivResp.GetDeliveries()) != 2 {
+		t.Fatalf("expected 2 delivery records, got %d", len(delivResp.GetDeliveries()))
 	}
-	for _, d := range delivResp.Msg.GetDeliveries() {
+	for _, d := range delivResp.GetDeliveries() {
 		switch d.GetBaseUrl() {
 		case bob.baseURL:
 			if d.GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_SENT {
@@ -507,9 +507,9 @@ func TestE2E_GroupPartialOfflineDeliveryAndRetry(t *testing.T) {
 
 	mesh.SetOffline(charlie.host, false)
 
-	if _, err = alice.clientCli.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	if _, err = alice.clientCli.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: failMsgID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RetryMessage: %v", err)
 	}
 
@@ -530,14 +530,14 @@ func TestE2E_GroupPartialOfflineDeliveryAndRetry(t *testing.T) {
 	// Phase B: Bob (default 24h retry window) sends while Charlie is offline -> automatic recovery.
 	mesh.SetOffline(charlie.host, true)
 
-	autoSend, err := bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	autoSend, err := bob.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobConvID,
 		Body:           "Auto recover Charlie",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob SendMessage while Charlie offline: %v", err)
 	}
-	autoMsgID := autoSend.Msg.GetMessage().GetId()
+	autoMsgID := autoSend.GetMessage().GetId()
 
 	aliceEvents.waitFor(t, "Alice receives Bob message while Charlie offline", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		mc := ev.GetMessageCreated()
@@ -555,18 +555,18 @@ func TestE2E_GroupPartialOfflineDeliveryAndRetry(t *testing.T) {
 	waitUntil(t, "at least one offline attempt to Charlie", func() bool {
 		return mesh.OfflineAttempts(charlie.host) >= 1
 	})
-	bobMsgs, err := bob.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	bobMsgs, err := bob.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: bobConvID,
 		Limit:          1,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages: %v", err)
 	}
-	if bobMsgs.Msg.GetMessages()[0].GetId() != autoMsgID ||
-		bobMsgs.Msg.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING ||
-		bobMsgs.Msg.GetMessages()[0].GetDeliveredCount() != 1 ||
-		bobMsgs.Msg.GetMessages()[0].GetPendingCount() != 1 {
-		t.Fatalf("expected PENDING (1 delivered, 1 pending), got %+v", bobMsgs.Msg.GetMessages()[0])
+	if bobMsgs.GetMessages()[0].GetId() != autoMsgID ||
+		bobMsgs.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING ||
+		bobMsgs.GetMessages()[0].GetDeliveredCount() != 1 ||
+		bobMsgs.GetMessages()[0].GetPendingCount() != 1 {
+		t.Fatalf("expected PENDING (1 delivered, 1 pending), got %+v", bobMsgs.GetMessages()[0])
 	}
 
 	mesh.SetOffline(charlie.host, false)
@@ -607,14 +607,14 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 	daveOnAlice := linkContacts(t, alice, dave, aliceEvents, daveEvents)
 
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Request Hub",
 		ContactIds: []string{bobOnAlice, charlieOnAlice, daveOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
+	aliceConvID := createResp.GetConversation().GetId()
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Request Hub")
 	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Request Hub")
 	daveConvID := acceptPendingGroupInvite(t, dave, daveEvents, "Request Hub")
@@ -671,16 +671,16 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PeerServiceClient(Charlie): %v", err)
 	}
-	if _, err = peerCli.DeliverMessage(t.Context(), connect.NewRequest(env)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = peerCli.DeliverMessage(t.Context(), env); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("unsolicited DeliverMessage from group-only peer code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
 	// Accept flow: Bob sends DM request to Charlie.
 	charliePeerOnBob := findMemberByBaseURL(t, bobMembers, charlie.baseURL).GetPeerId()
-	if _, err = bob.clientCli.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = bob.clientCli.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        charliePeerOnBob,
 		SharedGroupId: bobConvID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob SendDMRequest(Charlie): %v", err)
 	}
 
@@ -693,22 +693,22 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 		t.Fatalf("Charlie DM request shared_group_names = %v, want Request Hub", dmEv.GetDmRequestReceived().GetRequest().GetSharedGroupNames())
 	}
 
-	listDMResp, err := charlie.clientCli.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	listDMResp, err := charlie.clientCli.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 	if err != nil {
 		t.Fatalf("Charlie ListDMRequests: %v", err)
 	}
-	if len(listDMResp.Msg.GetRequests()) != 1 || listDMResp.Msg.GetRequests()[0].GetRequestId() != bobDMReqID {
-		t.Fatalf("unexpected Charlie ListDMRequests: %+v", listDMResp.Msg.GetRequests())
+	if len(listDMResp.GetRequests()) != 1 || listDMResp.GetRequests()[0].GetRequestId() != bobDMReqID {
+		t.Fatalf("unexpected Charlie ListDMRequests: %+v", listDMResp.GetRequests())
 	}
 
-	acceptResp, err := charlie.clientCli.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	acceptResp, err := charlie.clientCli.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: bobDMReqID,
 		Accept:    true,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Charlie RespondDMRequest(accept=true): %v", err)
 	}
-	charlieDMConvID := acceptResp.Msg.GetConversationId()
+	charlieDMConvID := acceptResp.GetConversationId()
 	if charlieDMConvID == "" {
 		t.Fatalf("Charlie RespondDMRequest returned empty DM conversation ID")
 	}
@@ -730,10 +730,10 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 		return findMemberByBaseURL(t, members, bob.baseURL).GetIsContact()
 	})
 
-	if _, err = bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err = bob.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobDMConvID,
 		Body:           "Private hi to Charlie",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob SendMessage DM to Charlie: %v", err)
 	}
 	charlieEvents.waitFor(t, "Charlie receives DM from Bob", func(ev *wicketv1.SubscribeEventsResponse) bool {
@@ -741,10 +741,10 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 		return mc != nil && mc.GetMessage().GetConversationId() == charlieDMConvID && mc.GetMessage().GetBody() == "Private hi to Charlie"
 	})
 
-	if _, err = charlie.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err = charlie.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: charlieDMConvID,
 		Body:           "Private hi back to Bob",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie SendMessage DM to Bob: %v", err)
 	}
 	bobEvents.waitFor(t, "Bob receives DM from Charlie", func(ev *wicketv1.SubscribeEventsResponse) bool {
@@ -754,10 +754,10 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 
 	// Silent decline flow: Dave sends DM request to Charlie, Charlie declines silently.
 	charliePeerOnDave := findMemberByBaseURL(t, daveMembers, charlie.baseURL).GetPeerId()
-	if _, err = dave.clientCli.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = dave.clientCli.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        charliePeerOnDave,
 		SharedGroupId: daveConvID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Dave SendDMRequest(Charlie): %v", err)
 	}
 
@@ -769,10 +769,10 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 
 	// Ensure no outbound peer call reaches Dave when Charlie declines.
 	mesh.SetOffline(dave.host, true)
-	if _, err = charlie.clientCli.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	if _, err = charlie.clientCli.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: daveDMReqID,
 		Accept:    false,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie RespondDMRequest(decline): %v", err)
 	}
 	if attempts := mesh.OfflineAttempts(dave.host); attempts != 0 {
@@ -790,12 +790,12 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 	}
 
 	// Dave still sees his outgoing request as pending (never notified of decline).
-	daveReqs, err := dave.clientCli.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	daveReqs, err := dave.clientCli.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 	if err != nil {
 		t.Fatalf("Dave ListDMRequests: %v", err)
 	}
-	if len(daveReqs.Msg.GetRequests()) != 1 || daveReqs.Msg.GetRequests()[0].GetStatus() != "pending" {
-		t.Fatalf("expected Dave outgoing DM request to stay pending, got %+v", daveReqs.Msg.GetRequests())
+	if len(daveReqs.GetRequests()) != 1 || daveReqs.GetRequests()[0].GetStatus() != "pending" {
+		t.Fatalf("expected Dave outgoing DM request to stay pending, got %+v", daveReqs.GetRequests())
 	}
 
 	// Repeat request from Dave (fresh signed RequestDirectMessage RPC with a new request_id)
@@ -826,16 +826,16 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign repeat RequestDirectMessage envelope: %v", err)
 	}
-	if _, err = peerCli.RequestDirectMessage(t.Context(), connect.NewRequest(repeatEnv)); err != nil {
+	if _, err = peerCli.RequestDirectMessage(t.Context(), repeatEnv); err != nil {
 		t.Fatalf("repeat RequestDirectMessage from Dave failed: %v", err)
 	}
 
-	charlieReqs, err := charlie.clientCli.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	charlieReqs, err := charlie.clientCli.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 	if err != nil {
 		t.Fatalf("Charlie ListDMRequests after repeat: %v", err)
 	}
 	daveReqCount := 0
-	for _, r := range charlieReqs.Msg.GetRequests() {
+	for _, r := range charlieReqs.GetRequests() {
 		if r.GetPeerBaseUrl() == dave.baseURL {
 			daveReqCount++
 			if r.GetStatus() != "declined" {
@@ -844,7 +844,7 @@ func TestE2E_GroupOnlyDMRequestsAcceptAndSilentDecline(t *testing.T) {
 		}
 	}
 	if daveReqCount != 1 {
-		t.Fatalf("expected 1 declined request from Dave on Charlie, got %d (%+v)", daveReqCount, charlieReqs.Msg.GetRequests())
+		t.Fatalf("expected 1 declined request from Dave on Charlie, got %d (%+v)", daveReqCount, charlieReqs.GetRequests())
 	}
 
 	charlieMembers := waitForGroupMembers(t, charlie, charlieConvID, 4, nil)
@@ -896,7 +896,7 @@ func signAndDeliverGroupEvent(
 		t.Fatalf("sign DeliverGroupEvent envelope: %v", err)
 	}
 	peerCli := newMeshPeerClient(t, mesh, target.baseURL)
-	_, err = peerCli.DeliverGroupEvent(t.Context(), connect.NewRequest(env))
+	_, err = peerCli.DeliverGroupEvent(t.Context(), env)
 	return err
 }
 
@@ -908,14 +908,14 @@ func TestE2E_ServerKeyProofOfPossession(t *testing.T) {
 	peerCli := newMeshPeerClient(t, mesh, alice.baseURL)
 
 	// Missing nonce is rejected.
-	if _, err := peerCli.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := peerCli.GetServerKey(t.Context(), &wicketv1.GetServerKeyRequest{}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("GetServerKey(empty nonce) code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 
 	// Short nonce is rejected.
-	if _, err := peerCli.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{
+	if _, err := peerCli.GetServerKey(t.Context(), &wicketv1.GetServerKeyRequest{
 		Nonce: make([]byte, 16),
-	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("GetServerKey(short nonce) code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 
@@ -924,13 +924,13 @@ func TestE2E_ServerKeyProofOfPossession(t *testing.T) {
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatalf("rand.Read nonce: %v", err)
 	}
-	resp, err := peerCli.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{
+	resp, err := peerCli.GetServerKey(t.Context(), &wicketv1.GetServerKeyRequest{
 		Nonce: nonce,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("GetServerKey(valid nonce): %v", err)
 	}
-	msg := resp.Msg
+	msg := resp
 	if msg.GetBaseUrl() != alice.baseURL {
 		t.Fatalf("GetServerKey base_url = %q, want %q", msg.GetBaseUrl(), alice.baseURL)
 	}
@@ -974,14 +974,14 @@ func TestE2E_GroupEventAndSnapshotForgeryRejection(t *testing.T) {
 	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Security Room",
 		ContactIds: []string{bobOnAlice, charlieOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
+	aliceConvID := createResp.GetConversation().GetId()
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Security Room")
 	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Security Room")
 
@@ -1013,10 +1013,10 @@ func TestE2E_GroupEventAndSnapshotForgeryRejection(t *testing.T) {
 
 	// Promote Bob to admin so we can test valid/invalid admin events.
 	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
-	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
@@ -1210,7 +1210,7 @@ func TestE2E_GroupEventAndSnapshotForgeryRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign DeliverGroupInvite envelope(nonAdmin): %v", err)
 	}
-	if _, err = peerCli.DeliverGroupInvite(t.Context(), connect.NewRequest(invEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = peerCli.DeliverGroupInvite(t.Context(), invEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("non-admin snapshot DeliverGroupInvite code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
@@ -1252,15 +1252,15 @@ func TestE2E_GroupEventAndSnapshotForgeryRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sign DeliverGroupInvite envelope(forgedSnap): %v", err)
 	}
-	if _, err = peerCli.DeliverGroupInvite(t.Context(), connect.NewRequest(forgedEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	if _, err = peerCli.DeliverGroupInvite(t.Context(), forgedEnv); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("forged snapshot DeliverGroupInvite code = %v, want Unauthenticated", connect.CodeOf(err))
 	}
 
 	// 8. Removed-admin event forgery rejected.
-	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RemoveGroupMember(Bob): %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
@@ -1303,16 +1303,16 @@ func TestE2E_GroupOwnerAndAdminRoles(t *testing.T) {
 	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Role Hierarchy",
 		ContactIds: []string{bobOnAlice, charlieOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
-	if createResp.Msg.GetConversation().GetOwnRole() != "owner" {
-		t.Fatalf("creator own_role = %q, want owner", createResp.Msg.GetConversation().GetOwnRole())
+	aliceConvID := createResp.GetConversation().GetId()
+	if createResp.GetConversation().GetOwnRole() != "owner" {
+		t.Fatalf("creator own_role = %q, want owner", createResp.GetConversation().GetOwnRole())
 	}
 
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Role Hierarchy")
@@ -1334,10 +1334,10 @@ func TestE2E_GroupOwnerAndAdminRoles(t *testing.T) {
 	alicePeerOnBob := findMemberByBaseURL(t, bobMembers, alice.baseURL).GetPeerId()
 
 	// Promote Bob to admin.
-	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 	isBobAdmin := func(members []*wicketv1.GroupMember) bool {
@@ -1348,24 +1348,24 @@ func TestE2E_GroupOwnerAndAdminRoles(t *testing.T) {
 	waitForGroupMembers(t, charlie, charlieConvID, 3, isBobAdmin)
 
 	// Admin cannot demote or remove owner.
-	if _, err = bob.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, err = bob.clientCli.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: bobConvID,
 		PeerId:         alicePeerOnBob,
-	})); err == nil {
+	}); err == nil {
 		t.Fatalf("expected admin Bob DemoteGroupAdmin(owner Alice) to fail")
 	}
-	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = bob.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: bobConvID,
 		PeerId:         alicePeerOnBob,
-	})); err == nil {
+	}); err == nil {
 		t.Fatalf("expected admin Bob RemoveGroupMember(owner Alice) to fail")
 	}
 
 	// Owner can demote admin.
-	if _, err = alice.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, err = alice.clientCli.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("owner Alice DemoteGroupAdmin(Bob): %v", err)
 	}
 	isBobMember := func(members []*wicketv1.GroupMember) bool {
@@ -1376,19 +1376,19 @@ func TestE2E_GroupOwnerAndAdminRoles(t *testing.T) {
 	waitForGroupMembers(t, charlie, charlieConvID, 3, isBobMember)
 
 	// Promote Bob again, then verify owner can remove admin.
-	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice re-PromoteGroupMember(Bob): %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 3, isBobAdmin)
 	waitForGroupMembers(t, bob, bobConvID, 3, isBobAdmin)
 
-	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("owner Alice RemoveGroupMember(admin Bob): %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
@@ -1416,27 +1416,27 @@ func TestE2E_GroupInviteRevocation(t *testing.T) {
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
 	// Alice creates group with Bob and invites Charlie later.
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Revoke Test",
 		ContactIds: []string{bobOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
+	aliceConvID := createResp.GetConversation().GetId()
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Revoke Test")
 	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
 	waitForGroupMembers(t, bob, bobConvID, 2, nil)
 
 	// Phase A: RevokeGroupInvite cancels pending invite before acceptance.
-	invResp, err := alice.clientCli.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+	invResp, err := alice.clientCli.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
 		ConversationId: aliceConvID,
 		ContactId:      charlieOnAlice,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice InviteToGroup(Charlie): %v", err)
 	}
-	revokedInvID := invResp.Msg.GetInvite().GetInviteId()
+	revokedInvID := invResp.GetInvite().GetInviteId()
 
 	// Wait until Charlie receives the invite before Alice revokes it.
 	charlieEvents.waitFor(t, "Charlie receives pending invite", func(ev *wicketv1.SubscribeEventsResponse) bool {
@@ -1444,14 +1444,14 @@ func TestE2E_GroupInviteRevocation(t *testing.T) {
 		return gi != nil && gi.GetInvite().GetInviteId() == revokedInvID
 	})
 
-	revResp, err := alice.clientCli.RevokeGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RevokeGroupInviteRequest{
+	revResp, err := alice.clientCli.RevokeGroupInvite(t.Context(), &wicketv1.RevokeGroupInviteRequest{
 		InviteId: revokedInvID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice RevokeGroupInvite: %v", err)
 	}
-	if revResp.Msg.GetInvite().GetStatus() != group.InviteStatusRevoked {
-		t.Fatalf("revoked invite status = %q, want %q", revResp.Msg.GetInvite().GetStatus(), group.InviteStatusRevoked)
+	if revResp.GetInvite().GetStatus() != group.InviteStatusRevoked {
+		t.Fatalf("revoked invite status = %q, want %q", revResp.GetInvite().GetStatus(), group.InviteStatusRevoked)
 	}
 
 	// Wait for INVITE_REVOKED to propagate to Bob's consumed invites.
@@ -1467,10 +1467,10 @@ func TestE2E_GroupInviteRevocation(t *testing.T) {
 	})
 
 	// Wait for INVITE_REVOKED to be processed on Alice, then Charlie tries to accept.
-	if _, err = charlie.clientCli.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err = charlie.clientCli.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: revokedInvID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie RespondGroupInvite(revoked): %v", err)
 	}
 	waitUntil(t, "Charlie control_outbox drains after revoked invite rejection", func() bool {
@@ -1498,14 +1498,14 @@ func TestE2E_GroupInviteRevocation(t *testing.T) {
 	daveEvents := startEventCollector(t, dave)
 	daveOnAlice := linkContacts(t, alice, dave, aliceEvents, daveEvents)
 
-	reinvResp, err := alice.clientCli.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+	reinvResp, err := alice.clientCli.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
 		ConversationId: aliceConvID,
 		ContactId:      daveOnAlice,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice InviteToGroup(Dave): %v", err)
 	}
-	joinInvID := reinvResp.Msg.GetInvite().GetInviteId()
+	joinInvID := reinvResp.GetInvite().GetInviteId()
 	daveEvents.waitFor(t, "Dave receives invite #2", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		gi := ev.GetGroupInviteReceived()
 		return gi != nil && gi.GetInvite().GetInviteId() == joinInvID
@@ -1518,19 +1518,19 @@ func TestE2E_GroupInviteRevocation(t *testing.T) {
 	if err = proto.Unmarshal(joinInvRow.Proof, &joinProof); err != nil {
 		t.Fatalf("unmarshal invite #2 proof: %v", err)
 	}
-	if _, err = dave.clientCli.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err = dave.clientCli.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: joinInvID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Dave accept invite #2: %v", err)
 	}
 	aliceMembers = waitForGroupMembers(t, alice, aliceConvID, 3, nil)
 	davePeerOnAlice := findMemberByBaseURL(t, aliceMembers, dave.baseURL).GetPeerId()
 
-	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         davePeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RemoveGroupMember(Dave): %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
@@ -1575,14 +1575,14 @@ func TestE2E_PeerBlocking(t *testing.T) {
 	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Block Room",
 		ContactIds: []string{bobOnAlice, charlieOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
+	aliceConvID := createResp.GetConversation().GetId()
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Block Room")
 	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Block Room")
 
@@ -1603,10 +1603,10 @@ func TestE2E_PeerBlocking(t *testing.T) {
 	bobPeerOnAlice := findMemberByBaseURL(t, aliceMembers, bob.baseURL).GetPeerId()
 
 	// Promote Bob to admin so we can also test blocking Bob's direct group event.
-	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
@@ -1614,10 +1614,10 @@ func TestE2E_PeerBlocking(t *testing.T) {
 	})
 
 	// Charlie blocks group-only peer Bob.
-	if _, err = charlie.clientCli.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+	if _, err = charlie.clientCli.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
 		PeerId:  bobPeerOnCharlie,
 		Blocked: true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie SetPeerBlocked(Bob, true): %v", err)
 	}
 	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
@@ -1625,26 +1625,26 @@ func TestE2E_PeerBlocking(t *testing.T) {
 	})
 
 	// Blocked Bob cannot deliver group messages, group events, or DM requests to Charlie.
-	blockedMsgResp, err := bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	blockedMsgResp, err := bob.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobConvID,
 		Body:           "Blocked group msg",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob SendMessage(blocked): %v", err)
 	}
-	blockedMsgID := blockedMsgResp.Msg.GetMessage().GetId()
+	blockedMsgID := blockedMsgResp.GetMessage().GetId()
 	aliceEvents.waitFor(t, "Alice receives Bob group msg", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		mc := ev.GetMessageCreated()
 		return mc != nil && mc.GetMessage().GetBody() == "Blocked group msg"
 	})
 	waitUntil(t, "Bob delivery to blocked Charlie fails", func() bool {
-		delivResp, delivErr := bob.clientCli.GetMessageDeliveries(t.Context(), connect.NewRequest(&wicketv1.GetMessageDeliveriesRequest{
+		delivResp, delivErr := bob.clientCli.GetMessageDeliveries(t.Context(), &wicketv1.GetMessageDeliveriesRequest{
 			MessageId: blockedMsgID,
-		}))
+		})
 		if delivErr != nil {
 			return false
 		}
-		for _, d := range delivResp.Msg.GetDeliveries() {
+		for _, d := range delivResp.GetDeliveries() {
 			if d.GetBaseUrl() == charlie.baseURL {
 				return d.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
 			}
@@ -1670,10 +1670,10 @@ func TestE2E_PeerBlocking(t *testing.T) {
 		t.Fatalf("blocked peer DeliverGroupEvent code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
-	if _, err = bob.clientCli.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	if _, err = bob.clientCli.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        charliePeerOnBob,
 		SharedGroupId: bobConvID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob SendDMRequest(blocked Charlie): %v", err)
 	}
 	waitUntil(t, "Bob control_outbox drains after blocked DM request rejection", func() bool {
@@ -1682,14 +1682,14 @@ func TestE2E_PeerBlocking(t *testing.T) {
 	})
 
 	// Verify Charlie never received the blocked message, rename, or DM request.
-	charlieMsgs, err := charlie.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	charlieMsgs, err := charlie.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: charlieConvID,
 		Limit:          20,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Charlie ListMessages: %v", err)
 	}
-	for _, m := range charlieMsgs.Msg.GetMessages() {
+	for _, m := range charlieMsgs.GetMessages() {
 		if m.GetBody() == "Blocked group msg" {
 			t.Fatalf("Charlie received message from blocked peer Bob")
 		}
@@ -1697,29 +1697,29 @@ func TestE2E_PeerBlocking(t *testing.T) {
 	if got := getConversation(t, charlie, charlieConvID).GetName(); got == "Blocked Rename" {
 		t.Fatalf("Charlie applied rename event from blocked peer Bob")
 	}
-	charlieDMs, err := charlie.clientCli.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	charlieDMs, err := charlie.clientCli.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 	if err != nil {
 		t.Fatalf("Charlie ListDMRequests: %v", err)
 	}
-	if len(charlieDMs.Msg.GetRequests()) != 0 {
-		t.Fatalf("Charlie received DM request from blocked peer Bob: %+v", charlieDMs.Msg.GetRequests())
+	if len(charlieDMs.GetRequests()) != 0 {
+		t.Fatalf("Charlie received DM request from blocked peer Bob: %+v", charlieDMs.GetRequests())
 	}
 
 	// Unblocking Bob restores delivery.
-	if _, err = charlie.clientCli.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+	if _, err = charlie.clientCli.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
 		PeerId:  bobPeerOnCharlie,
 		Blocked: false,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Charlie SetPeerBlocked(Bob, false): %v", err)
 	}
 	waitForGroupMembers(t, charlie, charlieConvID, 3, func(members []*wicketv1.GroupMember) bool {
 		return !findMemberByBaseURL(t, members, bob.baseURL).GetIsBlocked()
 	})
 
-	if _, err = bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err = bob.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobConvID,
 		Body:           "Unblocked group msg",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob SendMessage(unblocked): %v", err)
 	}
 	charlieEvents.waitFor(t, "Charlie receives Bob msg after unblock", func(ev *wicketv1.SubscribeEventsResponse) bool {
@@ -1762,14 +1762,14 @@ func TestE2E_GroupStructuredSystemNotices(t *testing.T) {
 	bobOnAlice := linkContacts(t, alice, bob, aliceEvents, bobEvents)
 	charlieOnAlice := linkContacts(t, alice, charlie, aliceEvents, charlieEvents)
 
-	createResp, err := alice.clientCli.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.clientCli.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Notice Lab",
 		ContactIds: []string{bobOnAlice, charlieOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice CreateGroup: %v", err)
 	}
-	aliceConvID := createResp.Msg.GetConversation().GetId()
+	aliceConvID := createResp.GetConversation().GetId()
 	bobConvID := acceptPendingGroupInvite(t, bob, bobEvents, "Notice Lab")
 	charlieConvID := acceptPendingGroupInvite(t, charlie, charlieEvents, "Notice Lab")
 
@@ -1789,17 +1789,17 @@ func TestE2E_GroupStructuredSystemNotices(t *testing.T) {
 	charliePeerOnAlice := findMemberByBaseURL(t, aliceMembers, charlie.baseURL).GetPeerId()
 
 	// Rename
-	if _, err = alice.clientCli.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+	if _, err = alice.clientCli.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: aliceConvID,
 		Name:           "Notice Lab v2",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RenameGroup: %v", err)
 	}
 	// Promote Bob
-	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.clientCli.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 	bobIsAdmin := func(members []*wicketv1.GroupMember) bool {
@@ -1808,10 +1808,10 @@ func TestE2E_GroupStructuredSystemNotices(t *testing.T) {
 	waitForGroupMembers(t, alice, aliceConvID, 3, bobIsAdmin)
 	waitForGroupMembers(t, bob, bobConvID, 3, bobIsAdmin)
 	// Demote Bob
-	if _, err = alice.clientCli.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, err = alice.clientCli.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: aliceConvID,
 		PeerId:         bobPeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice DemoteGroupAdmin(Bob): %v", err)
 	}
 	bobIsMember := func(members []*wicketv1.GroupMember) bool {
@@ -1820,18 +1820,18 @@ func TestE2E_GroupStructuredSystemNotices(t *testing.T) {
 	waitForGroupMembers(t, alice, aliceConvID, 3, bobIsMember)
 	waitForGroupMembers(t, bob, bobConvID, 3, bobIsMember)
 	// Remove Charlie
-	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = alice.clientCli.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: aliceConvID,
 		PeerId:         charliePeerOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RemoveGroupMember(Charlie): %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 2, nil)
 	waitForGroupMembers(t, bob, bobConvID, 2, nil)
 	// Bob leaves
-	if _, err = bob.clientCli.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err = bob.clientCli.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId: bobConvID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob LeaveGroup: %v", err)
 	}
 	waitForGroupMembers(t, alice, aliceConvID, 1, nil)
@@ -1846,15 +1846,15 @@ func TestE2E_GroupStructuredSystemNotices(t *testing.T) {
 		group.EventMemberLeft,
 	}
 	waitUntil(t, "Alice has all structured SystemEvent notices", func() bool {
-		msgsResp, listErr := alice.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		msgsResp, listErr := alice.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: aliceConvID,
 			Limit:          50,
-		}))
+		})
 		if listErr != nil {
 			return false
 		}
 		seen := make(map[string]*wicketv1.SystemEvent)
-		for _, m := range msgsResp.Msg.GetMessages() {
+		for _, m := range msgsResp.GetMessages() {
 			if se := m.GetSystemEvent(); se != nil {
 				seen[se.GetType()] = se
 			}

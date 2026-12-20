@@ -5,245 +5,272 @@
 package wicketv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/wicketorg/wicket/gen/wicket/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// AuthServiceName is the fully-qualified name of the AuthService service.
 	AuthServiceName = "wicket.v1.AuthService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// AuthServiceGetAuthStatusProcedure is the fully-qualified name of the AuthService's GetAuthStatus
-	// RPC.
+	// AuthServiceGetAuthStatusProcedure is the procedure name of the AuthService's GetAuthStatus RPC.
 	AuthServiceGetAuthStatusProcedure = "/wicket.v1.AuthService/GetAuthStatus"
-	// AuthServiceBeginSetupProcedure is the fully-qualified name of the AuthService's BeginSetup RPC.
+	// AuthServiceBeginSetupProcedure is the procedure name of the AuthService's BeginSetup RPC.
 	AuthServiceBeginSetupProcedure = "/wicket.v1.AuthService/BeginSetup"
-	// AuthServiceFinishSetupProcedure is the fully-qualified name of the AuthService's FinishSetup RPC.
+	// AuthServiceFinishSetupProcedure is the procedure name of the AuthService's FinishSetup RPC.
 	AuthServiceFinishSetupProcedure = "/wicket.v1.AuthService/FinishSetup"
-	// AuthServiceBeginLoginProcedure is the fully-qualified name of the AuthService's BeginLogin RPC.
+	// AuthServiceBeginLoginProcedure is the procedure name of the AuthService's BeginLogin RPC.
 	AuthServiceBeginLoginProcedure = "/wicket.v1.AuthService/BeginLogin"
-	// AuthServiceFinishLoginProcedure is the fully-qualified name of the AuthService's FinishLogin RPC.
+	// AuthServiceFinishLoginProcedure is the procedure name of the AuthService's FinishLogin RPC.
 	AuthServiceFinishLoginProcedure = "/wicket.v1.AuthService/FinishLogin"
-	// AuthServiceLogoutProcedure is the fully-qualified name of the AuthService's Logout RPC.
+	// AuthServiceLogoutProcedure is the procedure name of the AuthService's Logout RPC.
 	AuthServiceLogoutProcedure = "/wicket.v1.AuthService/Logout"
+)
+
+var (
+	authServiceGetAuthStatusSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("GetAuthStatus"),
+			Procedure:  AuthServiceGetAuthStatusProcedure,
+		}
+	})
+	authServiceBeginSetupSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("BeginSetup"),
+			Procedure:  AuthServiceBeginSetupProcedure,
+		}
+	})
+	authServiceFinishSetupSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("FinishSetup"),
+			Procedure:  AuthServiceFinishSetupProcedure,
+		}
+	})
+	authServiceBeginLoginSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("BeginLogin"),
+			Procedure:  AuthServiceBeginLoginProcedure,
+		}
+	})
+	authServiceFinishLoginSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("FinishLogin"),
+			Procedure:  AuthServiceFinishLoginProcedure,
+		}
+	})
+	authServiceLogoutSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("Logout"),
+			Procedure:  AuthServiceLogoutProcedure,
+		}
+	})
 )
 
 // AuthServiceClient is a client for the wicket.v1.AuthService service.
 type AuthServiceClient interface {
-	GetAuthStatus(context.Context, *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error)
-	BeginSetup(context.Context, *connect.Request[v1.BeginSetupRequest]) (*connect.Response[v1.BeginSetupResponse], error)
-	FinishSetup(context.Context, *connect.Request[v1.FinishSetupRequest]) (*connect.Response[v1.FinishSetupResponse], error)
-	BeginLogin(context.Context, *connect.Request[v1.BeginLoginRequest]) (*connect.Response[v1.BeginLoginResponse], error)
-	FinishLogin(context.Context, *connect.Request[v1.FinishLoginRequest]) (*connect.Response[v1.FinishLoginResponse], error)
-	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
+	GetAuthStatus(context.Context, *v1.GetAuthStatusRequest) (*v1.GetAuthStatusResponse, error)
+	BeginSetup(context.Context, *v1.BeginSetupRequest) (*v1.BeginSetupResponse, error)
+	FinishSetup(context.Context, *v1.FinishSetupRequest) (*v1.FinishSetupResponse, error)
+	BeginLogin(context.Context, *v1.BeginLoginRequest) (*v1.BeginLoginResponse, error)
+	FinishLogin(context.Context, *v1.FinishLoginRequest) (*v1.FinishLoginResponse, error)
+	Logout(context.Context, *v1.LogoutRequest) (*v1.LogoutResponse, error)
 }
 
-// NewAuthServiceClient constructs a client for the wicket.v1.AuthService service. By default, it
-// uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and sends
-// uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or
-// connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) AuthServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	authServiceMethods := v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods()
-	return &authServiceClient{
-		getAuthStatus: connect.NewClient[v1.GetAuthStatusRequest, v1.GetAuthStatusResponse](
-			httpClient,
-			baseURL+AuthServiceGetAuthStatusProcedure,
-			connect.WithSchema(authServiceMethods.ByName("GetAuthStatus")),
-			connect.WithClientOptions(opts...),
-		),
-		beginSetup: connect.NewClient[v1.BeginSetupRequest, v1.BeginSetupResponse](
-			httpClient,
-			baseURL+AuthServiceBeginSetupProcedure,
-			connect.WithSchema(authServiceMethods.ByName("BeginSetup")),
-			connect.WithClientOptions(opts...),
-		),
-		finishSetup: connect.NewClient[v1.FinishSetupRequest, v1.FinishSetupResponse](
-			httpClient,
-			baseURL+AuthServiceFinishSetupProcedure,
-			connect.WithSchema(authServiceMethods.ByName("FinishSetup")),
-			connect.WithClientOptions(opts...),
-		),
-		beginLogin: connect.NewClient[v1.BeginLoginRequest, v1.BeginLoginResponse](
-			httpClient,
-			baseURL+AuthServiceBeginLoginProcedure,
-			connect.WithSchema(authServiceMethods.ByName("BeginLogin")),
-			connect.WithClientOptions(opts...),
-		),
-		finishLogin: connect.NewClient[v1.FinishLoginRequest, v1.FinishLoginResponse](
-			httpClient,
-			baseURL+AuthServiceFinishLoginProcedure,
-			connect.WithSchema(authServiceMethods.ByName("FinishLogin")),
-			connect.WithClientOptions(opts...),
-		),
-		logout: connect.NewClient[v1.LogoutRequest, v1.LogoutResponse](
-			httpClient,
-			baseURL+AuthServiceLogoutProcedure,
-			connect.WithSchema(authServiceMethods.ByName("Logout")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// authServiceClient implements AuthServiceClient.
-type authServiceClient struct {
-	getAuthStatus *connect.Client[v1.GetAuthStatusRequest, v1.GetAuthStatusResponse]
-	beginSetup    *connect.Client[v1.BeginSetupRequest, v1.BeginSetupResponse]
-	finishSetup   *connect.Client[v1.FinishSetupRequest, v1.FinishSetupResponse]
-	beginLogin    *connect.Client[v1.BeginLoginRequest, v1.BeginLoginResponse]
-	finishLogin   *connect.Client[v1.FinishLoginRequest, v1.FinishLoginResponse]
-	logout        *connect.Client[v1.LogoutRequest, v1.LogoutResponse]
-}
-
-// GetAuthStatus calls wicket.v1.AuthService.GetAuthStatus.
-func (c *authServiceClient) GetAuthStatus(ctx context.Context, req *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error) {
-	return c.getAuthStatus.CallUnary(ctx, req)
-}
-
-// BeginSetup calls wicket.v1.AuthService.BeginSetup.
-func (c *authServiceClient) BeginSetup(ctx context.Context, req *connect.Request[v1.BeginSetupRequest]) (*connect.Response[v1.BeginSetupResponse], error) {
-	return c.beginSetup.CallUnary(ctx, req)
-}
-
-// FinishSetup calls wicket.v1.AuthService.FinishSetup.
-func (c *authServiceClient) FinishSetup(ctx context.Context, req *connect.Request[v1.FinishSetupRequest]) (*connect.Response[v1.FinishSetupResponse], error) {
-	return c.finishSetup.CallUnary(ctx, req)
-}
-
-// BeginLogin calls wicket.v1.AuthService.BeginLogin.
-func (c *authServiceClient) BeginLogin(ctx context.Context, req *connect.Request[v1.BeginLoginRequest]) (*connect.Response[v1.BeginLoginResponse], error) {
-	return c.beginLogin.CallUnary(ctx, req)
-}
-
-// FinishLogin calls wicket.v1.AuthService.FinishLogin.
-func (c *authServiceClient) FinishLogin(ctx context.Context, req *connect.Request[v1.FinishLoginRequest]) (*connect.Response[v1.FinishLoginResponse], error) {
-	return c.finishLogin.CallUnary(ctx, req)
-}
-
-// Logout calls wicket.v1.AuthService.Logout.
-func (c *authServiceClient) Logout(ctx context.Context, req *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error) {
-	return c.logout.CallUnary(ctx, req)
+// NewAuthServiceClient constructs a client for the wicket.v1.AuthService service. Multiple service
+// clients may share a single connect.Client.
+func NewAuthServiceClient(client *connect.Client) AuthServiceClient {
+	return &authServiceClient{client: client}
 }
 
 // AuthServiceHandler is an implementation of the wicket.v1.AuthService service.
 type AuthServiceHandler interface {
-	GetAuthStatus(context.Context, *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error)
-	BeginSetup(context.Context, *connect.Request[v1.BeginSetupRequest]) (*connect.Response[v1.BeginSetupResponse], error)
-	FinishSetup(context.Context, *connect.Request[v1.FinishSetupRequest]) (*connect.Response[v1.FinishSetupResponse], error)
-	BeginLogin(context.Context, *connect.Request[v1.BeginLoginRequest]) (*connect.Response[v1.BeginLoginResponse], error)
-	FinishLogin(context.Context, *connect.Request[v1.FinishLoginRequest]) (*connect.Response[v1.FinishLoginResponse], error)
-	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
+	GetAuthStatus(context.Context, *v1.GetAuthStatusRequest) (*v1.GetAuthStatusResponse, error)
+	BeginSetup(context.Context, *v1.BeginSetupRequest) (*v1.BeginSetupResponse, error)
+	FinishSetup(context.Context, *v1.FinishSetupRequest) (*v1.FinishSetupResponse, error)
+	BeginLogin(context.Context, *v1.BeginLoginRequest) (*v1.BeginLoginResponse, error)
+	FinishLogin(context.Context, *v1.FinishLoginRequest) (*v1.FinishLoginResponse, error)
+	Logout(context.Context, *v1.LogoutRequest) (*v1.LogoutResponse, error)
 }
 
-// NewAuthServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	authServiceMethods := v1.File_wicket_v1_auth_proto.Services().ByName("AuthService").Methods()
-	authServiceGetAuthStatusHandler := connect.NewUnaryHandler(
-		AuthServiceGetAuthStatusProcedure,
-		svc.GetAuthStatus,
-		connect.WithSchema(authServiceMethods.ByName("GetAuthStatus")),
-		connect.WithHandlerOptions(opts...),
+// RegisterAuthServiceHandler registers svc as the wicket.v1.AuthService implementation on server.
+func RegisterAuthServiceHandler(server *connect.Server, svc AuthServiceHandler) {
+	adapter := authServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: authServiceGetAuthStatusSpec(), Handler: adapter.getAuthStatus},
+		connect.Method{Spec: authServiceBeginSetupSpec(), Handler: adapter.beginSetup},
+		connect.Method{Spec: authServiceFinishSetupSpec(), Handler: adapter.finishSetup},
+		connect.Method{Spec: authServiceBeginLoginSpec(), Handler: adapter.beginLogin},
+		connect.Method{Spec: authServiceFinishLoginSpec(), Handler: adapter.finishLogin},
+		connect.Method{Spec: authServiceLogoutSpec(), Handler: adapter.logout},
 	)
-	authServiceBeginSetupHandler := connect.NewUnaryHandler(
-		AuthServiceBeginSetupProcedure,
-		svc.BeginSetup,
-		connect.WithSchema(authServiceMethods.ByName("BeginSetup")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceFinishSetupHandler := connect.NewUnaryHandler(
-		AuthServiceFinishSetupProcedure,
-		svc.FinishSetup,
-		connect.WithSchema(authServiceMethods.ByName("FinishSetup")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceBeginLoginHandler := connect.NewUnaryHandler(
-		AuthServiceBeginLoginProcedure,
-		svc.BeginLogin,
-		connect.WithSchema(authServiceMethods.ByName("BeginLogin")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceFinishLoginHandler := connect.NewUnaryHandler(
-		AuthServiceFinishLoginProcedure,
-		svc.FinishLogin,
-		connect.WithSchema(authServiceMethods.ByName("FinishLogin")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceLogoutHandler := connect.NewUnaryHandler(
-		AuthServiceLogoutProcedure,
-		svc.Logout,
-		connect.WithSchema(authServiceMethods.ByName("Logout")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/wicket.v1.AuthService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case AuthServiceGetAuthStatusProcedure:
-			authServiceGetAuthStatusHandler.ServeHTTP(w, r)
-		case AuthServiceBeginSetupProcedure:
-			authServiceBeginSetupHandler.ServeHTTP(w, r)
-		case AuthServiceFinishSetupProcedure:
-			authServiceFinishSetupHandler.ServeHTTP(w, r)
-		case AuthServiceBeginLoginProcedure:
-			authServiceBeginLoginHandler.ServeHTTP(w, r)
-		case AuthServiceFinishLoginProcedure:
-			authServiceFinishLoginHandler.ServeHTTP(w, r)
-		case AuthServiceLogoutProcedure:
-			authServiceLogoutHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedAuthServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAuthServiceHandler struct{}
 
-func (UnimplementedAuthServiceHandler) GetAuthStatus(context.Context, *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.AuthService.GetAuthStatus is not implemented"))
+func (UnimplementedAuthServiceHandler) GetAuthStatus(context.Context, *v1.GetAuthStatusRequest) (*v1.GetAuthStatusResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.AuthService.GetAuthStatus is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) BeginSetup(context.Context, *connect.Request[v1.BeginSetupRequest]) (*connect.Response[v1.BeginSetupResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.AuthService.BeginSetup is not implemented"))
+func (UnimplementedAuthServiceHandler) BeginSetup(context.Context, *v1.BeginSetupRequest) (*v1.BeginSetupResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.AuthService.BeginSetup is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) FinishSetup(context.Context, *connect.Request[v1.FinishSetupRequest]) (*connect.Response[v1.FinishSetupResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.AuthService.FinishSetup is not implemented"))
+func (UnimplementedAuthServiceHandler) FinishSetup(context.Context, *v1.FinishSetupRequest) (*v1.FinishSetupResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.AuthService.FinishSetup is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) BeginLogin(context.Context, *connect.Request[v1.BeginLoginRequest]) (*connect.Response[v1.BeginLoginResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.AuthService.BeginLogin is not implemented"))
+func (UnimplementedAuthServiceHandler) BeginLogin(context.Context, *v1.BeginLoginRequest) (*v1.BeginLoginResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.AuthService.BeginLogin is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) FinishLogin(context.Context, *connect.Request[v1.FinishLoginRequest]) (*connect.Response[v1.FinishLoginResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.AuthService.FinishLogin is not implemented"))
+func (UnimplementedAuthServiceHandler) FinishLogin(context.Context, *v1.FinishLoginRequest) (*v1.FinishLoginResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.AuthService.FinishLogin is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.AuthService.Logout is not implemented"))
+func (UnimplementedAuthServiceHandler) Logout(context.Context, *v1.LogoutRequest) (*v1.LogoutResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.AuthService.Logout is not implemented")
+}
+
+type authServiceClient struct {
+	client *connect.Client
+}
+
+func (c *authServiceClient) GetAuthStatus(ctx context.Context, req *v1.GetAuthStatusRequest) (*v1.GetAuthStatusResponse, error) {
+	var res v1.GetAuthStatusResponse
+	if err := c.client.CallUnary(ctx, authServiceGetAuthStatusSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) BeginSetup(ctx context.Context, req *v1.BeginSetupRequest) (*v1.BeginSetupResponse, error) {
+	var res v1.BeginSetupResponse
+	if err := c.client.CallUnary(ctx, authServiceBeginSetupSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) FinishSetup(ctx context.Context, req *v1.FinishSetupRequest) (*v1.FinishSetupResponse, error) {
+	var res v1.FinishSetupResponse
+	if err := c.client.CallUnary(ctx, authServiceFinishSetupSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) BeginLogin(ctx context.Context, req *v1.BeginLoginRequest) (*v1.BeginLoginResponse, error) {
+	var res v1.BeginLoginResponse
+	if err := c.client.CallUnary(ctx, authServiceBeginLoginSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) FinishLogin(ctx context.Context, req *v1.FinishLoginRequest) (*v1.FinishLoginResponse, error) {
+	var res v1.FinishLoginResponse
+	if err := c.client.CallUnary(ctx, authServiceFinishLoginSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) Logout(ctx context.Context, req *v1.LogoutRequest) (*v1.LogoutResponse, error) {
+	var res v1.LogoutResponse
+	if err := c.client.CallUnary(ctx, authServiceLogoutSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type authServiceHandler struct{ svc AuthServiceHandler }
+
+func (h authServiceHandler) getAuthStatus(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetAuthStatusRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetAuthStatus(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) beginSetup(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginSetupRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginSetup(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) finishSetup(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishSetupRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishSetup(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) beginLogin(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginLoginRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginLogin(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) finishLogin(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishLoginRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishLogin(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) logout(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.LogoutRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Logout(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

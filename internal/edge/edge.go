@@ -4,7 +4,6 @@ package edge
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -12,7 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"golang.org/x/time/rate"
 
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -111,10 +111,10 @@ func NewLimiter(perMinute, burst int) *Limiter {
 // Middleware refuses requests over the limit with Connect resource_exhausted.
 // It reads the client key that WithClientKey put into the context.
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
-	errWriter := connect.NewErrorWriter()
+	errWriter := connecthttp.NewErrorWriter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !l.Allow(ClientKey(r.Context()), time.Now()) {
-			_ = errWriter.Write(w, r, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests; wait a minute and try again")))
+			_ = errWriter.Write(w, r, connect.NewError(connect.CodeResourceExhausted, "too many requests; wait a minute and try again"))
 			return
 		}
 		next.ServeHTTP(w, r)

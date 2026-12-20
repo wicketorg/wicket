@@ -14,7 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -401,26 +402,28 @@ func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Hand
 	mux := http.NewServeMux()
 	// Body limits are per route; never one global MaxBytesReader on the mux.
 
-	authPath, authHandler := wicketv1connect.NewAuthServiceHandler(app.Auth, connect.WithReadMaxBytes(authMaxBody))
-	mux.Handle(authPath, withClientKey(
+	authSrv := connect.NewServer()
+	wicketv1connect.RegisterAuthServiceHandler(authSrv, app.Auth)
+	authMux := http.NewServeMux()
+	connecthttp.Mount(authMux, authSrv, connecthttp.WithReadMaxBytes(authMaxBody))
+	mux.Handle("/"+wicketv1connect.AuthServiceName+"/", withClientKey(
 		edge.NewLimiter(authRate, authBurst).Middleware(
 			peerclient.MaxBytesMiddleware(authMaxBody)(
-				withReadDeadline(auth.ProtectAuthHandler(authHandler))))))
+				withReadDeadline(auth.ProtectAuthHandler(authMux))))))
 
-	clientPath, clientHandler := wicketv1connect.NewClientServiceHandler(
-		&clientServiceAdapter{
-			auth:      app.Auth,
-			peer:      app.Peer,
-			messaging: app.Messaging,
-			group:     app.Group,
-			events:    app.Events,
-		},
-		connect.WithInterceptors(app.Auth.SessionInterceptor()),
-		connect.WithReadMaxBytes(clientMaxBody),
-	)
-	mux.Handle(clientPath, withClientKey(
+	clientSrv := connect.NewServer(app.Auth.SessionInterceptor())
+	wicketv1connect.RegisterClientServiceHandler(clientSrv, &clientServiceAdapter{
+		auth:      app.Auth,
+		peer:      app.Peer,
+		messaging: app.Messaging,
+		group:     app.Group,
+		events:    app.Events,
+	})
+	clientMux := http.NewServeMux()
+	connecthttp.Mount(clientMux, clientSrv, connecthttp.WithReadMaxBytes(clientMaxBody))
+	mux.Handle("/"+wicketv1connect.ClientServiceName+"/", withClientKey(
 		peerclient.MaxBytesMiddleware(clientMaxBody)(
-			withReadDeadline(auth.CSRFMiddleware(clientHandler)))))
+			withReadDeadline(auth.CSRFMiddleware(clientMux)))))
 
 	// NewPeerServiceHandler applies the peerclient.MaxBodyBytes limit.
 	// Requests are rate-limited per client key (60/min, burst 30) at the edge,
@@ -465,147 +468,147 @@ type clientServiceAdapter struct {
 
 var _ wicketv1connect.ClientServiceHandler = (*clientServiceAdapter)(nil)
 
-func (c *clientServiceAdapter) GetProfile(ctx context.Context, req *connect.Request[wicketv1.GetProfileRequest]) (*connect.Response[wicketv1.GetProfileResponse], error) {
+func (c *clientServiceAdapter) GetProfile(ctx context.Context, req *wicketv1.GetProfileRequest) (*wicketv1.GetProfileResponse, error) {
 	return c.auth.GetProfile(ctx, req)
 }
 
-func (c *clientServiceAdapter) UpdateDisplayName(ctx context.Context, req *connect.Request[wicketv1.UpdateDisplayNameRequest]) (*connect.Response[wicketv1.UpdateDisplayNameResponse], error) {
+func (c *clientServiceAdapter) UpdateDisplayName(ctx context.Context, req *wicketv1.UpdateDisplayNameRequest) (*wicketv1.UpdateDisplayNameResponse, error) {
 	return c.auth.UpdateDisplayName(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListPasskeys(ctx context.Context, req *connect.Request[wicketv1.ListPasskeysRequest]) (*connect.Response[wicketv1.ListPasskeysResponse], error) {
+func (c *clientServiceAdapter) ListPasskeys(ctx context.Context, req *wicketv1.ListPasskeysRequest) (*wicketv1.ListPasskeysResponse, error) {
 	return c.auth.ListPasskeys(ctx, req)
 }
 
-func (c *clientServiceAdapter) BeginAddPasskey(ctx context.Context, req *connect.Request[wicketv1.BeginAddPasskeyRequest]) (*connect.Response[wicketv1.BeginAddPasskeyResponse], error) {
+func (c *clientServiceAdapter) BeginAddPasskey(ctx context.Context, req *wicketv1.BeginAddPasskeyRequest) (*wicketv1.BeginAddPasskeyResponse, error) {
 	return c.auth.BeginAddPasskey(ctx, req)
 }
 
-func (c *clientServiceAdapter) FinishAddPasskey(ctx context.Context, req *connect.Request[wicketv1.FinishAddPasskeyRequest]) (*connect.Response[wicketv1.FinishAddPasskeyResponse], error) {
+func (c *clientServiceAdapter) FinishAddPasskey(ctx context.Context, req *wicketv1.FinishAddPasskeyRequest) (*wicketv1.FinishAddPasskeyResponse, error) {
 	return c.auth.FinishAddPasskey(ctx, req)
 }
 
-func (c *clientServiceAdapter) DeletePasskey(ctx context.Context, req *connect.Request[wicketv1.DeletePasskeyRequest]) (*connect.Response[wicketv1.DeletePasskeyResponse], error) {
+func (c *clientServiceAdapter) DeletePasskey(ctx context.Context, req *wicketv1.DeletePasskeyRequest) (*wicketv1.DeletePasskeyResponse, error) {
 	return c.auth.DeletePasskey(ctx, req)
 }
 
-func (c *clientServiceAdapter) SignOutEverywhere(ctx context.Context, req *connect.Request[wicketv1.SignOutEverywhereRequest]) (*connect.Response[wicketv1.SignOutEverywhereResponse], error) {
+func (c *clientServiceAdapter) SignOutEverywhere(ctx context.Context, req *wicketv1.SignOutEverywhereRequest) (*wicketv1.SignOutEverywhereResponse, error) {
 	return c.auth.SignOutEverywhere(ctx, req)
 }
 
-func (c *clientServiceAdapter) CreateInvite(ctx context.Context, req *connect.Request[wicketv1.CreateInviteRequest]) (*connect.Response[wicketv1.CreateInviteResponse], error) {
+func (c *clientServiceAdapter) CreateInvite(ctx context.Context, req *wicketv1.CreateInviteRequest) (*wicketv1.CreateInviteResponse, error) {
 	return c.peer.CreateInvite(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListInvites(ctx context.Context, req *connect.Request[wicketv1.ListInvitesRequest]) (*connect.Response[wicketv1.ListInvitesResponse], error) {
+func (c *clientServiceAdapter) ListInvites(ctx context.Context, req *wicketv1.ListInvitesRequest) (*wicketv1.ListInvitesResponse, error) {
 	return c.peer.ListInvites(ctx, req)
 }
 
-func (c *clientServiceAdapter) RevokeInvite(ctx context.Context, req *connect.Request[wicketv1.RevokeInviteRequest]) (*connect.Response[wicketv1.RevokeInviteResponse], error) {
+func (c *clientServiceAdapter) RevokeInvite(ctx context.Context, req *wicketv1.RevokeInviteRequest) (*wicketv1.RevokeInviteResponse, error) {
 	return c.peer.RevokeInvite(ctx, req)
 }
 
-func (c *clientServiceAdapter) RedeemInvite(ctx context.Context, req *connect.Request[wicketv1.RedeemInviteRequest]) (*connect.Response[wicketv1.RedeemInviteResponse], error) {
+func (c *clientServiceAdapter) RedeemInvite(ctx context.Context, req *wicketv1.RedeemInviteRequest) (*wicketv1.RedeemInviteResponse, error) {
 	return c.peer.RedeemInvite(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListContacts(ctx context.Context, req *connect.Request[wicketv1.ListContactsRequest]) (*connect.Response[wicketv1.ListContactsResponse], error) {
+func (c *clientServiceAdapter) ListContacts(ctx context.Context, req *wicketv1.ListContactsRequest) (*wicketv1.ListContactsResponse, error) {
 	return c.peer.ListContacts(ctx, req)
 }
 
-func (c *clientServiceAdapter) RemoveContact(ctx context.Context, req *connect.Request[wicketv1.RemoveContactRequest]) (*connect.Response[wicketv1.RemoveContactResponse], error) {
+func (c *clientServiceAdapter) RemoveContact(ctx context.Context, req *wicketv1.RemoveContactRequest) (*wicketv1.RemoveContactResponse, error) {
 	return c.peer.RemoveContact(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListConversations(ctx context.Context, req *connect.Request[wicketv1.ListConversationsRequest]) (*connect.Response[wicketv1.ListConversationsResponse], error) {
+func (c *clientServiceAdapter) ListConversations(ctx context.Context, req *wicketv1.ListConversationsRequest) (*wicketv1.ListConversationsResponse, error) {
 	return c.messaging.ListConversations(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListMessages(ctx context.Context, req *connect.Request[wicketv1.ListMessagesRequest]) (*connect.Response[wicketv1.ListMessagesResponse], error) {
+func (c *clientServiceAdapter) ListMessages(ctx context.Context, req *wicketv1.ListMessagesRequest) (*wicketv1.ListMessagesResponse, error) {
 	return c.messaging.ListMessages(ctx, req)
 }
 
-func (c *clientServiceAdapter) SendMessage(ctx context.Context, req *connect.Request[wicketv1.SendMessageRequest]) (*connect.Response[wicketv1.SendMessageResponse], error) {
+func (c *clientServiceAdapter) SendMessage(ctx context.Context, req *wicketv1.SendMessageRequest) (*wicketv1.SendMessageResponse, error) {
 	return c.messaging.SendMessage(ctx, req)
 }
 
-func (c *clientServiceAdapter) RetryMessage(ctx context.Context, req *connect.Request[wicketv1.RetryMessageRequest]) (*connect.Response[wicketv1.RetryMessageResponse], error) {
+func (c *clientServiceAdapter) RetryMessage(ctx context.Context, req *wicketv1.RetryMessageRequest) (*wicketv1.RetryMessageResponse, error) {
 	return c.messaging.RetryMessage(ctx, req)
 }
 
-func (c *clientServiceAdapter) GetMessageDeliveries(ctx context.Context, req *connect.Request[wicketv1.GetMessageDeliveriesRequest]) (*connect.Response[wicketv1.GetMessageDeliveriesResponse], error) {
+func (c *clientServiceAdapter) GetMessageDeliveries(ctx context.Context, req *wicketv1.GetMessageDeliveriesRequest) (*wicketv1.GetMessageDeliveriesResponse, error) {
 	return c.messaging.GetMessageDeliveries(ctx, req)
 }
 
-func (c *clientServiceAdapter) SubscribeEvents(ctx context.Context, req *connect.Request[wicketv1.SubscribeEventsRequest], stream *connect.ServerStream[wicketv1.SubscribeEventsResponse]) error {
+func (c *clientServiceAdapter) SubscribeEvents(ctx context.Context, req *wicketv1.SubscribeEventsRequest, stream wicketv1connect.ClientServiceSubscribeEventsServerStream) error {
 	return c.events.SubscribeEvents(ctx, req, stream)
 }
 
-func (c *clientServiceAdapter) CreateGroup(ctx context.Context, req *connect.Request[wicketv1.CreateGroupRequest]) (*connect.Response[wicketv1.CreateGroupResponse], error) {
+func (c *clientServiceAdapter) CreateGroup(ctx context.Context, req *wicketv1.CreateGroupRequest) (*wicketv1.CreateGroupResponse, error) {
 	return c.group.CreateGroup(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListGroupMembers(ctx context.Context, req *connect.Request[wicketv1.ListGroupMembersRequest]) (*connect.Response[wicketv1.ListGroupMembersResponse], error) {
+func (c *clientServiceAdapter) ListGroupMembers(ctx context.Context, req *wicketv1.ListGroupMembersRequest) (*wicketv1.ListGroupMembersResponse, error) {
 	return c.group.ListGroupMembers(ctx, req)
 }
 
-func (c *clientServiceAdapter) RenameGroup(ctx context.Context, req *connect.Request[wicketv1.RenameGroupRequest]) (*connect.Response[wicketv1.RenameGroupResponse], error) {
+func (c *clientServiceAdapter) RenameGroup(ctx context.Context, req *wicketv1.RenameGroupRequest) (*wicketv1.RenameGroupResponse, error) {
 	return c.group.RenameGroup(ctx, req)
 }
 
-func (c *clientServiceAdapter) InviteToGroup(ctx context.Context, req *connect.Request[wicketv1.InviteToGroupRequest]) (*connect.Response[wicketv1.InviteToGroupResponse], error) {
+func (c *clientServiceAdapter) InviteToGroup(ctx context.Context, req *wicketv1.InviteToGroupRequest) (*wicketv1.InviteToGroupResponse, error) {
 	return c.group.InviteToGroup(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListGroupInvites(ctx context.Context, req *connect.Request[wicketv1.ListGroupInvitesRequest]) (*connect.Response[wicketv1.ListGroupInvitesResponse], error) {
+func (c *clientServiceAdapter) ListGroupInvites(ctx context.Context, req *wicketv1.ListGroupInvitesRequest) (*wicketv1.ListGroupInvitesResponse, error) {
 	return c.group.ListGroupInvites(ctx, req)
 }
 
-func (c *clientServiceAdapter) RevokeGroupInvite(ctx context.Context, req *connect.Request[wicketv1.RevokeGroupInviteRequest]) (*connect.Response[wicketv1.RevokeGroupInviteResponse], error) {
+func (c *clientServiceAdapter) RevokeGroupInvite(ctx context.Context, req *wicketv1.RevokeGroupInviteRequest) (*wicketv1.RevokeGroupInviteResponse, error) {
 	return c.group.RevokeGroupInvite(ctx, req)
 }
 
-func (c *clientServiceAdapter) RespondGroupInvite(ctx context.Context, req *connect.Request[wicketv1.RespondGroupInviteRequest]) (*connect.Response[wicketv1.RespondGroupInviteResponse], error) {
+func (c *clientServiceAdapter) RespondGroupInvite(ctx context.Context, req *wicketv1.RespondGroupInviteRequest) (*wicketv1.RespondGroupInviteResponse, error) {
 	return c.group.RespondGroupInvite(ctx, req)
 }
 
-func (c *clientServiceAdapter) PromoteGroupMember(ctx context.Context, req *connect.Request[wicketv1.PromoteGroupMemberRequest]) (*connect.Response[wicketv1.PromoteGroupMemberResponse], error) {
+func (c *clientServiceAdapter) PromoteGroupMember(ctx context.Context, req *wicketv1.PromoteGroupMemberRequest) (*wicketv1.PromoteGroupMemberResponse, error) {
 	return c.group.PromoteGroupMember(ctx, req)
 }
 
-func (c *clientServiceAdapter) DemoteGroupAdmin(ctx context.Context, req *connect.Request[wicketv1.DemoteGroupAdminRequest]) (*connect.Response[wicketv1.DemoteGroupAdminResponse], error) {
+func (c *clientServiceAdapter) DemoteGroupAdmin(ctx context.Context, req *wicketv1.DemoteGroupAdminRequest) (*wicketv1.DemoteGroupAdminResponse, error) {
 	return c.group.DemoteGroupAdmin(ctx, req)
 }
 
-func (c *clientServiceAdapter) StepDownGroupAdmin(ctx context.Context, req *connect.Request[wicketv1.StepDownGroupAdminRequest]) (*connect.Response[wicketv1.StepDownGroupAdminResponse], error) {
+func (c *clientServiceAdapter) StepDownGroupAdmin(ctx context.Context, req *wicketv1.StepDownGroupAdminRequest) (*wicketv1.StepDownGroupAdminResponse, error) {
 	return c.group.StepDownGroupAdmin(ctx, req)
 }
 
-func (c *clientServiceAdapter) RemoveGroupMember(ctx context.Context, req *connect.Request[wicketv1.RemoveGroupMemberRequest]) (*connect.Response[wicketv1.RemoveGroupMemberResponse], error) {
+func (c *clientServiceAdapter) RemoveGroupMember(ctx context.Context, req *wicketv1.RemoveGroupMemberRequest) (*wicketv1.RemoveGroupMemberResponse, error) {
 	return c.group.RemoveGroupMember(ctx, req)
 }
 
-func (c *clientServiceAdapter) LeaveGroup(ctx context.Context, req *connect.Request[wicketv1.LeaveGroupRequest]) (*connect.Response[wicketv1.LeaveGroupResponse], error) {
+func (c *clientServiceAdapter) LeaveGroup(ctx context.Context, req *wicketv1.LeaveGroupRequest) (*wicketv1.LeaveGroupResponse, error) {
 	return c.group.LeaveGroup(ctx, req)
 }
 
-func (c *clientServiceAdapter) SendDMRequest(ctx context.Context, req *connect.Request[wicketv1.SendDMRequestRequest]) (*connect.Response[wicketv1.SendDMRequestResponse], error) {
+func (c *clientServiceAdapter) SendDMRequest(ctx context.Context, req *wicketv1.SendDMRequestRequest) (*wicketv1.SendDMRequestResponse, error) {
 	return c.group.SendDMRequest(ctx, req)
 }
 
-func (c *clientServiceAdapter) ListDMRequests(ctx context.Context, req *connect.Request[wicketv1.ListDMRequestsRequest]) (*connect.Response[wicketv1.ListDMRequestsResponse], error) {
+func (c *clientServiceAdapter) ListDMRequests(ctx context.Context, req *wicketv1.ListDMRequestsRequest) (*wicketv1.ListDMRequestsResponse, error) {
 	return c.group.ListDMRequests(ctx, req)
 }
 
-func (c *clientServiceAdapter) RespondDMRequest(ctx context.Context, req *connect.Request[wicketv1.RespondDMRequestRequest]) (*connect.Response[wicketv1.RespondDMRequestResponse], error) {
+func (c *clientServiceAdapter) RespondDMRequest(ctx context.Context, req *wicketv1.RespondDMRequestRequest) (*wicketv1.RespondDMRequestResponse, error) {
 	return c.group.RespondDMRequest(ctx, req)
 }
 
-func (c *clientServiceAdapter) CancelDMRequest(ctx context.Context, req *connect.Request[wicketv1.CancelDMRequestRequest]) (*connect.Response[wicketv1.CancelDMRequestResponse], error) {
+func (c *clientServiceAdapter) CancelDMRequest(ctx context.Context, req *wicketv1.CancelDMRequestRequest) (*wicketv1.CancelDMRequestResponse, error) {
 	return c.group.CancelDMRequest(ctx, req)
 }
 
-func (c *clientServiceAdapter) SetPeerBlocked(ctx context.Context, req *connect.Request[wicketv1.SetPeerBlockedRequest]) (*connect.Response[wicketv1.SetPeerBlockedResponse], error) {
+func (c *clientServiceAdapter) SetPeerBlocked(ctx context.Context, req *wicketv1.SetPeerBlockedRequest) (*wicketv1.SetPeerBlockedResponse, error) {
 	return c.group.SetPeerBlocked(ctx, req)
 }
 
@@ -618,34 +621,34 @@ type peerServiceAdapter struct {
 
 var _ wicketv1connect.PeerServiceHandler = (*peerServiceAdapter)(nil)
 
-func (p *peerServiceAdapter) AcceptInvite(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) AcceptInvite(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.peer.AcceptInvite(ctx, req)
 }
 
-func (p *peerServiceAdapter) DeliverMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) DeliverMessage(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.messaging.DeliverMessage(ctx, req)
 }
 
-func (p *peerServiceAdapter) GetServerKey(ctx context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+func (p *peerServiceAdapter) GetServerKey(ctx context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 	return p.peer.GetServerKey(ctx, req)
 }
 
-func (p *peerServiceAdapter) DeliverGroupInvite(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) DeliverGroupInvite(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.group.DeliverGroupInvite(ctx, req)
 }
 
-func (p *peerServiceAdapter) DeliverGroupEvent(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) DeliverGroupEvent(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.group.DeliverGroupEvent(ctx, req)
 }
 
-func (p *peerServiceAdapter) DeliverGroupMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) DeliverGroupMessage(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.messaging.DeliverGroupMessage(ctx, req)
 }
 
-func (p *peerServiceAdapter) RequestDirectMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) RequestDirectMessage(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.group.RequestDirectMessage(ctx, req)
 }
 
-func (p *peerServiceAdapter) RespondDirectMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+func (p *peerServiceAdapter) RespondDirectMessage(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.group.RespondDirectMessage(ctx, req)
 }

@@ -1,14 +1,14 @@
 package server_test
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"testing/fstest"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -40,12 +40,12 @@ func newEdgeTestAppAt(t *testing.T, publicURL string) *http.Client {
 	return httpClient
 }
 
-func getAuthStatus(t *testing.T, client wicketv1connect.AuthServiceClient, ip string) error {
+func getAuthStatus(t *testing.T, client wicketv1connect.AuthServiceClient, ip string) (*connect.CallInfo, error) {
 	t.Helper()
-	req := connect.NewRequest(&wicketv1.GetAuthStatusRequest{})
-	req.Header().Set(testClientIPHeader, ip)
-	_, err := client.GetAuthStatus(t.Context(), req)
-	return err
+	callCtx, callInfo := connect.NewClientContext(t.Context())
+	callInfo.RequestHeader().Set(testClientIPHeader, ip)
+	_, err := client.GetAuthStatus(callCtx, &wicketv1.GetAuthStatusRequest{})
+	return callInfo, err
 }
 
 func TestAuthRateLimitPerClientKey(t *testing.T) {
@@ -57,21 +57,21 @@ func TestAuthRateLimitPerClientKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			client := wicketv1connect.NewAuthServiceClient(newEdgeTestApp(t), "http://wicket.local")
+			client := wicketv1connect.NewAuthServiceClient(connect.NewClient(connecthttp.NewTransport(newEdgeTestApp(t), "http://wicket.local")))
 
 			for i := range 10 {
-				if err := getAuthStatus(t, client, tc.ip); err != nil {
+				if _, err := getAuthStatus(t, client, tc.ip); err != nil {
 					t.Fatalf("call %d: %v", i+1, err)
 				}
 			}
-			err := getAuthStatus(t, client, tc.sameKey)
+			callInfo, err := getAuthStatus(t, client, tc.sameKey)
 			if got := connect.CodeOf(err); got != connect.CodeResourceExhausted {
 				t.Fatalf("11th call code = %v, want resource_exhausted (err: %v)", got, err)
 			}
-			if connectErr, ok := errors.AsType[*connect.Error](err); !ok || connectErr.Meta().Get("Content-Security-Policy") == "" {
+			if callInfo.ResponseHeader().Get("Content-Security-Policy") == "" {
 				t.Fatal("refused call has no security headers")
 			}
-			if err := getAuthStatus(t, client, tc.otherKey); err != nil {
+			if _, err := getAuthStatus(t, client, tc.otherKey); err != nil {
 				t.Fatalf("other client key: %v", err)
 			}
 		})
@@ -81,21 +81,40 @@ func TestAuthRateLimitPerClientKey(t *testing.T) {
 func TestRPCBodyLimits(t *testing.T) {
 	t.Parallel()
 
-	httpClient := newEdgeTestApp(t)
-	authClient := wicketv1connect.NewAuthServiceClient(httpClient, "http://wicket.local")
-	clientClient := wicketv1connect.NewClientServiceClient(httpClient, "http://wicket.local")
+	app, err := server.NewApp(t.Context(), server.AppConfig{
+		DataDir:        t.TempDir(),
+		PublicURL:      "https://alice.example.com",
+		ClientIPHeader: testClientIPHeader,
+		StaticFS: fstest.MapFS{
+			"dist/index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>Wicket</title>")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+	_, httpClient := newPipeHTTPServer(t, app.Handler())
+
+	const sessionToken = "body-limit-test-session"
+	insertTestSession(t, app.Store, sessionToken)
+
+	connectClient := connect.NewClient(connecthttp.NewTransport(httpClient, "http://wicket.local"))
+	authClient := wicketv1connect.NewAuthServiceClient(connectClient)
+	clientClient := wicketv1connect.NewClientServiceClient(connectClient)
 
 	finishLogin := func(size int) error {
-		_, err := authClient.FinishLogin(t.Context(), connect.NewRequest(&wicketv1.FinishLoginRequest{
+		_, err := authClient.FinishLogin(t.Context(), &wicketv1.FinishLoginRequest{
 			ChallengeId:    "missing",
 			CredentialJson: make([]byte, size),
-		}))
+		})
 		return err
 	}
 	updateDisplayName := func(size int) error {
-		_, err := clientClient.UpdateDisplayName(t.Context(), connect.NewRequest(&wicketv1.UpdateDisplayNameRequest{
+		callCtx, callInfo := connect.NewClientContext(t.Context())
+		callInfo.RequestHeader().Set("Cookie", "wicket_session="+sessionToken)
+		_, err := clientClient.UpdateDisplayName(callCtx, &wicketv1.UpdateDisplayNameRequest{
 			DisplayName: strings.Repeat("x", size),
-		}))
+		})
 		return err
 	}
 
@@ -107,7 +126,7 @@ func TestRPCBodyLimits(t *testing.T) {
 	}{
 		{name: "auth 63 KB passes the limit", call: finishLogin, size: 63 << 10, wantCode: connect.CodeInvalidArgument},
 		{name: "auth 65 KB refused", call: finishLogin, size: 65 << 10, wantCode: connect.CodeResourceExhausted},
-		{name: "client 255 KB passes the limit", call: updateDisplayName, size: 255 << 10, wantCode: connect.CodeUnauthenticated},
+		{name: "client 255 KB passes the limit", call: updateDisplayName, size: 255 << 10, wantCode: connect.CodeInvalidArgument},
 		{name: "client 257 KB refused", call: updateDisplayName, size: 257 << 10, wantCode: connect.CodeResourceExhausted},
 	}
 	for _, tc := range cases {

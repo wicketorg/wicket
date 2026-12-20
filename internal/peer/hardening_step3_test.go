@@ -5,7 +5,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -106,7 +106,7 @@ func TestAcceptInviteBlockedPeerAndRateLimit(t *testing.T) {
 		return env
 	}
 
-	if _, err := svc.AcceptInvite(t.Context(), connect.NewRequest(signAccept())); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := svc.AcceptInvite(t.Context(), signAccept()); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked AcceptInvite code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
@@ -118,11 +118,11 @@ func TestAcceptInviteBlockedPeerAndRateLimit(t *testing.T) {
 		t.Fatalf("unblock peer: %v", err)
 	}
 	for range 2 {
-		if _, err := svc.AcceptInvite(t.Context(), connect.NewRequest(signAccept())); connect.CodeOf(err) == connect.CodeResourceExhausted {
+		if _, err := svc.AcceptInvite(t.Context(), signAccept()); connect.CodeOf(err) == connect.CodeResourceExhausted {
 			t.Fatal("AcceptInvite unexpectedly rate limited within burst")
 		}
 	}
-	if _, err := svc.AcceptInvite(t.Context(), connect.NewRequest(signAccept())); connect.CodeOf(err) != connect.CodeResourceExhausted {
+	if _, err := svc.AcceptInvite(t.Context(), signAccept()); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("3rd AcceptInvite code = %v, want ResourceExhausted", connect.CodeOf(err))
 	}
 }

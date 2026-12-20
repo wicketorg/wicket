@@ -2,13 +2,11 @@ package auth
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"maps"
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/wicketorg/wicket/internal/edge"
@@ -61,7 +59,7 @@ func newChallengeStore(ttl time.Duration, now func() time.Time) *challengeStore 
 func (c *challengeStore) put(ctx context.Context, entry challengeEntry) (string, error) {
 	id, err := randomBase64URL(24)
 	if err != nil {
-		return "", connect.NewError(connect.CodeInternal, fmt.Errorf("generate challenge id: %w", err))
+		return "", connect.Errorf(connect.CodeInternal, "generate challenge id: %v", err).WithCause(err)
 	}
 
 	now := c.now()
@@ -74,7 +72,7 @@ func (c *challengeStore) put(ctx context.Context, entry challengeEntry) (string,
 	c.pruneLocked(now)
 	c.evictClientOldestLocked(entry.clientKey)
 	if len(c.entries) >= maxPendingChallenges {
-		return "", connect.NewError(connect.CodeResourceExhausted, errors.New("too many pending passkey requests; wait a few minutes and try again"))
+		return "", connect.NewError(connect.CodeResourceExhausted, "too many pending passkey requests; wait a few minutes and try again")
 	}
 	c.entries[id] = entry
 	return id, nil

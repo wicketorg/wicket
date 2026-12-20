@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -310,10 +310,10 @@ func TestInviteToGroupCountsPendingPeersAgainstMaxMembers(t *testing.T) {
 		t.Fatalf("seed full pending group: %v", err)
 	}
 
-	_, err = svc.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+	_, err = svc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
 		ConversationId: "grp-full-pending",
 		ContactId:      extraPeer.PublicID,
-	}))
+	})
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("InviteToGroup err = %v (code %v), want CodeFailedPrecondition", err, connect.CodeOf(err))
 	}

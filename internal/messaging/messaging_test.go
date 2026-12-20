@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -159,7 +159,7 @@ func (c *testClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-type deliverHook func(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope], next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error)) (*connect.Response[wicketv1.SignedEnvelope], error)
+type deliverHook func(ctx context.Context, req *wicketv1.SignedEnvelope, next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error)) (*wicketv1.SignedEnvelope, error)
 
 type peerServiceMux struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
@@ -185,22 +185,22 @@ func (m *peerServiceMux) SetDeliverGroupHook(h deliverHook) {
 
 func (m *peerServiceMux) AcceptInvite(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
 	return m.peerSvc.AcceptInvite(ctx, req)
 }
 
 func (m *peerServiceMux) GetServerKey(
 	ctx context.Context,
-	req *connect.Request[wicketv1.GetServerKeyRequest],
-) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	req *wicketv1.GetServerKeyRequest,
+) (*wicketv1.GetServerKeyResponse, error) {
 	return m.peerSvc.GetServerKey(ctx, req)
 }
 
 func (m *peerServiceMux) DeliverMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
 	m.mu.RLock()
 	h := m.hook
 	m.mu.RUnlock()
@@ -212,8 +212,8 @@ func (m *peerServiceMux) DeliverMessage(
 
 func (m *peerServiceMux) DeliverGroupMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
 	m.mu.RLock()
 	h := m.groupHook
 	m.mu.RUnlock()
@@ -380,25 +380,25 @@ func (n *testNode) startWorker(t *testing.T) {
 func linkNodes(t *testing.T, host, joiner *testNode) (hostConvID, joinerConvID string) {
 	t.Helper()
 
-	invResp, err := host.peerSvc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	invResp, err := host.peerSvc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: joiner.name,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("%s CreateInvite: %v", host.name, err)
 	}
 
-	redeemResp, err := joiner.peerSvc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: invResp.Msg.GetInviteUrl(),
-	}))
+	redeemResp, err := joiner.peerSvc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: invResp.GetInviteUrl(),
+	})
 	if err != nil {
 		t.Fatalf("%s RedeemInvite: %v", joiner.name, err)
 	}
 
-	contactsResp, err := host.peerSvc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	contactsResp, err := host.peerSvc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("%s ListContacts: %v", host.name, err)
 	}
-	for _, c := range contactsResp.Msg.GetContacts() {
+	for _, c := range contactsResp.GetContacts() {
 		if c.GetKeyId() == joiner.key.KeyID {
 			hostConvID = c.GetConversationId()
 			break
@@ -407,7 +407,7 @@ func linkNodes(t *testing.T, host, joiner *testNode) (hostConvID, joinerConvID s
 	if hostConvID == "" {
 		t.Fatalf("failed to resolve %s conversation with %s", host.name, joiner.name)
 	}
-	return hostConvID, redeemResp.Msg.GetConversationId()
+	return hostConvID, redeemResp.GetConversationId()
 }
 
 func waitFor(t *testing.T, desc string, cond func() bool) {
@@ -466,14 +466,14 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 	for i := range 4 {
 		clock.Advance(time.Second)
 		body := fmt.Sprintf("hello bob %d", i+1)
-		resp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		resp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: aliceBobConv,
 			Body:           body, // omit content_type to verify default text/plain
-		}))
+		})
 		if err != nil {
 			t.Fatalf("SendMessage %d: %v", i+1, err)
 		}
-		msg := resp.Msg.GetMessage()
+		msg := resp.GetMessage()
 		if msg.GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING {
 			t.Fatalf("expected initial status pending, got %v", msg.GetStatus())
 		}
@@ -488,14 +488,14 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 
 	// Wait for all 4 messages to be marked sent on Alice and received on Bob.
 	waitFor(t, "all 4 messages sent on Alice", func() bool {
-		resp, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		resp, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: aliceBobConv,
 			Limit:          10,
-		}))
-		if err != nil || len(resp.Msg.GetMessages()) != 4 {
+		})
+		if err != nil || len(resp.GetMessages()) != 4 {
 			return false
 		}
-		for _, m := range resp.Msg.GetMessages() {
+		for _, m := range resp.GetMessages() {
 			if m.GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_SENT {
 				return false
 			}
@@ -504,89 +504,89 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 	})
 
 	waitFor(t, "all 4 messages received on Bob", func() bool {
-		resp, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		resp, err := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: bobAliceConv,
 			Limit:          10,
-		}))
-		return err == nil && len(resp.Msg.GetMessages()) == 4
+		})
+		return err == nil && len(resp.GetMessages()) == 4
 	})
 
 	// Bob replies to Alice.
 	clock.Advance(time.Second)
-	replyResp, err := bob.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	replyResp, err := bob.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobAliceConv,
 		ContentType:    messaging.ContentTypeTextPlain,
 		Body:           "hi alice!",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob SendMessage: %v", err)
 	}
-	replyID := replyResp.Msg.GetMessage().GetId()
+	replyID := replyResp.GetMessage().GetId()
 
 	waitFor(t, "Bob reply received by Alice", func() bool {
-		resp, listErr := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		resp, listErr := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: aliceBobConv,
 			Limit:          1,
-		}))
-		if listErr != nil || len(resp.Msg.GetMessages()) != 1 {
+		})
+		if listErr != nil || len(resp.GetMessages()) != 1 {
 			return false
 		}
-		return resp.Msg.GetMessages()[0].GetId() == replyID
+		return resp.GetMessages()[0].GetId() == replyID
 	})
 
 	// Verify ListMessages cursor pagination (newest-first, page size 2 across 5 messages).
-	page1, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	page1, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: aliceBobConv,
 		Limit:          2,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ListMessages page 1: %v", err)
 	}
-	if !page1.Msg.GetHasMore() || len(page1.Msg.GetMessages()) != 2 {
-		t.Fatalf("page 1: got %d messages, has_more=%v", len(page1.Msg.GetMessages()), page1.Msg.GetHasMore())
+	if !page1.GetHasMore() || len(page1.GetMessages()) != 2 {
+		t.Fatalf("page 1: got %d messages, has_more=%v", len(page1.GetMessages()), page1.GetHasMore())
 	}
-	if page1.Msg.GetMessages()[0].GetBody() != "hi alice!" ||
-		page1.Msg.GetMessages()[0].GetDirection() != wicketv1.MessageDirection_MESSAGE_DIRECTION_INCOMING ||
-		page1.Msg.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED {
-		t.Fatalf("unexpected newest message: %+v", page1.Msg.GetMessages()[0])
+	if page1.GetMessages()[0].GetBody() != "hi alice!" ||
+		page1.GetMessages()[0].GetDirection() != wicketv1.MessageDirection_MESSAGE_DIRECTION_INCOMING ||
+		page1.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED {
+		t.Fatalf("unexpected newest message: %+v", page1.GetMessages()[0])
 	}
-	if page1.Msg.GetMessages()[1].GetId() != sentIDs[3] {
-		t.Fatalf("expected second newest message %s, got %s", sentIDs[3], page1.Msg.GetMessages()[1].GetId())
+	if page1.GetMessages()[1].GetId() != sentIDs[3] {
+		t.Fatalf("expected second newest message %s, got %s", sentIDs[3], page1.GetMessages()[1].GetId())
 	}
 
-	page2, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	page2, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: aliceBobConv,
-		BeforeId:       page1.Msg.GetMessages()[1].GetId(),
+		BeforeId:       page1.GetMessages()[1].GetId(),
 		Limit:          2,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ListMessages page 2: %v", err)
 	}
-	if !page2.Msg.GetHasMore() || len(page2.Msg.GetMessages()) != 2 {
-		t.Fatalf("page 2: got %d messages, has_more=%v", len(page2.Msg.GetMessages()), page2.Msg.GetHasMore())
+	if !page2.GetHasMore() || len(page2.GetMessages()) != 2 {
+		t.Fatalf("page 2: got %d messages, has_more=%v", len(page2.GetMessages()), page2.GetHasMore())
 	}
-	if page2.Msg.GetMessages()[0].GetId() != sentIDs[2] || page2.Msg.GetMessages()[1].GetId() != sentIDs[1] {
-		t.Fatalf("unexpected page 2 IDs: %s, %s", page2.Msg.GetMessages()[0].GetId(), page2.Msg.GetMessages()[1].GetId())
+	if page2.GetMessages()[0].GetId() != sentIDs[2] || page2.GetMessages()[1].GetId() != sentIDs[1] {
+		t.Fatalf("unexpected page 2 IDs: %s, %s", page2.GetMessages()[0].GetId(), page2.GetMessages()[1].GetId())
 	}
 
-	page3, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	page3, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: aliceBobConv,
-		BeforeId:       page2.Msg.GetMessages()[1].GetId(),
+		BeforeId:       page2.GetMessages()[1].GetId(),
 		Limit:          2,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ListMessages page 3: %v", err)
 	}
-	if page3.Msg.GetHasMore() || len(page3.Msg.GetMessages()) != 1 || page3.Msg.GetMessages()[0].GetId() != sentIDs[0] {
-		t.Fatalf("unexpected page 3: len=%d has_more=%v", len(page3.Msg.GetMessages()), page3.Msg.GetHasMore())
+	if page3.GetHasMore() || len(page3.GetMessages()) != 1 || page3.GetMessages()[0].GetId() != sentIDs[0] {
+		t.Fatalf("unexpected page 3: len=%d has_more=%v", len(page3.GetMessages()), page3.GetHasMore())
 	}
 
 	// Verify ListConversations ordering: Alice<->Bob has newer messages than Alice<->Charlie.
-	convResp, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	convResp, err := alice.msgSvc.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("ListConversations: %v", err)
 	}
-	convs := convResp.Msg.GetConversations()
+	convs := convResp.GetConversations()
 	if len(convs) != 2 {
 		t.Fatalf("expected 2 conversations, got %d", len(convs))
 	}
@@ -606,18 +606,18 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 
 	// Send a message to Charlie and verify Charlie moves to the top.
 	clock.Advance(time.Second)
-	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceCharlieConv,
 		Body:           "hey charlie",
-	})); sendErr != nil {
+	}); sendErr != nil {
 		t.Fatalf("SendMessage to Charlie: %v", sendErr)
 	}
-	convResp2, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	convResp2, err := alice.msgSvc.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("ListConversations 2: %v", err)
 	}
-	if convResp2.Msg.GetConversations()[0].GetId() != aliceCharlieConv {
-		t.Fatalf("expected Charlie conversation first after new message, got %s", convResp2.Msg.GetConversations()[0].GetId())
+	if convResp2.GetConversations()[0].GetId() != aliceCharlieConv {
+		t.Fatalf("expected Charlie conversation first after new message, got %s", convResp2.GetConversations()[0].GetId())
 	}
 
 	// Verify Alice's events include MessageCreated and MessageStatusChanged(sent).
@@ -649,43 +649,43 @@ func TestBodyCapAndValidation(t *testing.T) {
 	aliceBobConv, _ := linkNodes(t, alice, bob)
 
 	// Empty body rejected.
-	if _, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		Body:           "",
-	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument for empty body, got %v", err)
 	}
 
 	// Unsupported content_type rejected.
-	if _, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		ContentType:    "text/html",
 		Body:           "<b>hi</b>",
-	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument for unsupported content_type, got %v", err)
 	}
 
 	// 64 KB + 1 byte rejected by SendMessage.
 	oversized := strings.Repeat("a", messaging.MaxMessageBodyBytes+1)
-	if _, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		Body:           oversized,
-	})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument for 64KB+1 SendMessage, got %v", err)
 	}
 
 	// Exact 64 KB succeeds on SendMessage and DeliverMessage.
 	exact64KB := strings.Repeat("b", messaging.MaxMessageBodyBytes)
 	alice.startWorker(t)
-	sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		Body:           exact64KB,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("expected exact 64KB SendMessage to succeed, got %v", err)
 	}
 	waitFor(t, "exact 64KB message sent", func() bool {
-		m, getErr := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), sendResp.Msg.GetMessage().GetId())
+		m, getErr := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), sendResp.GetMessage().GetId())
 		return getErr == nil && m.Status == "sent"
 	})
 
@@ -709,7 +709,7 @@ func TestBodyCapAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage oversized: %v", err)
 	}
-	if _, err := bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedOversized)); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := bob.msgSvc.DeliverMessage(t.Context(), signedOversized); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument for 64KB+1 DeliverMessage, got %v", err)
 	}
 }
@@ -727,14 +727,14 @@ func TestDeliverMessageRejectsUnknownKeyBeforePayloadParse(t *testing.T) {
 	// Unknown key_id with intentionally corrupt non-protobuf payload must return
 	// Unauthenticated (not InvalidArgument), proving key lookup happens before payload parsing.
 	garbagePayload := []byte{0xff, 0xff, 0xfe, 0x00, 0x01}
-	_, err := bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(&wicketv1.SignedEnvelope{
+	_, err := bob.msgSvc.DeliverMessage(t.Context(), &wicketv1.SignedEnvelope{
 		SuiteId:       peercrypto.SuiteIDMLDSA65Ed25519V1,
 		KeyId:         "unknown-key-id-never-registered",
 		TimestampUnix: clock.Now().Unix(),
 		Audience:      bob.server.URL,
 		Payload:       garbagePayload,
 		Signature:     []byte("not-a-real-signature"),
-	}))
+	})
 	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("expected Unauthenticated for unknown key_id with garbage payload, got %v", err)
 	}
@@ -754,23 +754,23 @@ func TestDeliverMessageRejectsUnknownKeyBeforePayloadParse(t *testing.T) {
 	if signErr != nil {
 		t.Fatalf("SignEnvelope: %v", signErr)
 	}
-	if _, delErr := bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedGarbage)); connect.CodeOf(delErr) != connect.CodeInvalidArgument {
+	if _, delErr := bob.msgSvc.DeliverMessage(t.Context(), signedGarbage); connect.CodeOf(delErr) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument for authenticated garbage payload, got %v", delErr)
 	}
 
 	// Remove Alice from Bob's contacts; Alice's key is now deleted, so the exact
 	// same signedGarbage envelope must now return Unauthenticated before payload parsing.
-	contacts, err := bob.peerSvc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
-	if err != nil || len(contacts.Msg.GetContacts()) != 1 {
-		t.Fatalf("Bob ListContacts: err=%v len=%d", err, len(contacts.Msg.GetContacts()))
+	contacts, err := bob.peerSvc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
+	if err != nil || len(contacts.GetContacts()) != 1 {
+		t.Fatalf("Bob ListContacts: err=%v len=%d", err, len(contacts.GetContacts()))
 	}
-	if _, err := bob.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
-		Id: contacts.Msg.GetContacts()[0].GetId(),
-	})); err != nil {
+	if _, err := bob.peerSvc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
+		Id: contacts.GetContacts()[0].GetId(),
+	}); err != nil {
 		t.Fatalf("Bob RemoveContact: %v", err)
 	}
 
-	if _, err := bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedGarbage)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	if _, err := bob.msgSvc.DeliverMessage(t.Context(), signedGarbage); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("expected Unauthenticated after contact removal, got %v", err)
 	}
 }
@@ -804,17 +804,17 @@ func TestDeliverMessageRefusesOtherAudience(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage: %v", err)
 	}
-	if _, err = bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedReq)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = bob.msgSvc.DeliverMessage(t.Context(), signedReq); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("DeliverMessage(other audience) code = %v (%v), want PermissionDenied", connect.CodeOf(err), err)
 	}
-	listResp, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	listResp, err := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: bobAliceConv,
 		Limit:          10,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages: %v", err)
 	}
-	if n := len(listResp.Msg.GetMessages()); n != 0 {
+	if n := len(listResp.GetMessages()); n != 0 {
 		t.Fatalf("Bob stored %d messages, want 0", n)
 	}
 }
@@ -850,13 +850,13 @@ func TestDeliverMessageDeduplication(t *testing.T) {
 	}
 
 	// First delivery.
-	resp1, err := bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedReq))
+	resp1, err := bob.msgSvc.DeliverMessage(t.Context(), signedReq)
 	if err != nil {
 		t.Fatalf("first DeliverMessage: %v", err)
 	}
 	var ack1 wicketv1.DeliverMessageResponse
 	if verifyErr := coder.VerifyAndUnmarshal(
-		resp1.Msg,
+		resp1,
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
 		peercrypto.DirectionResponse,
 		bob.key.PublicKey,
@@ -871,13 +871,13 @@ func TestDeliverMessageDeduplication(t *testing.T) {
 	brokerCountAfterFirst := len(bob.broker.IDs())
 
 	// Second delivery of the same message_id must succeed idempotently.
-	resp2, err := bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedReq))
+	resp2, err := bob.msgSvc.DeliverMessage(t.Context(), signedReq)
 	if err != nil {
 		t.Fatalf("second DeliverMessage: %v", err)
 	}
 	var ack2 wicketv1.DeliverMessageResponse
 	if verifyErr := coder.VerifyAndUnmarshal(
-		resp2.Msg,
+		resp2,
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
 		peercrypto.DirectionResponse,
 		bob.key.PublicKey,
@@ -890,15 +890,15 @@ func TestDeliverMessageDeduplication(t *testing.T) {
 	}
 
 	// Exactly 1 message row and 1 MessageCreated event on Bob.
-	listResp, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	listResp, err := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: bobAliceConv,
 		Limit:          10,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages: %v", err)
 	}
-	if len(listResp.Msg.GetMessages()) != 1 {
-		t.Fatalf("expected 1 deduplicated message, got %d", len(listResp.Msg.GetMessages()))
+	if len(listResp.GetMessages()) != 1 {
+		t.Fatalf("expected 1 deduplicated message, got %d", len(listResp.GetMessages()))
 	}
 
 	if len(bob.broker.IDs()) != brokerCountAfterFirst {
@@ -929,20 +929,20 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 			name: "removed_contact_unauthenticated",
 			setupFail: func(t *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
 				t.Helper()
-				contacts, err := bob.peerSvc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
-				if err != nil || len(contacts.Msg.GetContacts()) != 1 {
-					t.Fatalf("Bob ListContacts: err=%v len=%d", err, len(contacts.Msg.GetContacts()))
+				contacts, err := bob.peerSvc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
+				if err != nil || len(contacts.GetContacts()) != 1 {
+					t.Fatalf("Bob ListContacts: err=%v len=%d", err, len(contacts.GetContacts()))
 				}
-				if _, err := bob.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
-					Id: contacts.Msg.GetContacts()[0].GetId(),
-				})); err != nil {
+				if _, err := bob.peerSvc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
+					Id: contacts.GetContacts()[0].GetId(),
+				}); err != nil {
 					t.Fatalf("Bob RemoveContact: %v", err)
 				}
 				bob.peerMux.SetDeliverHook(func(
 					ctx context.Context,
-					req *connect.Request[wicketv1.SignedEnvelope],
-					next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					req *wicketv1.SignedEnvelope,
+					next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+				) (*wicketv1.SignedEnvelope, error) {
 					attempts.Add(1)
 					return next(ctx, req)
 				})
@@ -953,11 +953,11 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 			setupFail: func(_ *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
 				bob.peerMux.SetDeliverHook(func(
 					_ context.Context,
-					_ *connect.Request[wicketv1.SignedEnvelope],
-					_ func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					_ *wicketv1.SignedEnvelope,
+					_ func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+				) (*wicketv1.SignedEnvelope, error) {
 					attempts.Add(1)
-					return nil, connect.NewError(connect.CodePermissionDenied, errors.New("blocked"))
+					return nil, connect.NewError(connect.CodePermissionDenied, "blocked")
 				})
 			},
 		},
@@ -966,11 +966,11 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 			setupFail: func(_ *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
 				bob.peerMux.SetDeliverHook(func(
 					_ context.Context,
-					_ *connect.Request[wicketv1.SignedEnvelope],
-					_ func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					_ *wicketv1.SignedEnvelope,
+					_ func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+				) (*wicketv1.SignedEnvelope, error) {
 					attempts.Add(1)
-					return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad payload"))
+					return nil, connect.NewError(connect.CodeInvalidArgument, "bad payload")
 				})
 			},
 		},
@@ -979,13 +979,13 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 			setupFail: func(_ *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
 				bob.peerMux.SetDeliverHook(func(
 					ctx context.Context,
-					req *connect.Request[wicketv1.SignedEnvelope],
-					next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					req *wicketv1.SignedEnvelope,
+					next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+				) (*wicketv1.SignedEnvelope, error) {
 					attempts.Add(1)
 					resp, err := next(ctx, req)
 					if err == nil {
-						resp.Msg.RequestHash[0] ^= 0xff
+						resp.RequestHash[0] ^= 0xff
 					}
 					return resp, err
 				})
@@ -997,13 +997,13 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 			setupFail: func(_ *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
 				bob.peerMux.SetDeliverHook(func(
 					ctx context.Context,
-					req *connect.Request[wicketv1.SignedEnvelope],
-					next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					req *wicketv1.SignedEnvelope,
+					next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+				) (*wicketv1.SignedEnvelope, error) {
 					attempts.Add(1)
 					resp, err := next(ctx, req)
 					if err == nil {
-						resp.Msg.Audience = "https://carol.example.com"
+						resp.Audience = "https://carol.example.com"
 					}
 					return resp, err
 				})
@@ -1028,14 +1028,14 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 			tc.setupFail(t, alice, bob, &attempts)
 			alice.startWorker(t)
 
-			sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+			sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 				ConversationId: aliceBobConv,
 				Body:           "permanent fail test",
-			}))
+			})
 			if err != nil {
 				t.Fatalf("SendMessage: %v", err)
 			}
-			msgID := sendResp.Msg.GetMessage().GetId()
+			msgID := sendResp.GetMessage().GetId()
 
 			waitFor(t, "message marked failed", func() bool {
 				m, getErr := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), msgID)
@@ -1091,26 +1091,26 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 
 	bob.peerMux.SetDeliverHook(func(
 		ctx context.Context,
-		req *connect.Request[wicketv1.SignedEnvelope],
-		next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-	) (*connect.Response[wicketv1.SignedEnvelope], error) {
+		req *wicketv1.SignedEnvelope,
+		next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+	) (*wicketv1.SignedEnvelope, error) {
 		attemptCount.Add(1)
 		if failRemaining.Add(-1) >= 0 {
-			return nil, connect.NewError(connect.CodeUnavailable, errors.New("temporarily offline"))
+			return nil, connect.NewError(connect.CodeUnavailable, "temporarily offline")
 		}
 		return next(ctx, req)
 	})
 
 	alice.startWorker(t)
 
-	sendResp1, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp1, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		Body:           "retry until recovered",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage 1: %v", err)
 	}
-	msg1ID := sendResp1.Msg.GetMessage().GetId()
+	msg1ID := sendResp1.GetMessage().GetId()
 
 	// Wait for attempt 1 to fail and schedule retry at t+1s.
 	waitFor(t, "attempt 1 recorded", func() bool {
@@ -1144,23 +1144,23 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 	}
 
 	// RetryMessage on already-sent message must return FailedPrecondition.
-	if _, retryErr := alice.msgSvc.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	if _, retryErr := alice.msgSvc.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: msg1ID,
-	})); connect.CodeOf(retryErr) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(retryErr) != connect.CodeFailedPrecondition {
 		t.Fatalf("expected FailedPrecondition retrying sent message, got %v", retryErr)
 	}
 
 	// RetryMessage on unknown message must return NotFound.
-	if _, retryErr := alice.msgSvc.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	if _, retryErr := alice.msgSvc.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: "non-existent-message-id",
-	})); connect.CodeOf(retryErr) != connect.CodeNotFound {
+	}); connect.CodeOf(retryErr) != connect.CodeNotFound {
 		t.Fatalf("expected NotFound retrying unknown message, got %v", retryErr)
 	}
 
 	// RetryMessage on incoming message on Bob must return FailedPrecondition.
-	if _, retryErr := bob.msgSvc.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	if _, retryErr := bob.msgSvc.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: msg1ID,
-	})); connect.CodeOf(retryErr) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(retryErr) != connect.CodeFailedPrecondition {
 		t.Fatalf("expected FailedPrecondition retrying incoming message, got %v", retryErr)
 	}
 
@@ -1169,23 +1169,23 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 	alwaysFail.Store(true)
 	bob.peerMux.SetDeliverHook(func(
 		ctx context.Context,
-		req *connect.Request[wicketv1.SignedEnvelope],
-		next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-	) (*connect.Response[wicketv1.SignedEnvelope], error) {
+		req *wicketv1.SignedEnvelope,
+		next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+	) (*wicketv1.SignedEnvelope, error) {
 		if alwaysFail.Load() {
-			return nil, connect.NewError(connect.CodeUnavailable, errors.New("still offline"))
+			return nil, connect.NewError(connect.CodeUnavailable, "still offline")
 		}
 		return next(ctx, req)
 	})
 
-	sendResp2, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp2, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		Body:           "exhaust 24h then manual retry",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage 2: %v", err)
 	}
-	msg2ID := sendResp2.Msg.GetMessage().GetId()
+	msg2ID := sendResp2.GetMessage().GetId()
 
 	// Wait for first transient failure.
 	waitFor(t, "msg 2 first transient failure", func() bool {
@@ -1206,14 +1206,14 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 
 	// Peer comes back online; user triggers manual RetryMessage.
 	alwaysFail.Store(false)
-	retryResp, err := alice.msgSvc.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	retryResp, err := alice.msgSvc.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: msg2ID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("RetryMessage: %v", err)
 	}
-	if retryResp.Msg.GetMessage().GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING {
-		t.Fatalf("expected RetryMessage to return pending status, got %v", retryResp.Msg.GetMessage().GetStatus())
+	if retryResp.GetMessage().GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING {
+		t.Fatalf("expected RetryMessage to return pending status, got %v", retryResp.GetMessage().GetStatus())
 	}
 
 	waitFor(t, "msg 2 sent after manual retry", func() bool {
@@ -1222,15 +1222,15 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 	})
 
 	// Confirm Bob received both messages.
-	bobMsgs, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	bobMsgs, err := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: bobAliceConv,
 		Limit:          10,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages: %v", err)
 	}
-	if len(bobMsgs.Msg.GetMessages()) != 2 {
-		t.Fatalf("expected Bob to have 2 messages, got %d", len(bobMsgs.Msg.GetMessages()))
+	if len(bobMsgs.GetMessages()) != 2 {
+		t.Fatalf("expected Bob to have 2 messages, got %d", len(bobMsgs.GetMessages()))
 	}
 
 	// Confirm Alice's event log recorded failed -> pending -> sent transitions for msg2ID.
@@ -1276,9 +1276,9 @@ func TestOutboxWorkerBoundsConcurrencyAndTracksInFlight(t *testing.T) {
 
 	bob.peerMux.SetDeliverHook(func(
 		ctx context.Context,
-		req *connect.Request[wicketv1.SignedEnvelope],
-		next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-	) (*connect.Response[wicketv1.SignedEnvelope], error) {
+		req *wicketv1.SignedEnvelope,
+		next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+	) (*wicketv1.SignedEnvelope, error) {
 		cur := active.Add(1)
 		for {
 			prev := maxObserved.Load()
@@ -1295,14 +1295,14 @@ func TestOutboxWorkerBoundsConcurrencyAndTracksInFlight(t *testing.T) {
 	// Enqueue 4 messages before starting the worker.
 	msgIDs := make([]string, 0, 4)
 	for i := range 4 {
-		resp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		resp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: aliceBobConv,
 			Body:           fmt.Sprintf("concurrent msg %d", i+1),
-		}))
+		})
 		if err != nil {
 			t.Fatalf("SendMessage %d: %v", i+1, err)
 		}
-		msgIDs = append(msgIDs, resp.Msg.GetMessage().GetId())
+		msgIDs = append(msgIDs, resp.GetMessage().GetId())
 	}
 
 	alice.startWorker(t)
@@ -1358,22 +1358,22 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 	longMultibyteErr := string([]byte{0xff, 0xfe}) + strings.Repeat("日", 200)
 	bob.peerMux.SetDeliverHook(func(
 		_ context.Context,
-		_ *connect.Request[wicketv1.SignedEnvelope],
-		_ func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
-	) (*connect.Response[wicketv1.SignedEnvelope], error) {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New(longMultibyteErr))
+		_ *wicketv1.SignedEnvelope,
+		_ func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+	) (*wicketv1.SignedEnvelope, error) {
+		return nil, connect.NewError(connect.CodePermissionDenied, longMultibyteErr)
 	})
 
 	alice.startWorker(t)
 
-	sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
 		Body:           "test utf8 error truncation",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	msgID := sendResp.Msg.GetMessage().GetId()
+	msgID := sendResp.GetMessage().GetId()
 
 	waitFor(t, "message marked failed with truncated UTF-8 error", func() bool {
 		m, getErr := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), msgID)
@@ -1472,9 +1472,9 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 		t.Fatalf("seed group-only bob: %v", err)
 	}
 
-	_, err := alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+	_, err := alice.msgSvc.DeliverMessage(t.Context(),
 		signDeliver(bob, alice.server.URL, "msg-from-group-only", "hi"),
-	))
+	)
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("DeliverMessage from group-only peer code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
 	}
@@ -1483,7 +1483,7 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 	// authentication (Unauthenticated), not leak contact status (PermissionDenied).
 	badSigEnv := signDeliver(bob, alice.server.URL, "msg-bad-sig-group-only", "forged")
 	badSigEnv.Signature[0] ^= 0xff
-	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(badSigEnv))
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), badSigEnv)
 	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("DeliverMessage with bad signature from group-only peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
 	}
@@ -1510,9 +1510,9 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 		t.Fatalf("seed pending carol: %v", err)
 	}
 
-	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+	_, err = alice.msgSvc.DeliverMessage(t.Context(),
 		signDeliver(carol, alice.server.URL, "msg-from-unverified", "hi"),
-	))
+	)
 	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("DeliverMessage from unverified pending peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
 	}
@@ -1544,16 +1544,16 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 		t.Fatalf("seed shared group for dave: %v", err)
 	}
 
-	if _, err = alice.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+	if _, err = alice.peerSvc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
 		Id: davePeer.PublicID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("RemoveContact(dave): %v", err)
 	}
 
 	// Dave's key is still in peer_keys, but DeliverMessage must reject because is_contact = 0.
-	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+	_, err = alice.msgSvc.DeliverMessage(t.Context(),
 		signDeliver(dave, alice.server.URL, "msg-after-downgrade", "still here?"),
-	))
+	)
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("DeliverMessage after group downgrade code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
 	}
@@ -1609,26 +1609,26 @@ func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 	}
 
 	// SendMessage on an active group conversation creates a pending message with pending_count = 1.
-	sendResp, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, sendErr := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: "grp-conv-1",
 		Body:           "hello group",
-	}))
+	})
 	if sendErr != nil {
 		t.Fatalf("SendMessage(group): %v", sendErr)
 	}
-	if sendResp.Msg.GetMessage().GetPendingCount() != 1 ||
-		sendResp.Msg.GetMessage().GetDeliveredCount() != 0 ||
-		sendResp.Msg.GetMessage().GetFailedCount() != 0 {
-		t.Fatalf("unexpected SendMessage(group) delivery counts: %+v", sendResp.Msg.GetMessage())
+	if sendResp.GetMessage().GetPendingCount() != 1 ||
+		sendResp.GetMessage().GetDeliveredCount() != 0 ||
+		sendResp.GetMessage().GetFailedCount() != 0 {
+		t.Fatalf("unexpected SendMessage(group) delivery counts: %+v", sendResp.GetMessage())
 	}
 
 	// ListConversations must populate Peer only for DM conversations, and group metadata + last_message counts for groups.
-	resp, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	resp, err := alice.msgSvc.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("ListConversations: %v", err)
 	}
 	var sawDM, sawGroup bool
-	for _, conv := range resp.Msg.GetConversations() {
+	for _, conv := range resp.GetConversations() {
 		switch conv.GetKind() {
 		case "dm":
 			sawDM = true

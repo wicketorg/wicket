@@ -20,7 +20,8 @@ import (
 	"time"
 	"unicode"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -162,17 +163,18 @@ func (c *Client) HTTPClient() *http.Client {
 
 // PeerServiceClient creates a Connect PeerServiceClient targeting baseURL.
 // baseURL must be a valid https:// origin without path, query, fragment, or userinfo.
-func (c *Client) PeerServiceClient(baseURL string, opts ...connect.ClientOption) (wicketv1connect.PeerServiceClient, error) {
+func (c *Client) PeerServiceClient(baseURL string, opts ...connecthttp.Option) (wicketv1connect.PeerServiceClient, error) {
 	normalized, err := NormalizeBaseURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
 
-	allOpts := make([]connect.ClientOption, 0, len(opts)+1)
-	allOpts = append(allOpts, connect.WithReadMaxBytes(int(c.maxResponseBytes)))
+	allOpts := make([]connecthttp.Option, 0, len(opts)+1)
+	allOpts = append(allOpts, connecthttp.WithReadMaxBytes(int(c.maxResponseBytes)))
 	allOpts = append(allOpts, opts...)
 
-	return wicketv1connect.NewPeerServiceClient(c.httpClient, normalized, allOpts...), nil
+	client := connect.NewClient(connecthttp.NewTransport(c.httpClient, normalized, allOpts...))
+	return wicketv1connect.NewPeerServiceClient(client), nil
 }
 
 // NormalizeBaseURL validates and canonicalizes a peer's HTTPS base URL.
@@ -292,13 +294,16 @@ func MaxBytesMiddleware(maxBytes int64) func(http.Handler) http.Handler {
 
 // NewPeerServiceHandler mounts a PeerServiceHandler with both the HTTP-level
 // MaxBytesReader cap and Connect's WithReadMaxBytes cap set to MaxBodyBytes (128 KB).
-func NewPeerServiceHandler(svc wicketv1connect.PeerServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	allOpts := make([]connect.HandlerOption, 0, len(opts)+1)
-	allOpts = append(allOpts, connect.WithReadMaxBytes(MaxBodyBytes))
+func NewPeerServiceHandler(svc wicketv1connect.PeerServiceHandler, opts ...connecthttp.Option) (string, http.Handler) {
+	allOpts := make([]connecthttp.Option, 0, len(opts)+1)
+	allOpts = append(allOpts, connecthttp.WithReadMaxBytes(MaxBodyBytes))
 	allOpts = append(allOpts, opts...)
 
-	path, handler := wicketv1connect.NewPeerServiceHandler(svc, allOpts...)
-	return path, MaxBytesMiddleware(MaxBodyBytes)(handler)
+	srv := connect.NewServer()
+	wicketv1connect.RegisterPeerServiceHandler(srv, svc)
+	mux := http.NewServeMux()
+	connecthttp.Mount(mux, srv, allOpts...)
+	return "/" + wicketv1connect.PeerServiceName + "/", MaxBytesMiddleware(MaxBodyBytes)(mux)
 }
 
 type peerRoundTripper struct {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
@@ -22,11 +22,11 @@ import (
 // active server key ID (if initialized).
 func (s *Service) GetProfile(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.GetProfileRequest],
-) (*connect.Response[wicketv1.GetProfileResponse], error) {
+	_ *wicketv1.GetProfileRequest,
+) (*wicketv1.GetProfileResponse, error) {
 	ident, err := s.store.Reader().GetServerIdentity(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("load server identity: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "load server identity: %v", err).WithCause(err)
 	}
 
 	var keyID string
@@ -34,24 +34,24 @@ func (s *Service) GetProfile(
 	if err == nil {
 		keyID = key.KeyID
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("load active server key: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
 	}
 
-	return connect.NewResponse(&wicketv1.GetProfileResponse{
+	return &wicketv1.GetProfileResponse{
 		DisplayName: ident.DisplayName,
 		PublicUrl:   s.publicURL,
 		KeyId:       keyID,
-	}), nil
+	}, nil
 }
 
 // UpdateDisplayName updates the owner's display name.
 func (s *Service) UpdateDisplayName(
 	ctx context.Context,
-	req *connect.Request[wicketv1.UpdateDisplayNameRequest],
-) (*connect.Response[wicketv1.UpdateDisplayNameResponse], error) {
-	displayName, err := nameutil.ValidateRequired(req.Msg.GetDisplayName(), "display name")
+	req *wicketv1.UpdateDisplayNameRequest,
+) (*wicketv1.UpdateDisplayNameResponse, error) {
+	displayName, err := nameutil.ValidateRequired(req.GetDisplayName(), "display name")
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
 
 	updated, err := s.store.Writer().UpdateDisplayName(ctx, sqlcgen.UpdateDisplayNameParams{
@@ -60,24 +60,24 @@ func (s *Service) UpdateDisplayName(
 	})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("server is not initialized"))
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("update display name: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "update display name: %v", err).WithCause(err)
 	}
 
-	return connect.NewResponse(&wicketv1.UpdateDisplayNameResponse{
+	return &wicketv1.UpdateDisplayNameResponse{
 		DisplayName: updated.DisplayName,
-	}), nil
+	}, nil
 }
 
 // ListPasskeys returns all registered passkeys ordered by creation time.
 func (s *Service) ListPasskeys(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.ListPasskeysRequest],
-) (*connect.Response[wicketv1.ListPasskeysResponse], error) {
+	_ *wicketv1.ListPasskeysRequest,
+) (*wicketv1.ListPasskeysResponse, error) {
 	rows, err := s.store.Reader().ListPasskeys(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list passkeys: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "list passkeys: %v", err).WithCause(err)
 	}
 
 	passkeys := make([]*wicketv1.Passkey, 0, len(rows))
@@ -85,24 +85,24 @@ func (s *Service) ListPasskeys(
 		passkeys = append(passkeys, passkeyToProto(row))
 	}
 
-	return connect.NewResponse(&wicketv1.ListPasskeysResponse{
+	return &wicketv1.ListPasskeysResponse{
 		Passkeys: passkeys,
-	}), nil
+	}, nil
 }
 
 // BeginAddPasskey starts a WebAuthn registration ceremony to register an
 // additional passkey for the owner, excluding existing credential IDs.
 func (s *Service) BeginAddPasskey(
 	ctx context.Context,
-	req *connect.Request[wicketv1.BeginAddPasskeyRequest],
-) (*connect.Response[wicketv1.BeginAddPasskeyResponse], error) {
-	if _, err := s.requireStepUp(ctx, req.Header()); err != nil {
+	_ *wicketv1.BeginAddPasskeyRequest,
+) (*wicketv1.BeginAddPasskeyResponse, error) {
+	if _, err := s.requireStepUp(ctx, requestHeader(ctx)); err != nil {
 		return nil, err
 	}
 
 	user, err := s.loadOwnerUser(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
 	exclusions := make([]protocol.CredentialDescriptor, 0, len(user.credentials))
@@ -116,12 +116,12 @@ func (s *Service) BeginAddPasskey(
 		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementPreferred),
 	)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("begin add passkey: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "begin add passkey: %v", err).WithCause(err)
 	}
 
 	creationJSON, err := json.Marshal(creation)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal creation options: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal creation options: %v", err).WithCause(err)
 	}
 
 	challengeID, err := s.challenges.put(ctx, challengeEntry{
@@ -133,50 +133,50 @@ func (s *Service) BeginAddPasskey(
 		return nil, err
 	}
 
-	return connect.NewResponse(&wicketv1.BeginAddPasskeyResponse{
+	return &wicketv1.BeginAddPasskeyResponse{
 		ChallengeId:         challengeID,
 		CreationOptionsJson: creationJSON,
-	}), nil
+	}, nil
 }
 
 // FinishAddPasskey verifies the WebAuthn registration response, stores the
 // newly added passkey, and deletes all other sessions.
 func (s *Service) FinishAddPasskey(
 	ctx context.Context,
-	req *connect.Request[wicketv1.FinishAddPasskeyRequest],
-) (*connect.Response[wicketv1.FinishAddPasskeyResponse], error) {
-	sessionID, err := s.requireStepUp(ctx, req.Header())
+	req *wicketv1.FinishAddPasskeyRequest,
+) (*wicketv1.FinishAddPasskeyResponse, error) {
+	sessionID, err := s.requireStepUp(ctx, requestHeader(ctx))
 	if err != nil {
 		return nil, err
 	}
 
-	challengeID := strings.TrimSpace(req.Msg.GetChallengeId())
-	if challengeID == "" || len(req.Msg.GetCredentialJson()) == 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("challenge_id and credential_json are required"))
+	challengeID := strings.TrimSpace(req.GetChallengeId())
+	if challengeID == "" || len(req.GetCredentialJson()) == 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "challenge_id and credential_json are required")
 	}
 
 	entry, ok := s.challenges.consume(challengeID, challengeAddPasskey)
 	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid or expired add-passkey challenge"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired add-passkey challenge")
 	}
 
-	parsed, err := protocol.ParseCredentialCreationResponseBytes(req.Msg.GetCredentialJson())
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(req.GetCredentialJson())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("parse credential response: %w", err))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "parse credential response: %v", err).WithCause(err)
 	}
 
 	user := ownerUser{displayName: entry.displayName}
 	cred, err := s.webauthn.CreateCredential(user, *entry.sessionData, parsed)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("verify passkey credential: %w", err))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "verify passkey credential: %v", err).WithCause(err)
 	}
 
 	credJSON, err := json.Marshal(cred)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal credential: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal credential: %v", err).WithCause(err)
 	}
 
-	name := strings.TrimSpace(req.Msg.GetName())
+	name := strings.TrimSpace(req.GetName())
 	if name == "" {
 		name = "Passkey"
 	}
@@ -184,7 +184,7 @@ func (s *Service) FinishAddPasskey(
 	var row sqlcgen.Passkey
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, lookupErr := q.GetPasskeyByCredentialID(ctx, cred.ID); lookupErr == nil {
-			return connect.NewError(connect.CodeAlreadyExists, errors.New("passkey is already registered"))
+			return connect.NewError(connect.CodeAlreadyExists, "passkey is already registered")
 		} else if !errors.Is(lookupErr, sql.ErrNoRows) {
 			return fmt.Errorf("check existing passkey: %w", lookupErr)
 		}
@@ -209,34 +209,34 @@ func (s *Service) FinishAddPasskey(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
-	return connect.NewResponse(&wicketv1.FinishAddPasskeyResponse{
+	return &wicketv1.FinishAddPasskeyResponse{
 		Passkey: passkeyToProto(row),
-	}), nil
+	}, nil
 }
 
 // DeletePasskey atomically deletes a passkey by public ID, refusing deletion
 // when it is the last remaining passkey, and deletes all other sessions.
 func (s *Service) DeletePasskey(
 	ctx context.Context,
-	req *connect.Request[wicketv1.DeletePasskeyRequest],
-) (*connect.Response[wicketv1.DeletePasskeyResponse], error) {
-	sessionID, err := s.requireStepUp(ctx, req.Header())
+	req *wicketv1.DeletePasskeyRequest,
+) (*wicketv1.DeletePasskeyResponse, error) {
+	sessionID, err := s.requireStepUp(ctx, requestHeader(ctx))
 	if err != nil {
 		return nil, err
 	}
 
-	id := strings.TrimSpace(req.Msg.GetId())
+	id := strings.TrimSpace(req.GetId())
 	if id == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("passkey id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "passkey id is required")
 	}
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, lookupErr := q.GetPasskeyByPublicID(ctx, id); lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("passkey not found"))
+				return connect.NewError(connect.CodeNotFound, "passkey not found")
 			}
 			return fmt.Errorf("lookup passkey: %w", lookupErr)
 		}
@@ -246,7 +246,7 @@ func (s *Service) DeletePasskey(
 			return fmt.Errorf("count passkeys: %w", countErr)
 		}
 		if count <= 1 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot delete the last remaining passkey"))
+			return connect.NewError(connect.CodeFailedPrecondition, "cannot delete the last remaining passkey")
 		}
 
 		rows, delErr := q.DeletePasskeyByPublicID(ctx, id)
@@ -254,7 +254,7 @@ func (s *Service) DeletePasskey(
 			return fmt.Errorf("delete passkey: %w", delErr)
 		}
 		if rows == 0 {
-			return connect.NewError(connect.CodeNotFound, errors.New("passkey not found"))
+			return connect.NewError(connect.CodeNotFound, "passkey not found")
 		}
 		if delErr := q.DeleteOtherSessions(ctx, sessionID); delErr != nil {
 			return fmt.Errorf("delete other sessions: %w", delErr)
@@ -265,25 +265,25 @@ func (s *Service) DeletePasskey(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
-	return connect.NewResponse(&wicketv1.DeletePasskeyResponse{}), nil
+	return &wicketv1.DeletePasskeyResponse{}, nil
 }
 
 // SignOutEverywhere deletes all sessions except the caller's.
 func (s *Service) SignOutEverywhere(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignOutEverywhereRequest],
-) (*connect.Response[wicketv1.SignOutEverywhereResponse], error) {
-	sessionID, err := s.requireStepUp(ctx, req.Header())
+	_ *wicketv1.SignOutEverywhereRequest,
+) (*wicketv1.SignOutEverywhereResponse, error) {
+	sessionID, err := s.requireStepUp(ctx, requestHeader(ctx))
 	if err != nil {
 		return nil, err
 	}
 	if err = s.store.Writer().DeleteOtherSessions(ctx, sessionID); err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("delete other sessions: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "delete other sessions: %v", err).WithCause(err)
 	}
-	return connect.NewResponse(&wicketv1.SignOutEverywhereResponse{}), nil
+	return &wicketv1.SignOutEverywhereResponse{}, nil
 }
 
 func passkeyToProto(row sqlcgen.Passkey) *wicketv1.Passkey {

@@ -24,7 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -322,6 +323,7 @@ func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messa
 	srv.StartTLS()
 
 	ownerHTTP := m.newOwnerHTTPClient(t)
+	ownerConnect := connect.NewClient(connecthttp.NewTransport(ownerHTTP, baseURL))
 	node := &e2eNode{
 		host:      host,
 		baseURL:   baseURL,
@@ -329,8 +331,8 @@ func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messa
 		app:       app,
 		srv:       srv,
 		httpCli:   ownerHTTP,
-		authCli:   wicketv1connect.NewAuthServiceClient(ownerHTTP, baseURL),
-		clientCli: wicketv1connect.NewClientServiceClient(ownerHTTP, baseURL),
+		authCli:   wicketv1connect.NewAuthServiceClient(ownerConnect),
+		clientCli: wicketv1connect.NewClientServiceClient(ownerConnect),
 		webauthn:  webauthntest.NewAuthenticator(baseURL),
 	}
 
@@ -381,32 +383,32 @@ func (tr *ownerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func (n *e2eNode) completeInitialSetup(t *testing.T, displayName, passkeyName string) *webauthntest.Credential {
 	t.Helper()
 
-	beginResp, err := n.authCli.BeginSetup(t.Context(), connect.NewRequest(&wicketv1.BeginSetupRequest{
+	beginResp, err := n.authCli.BeginSetup(t.Context(), &wicketv1.BeginSetupRequest{
 		Token:       n.app.BootstrapToken,
 		DisplayName: displayName,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("BeginSetup(%s): %v", n.host, err)
 	}
-	if beginResp.Msg.GetIsRecovery() {
+	if beginResp.GetIsRecovery() {
 		t.Fatalf("expected initial setup, got is_recovery=true")
 	}
 
-	credJSON, cred, err := n.webauthn.CreateCredential(beginResp.Msg.GetCreationOptionsJson())
+	credJSON, cred, err := n.webauthn.CreateCredential(beginResp.GetCreationOptionsJson())
 	if err != nil {
 		t.Fatalf("CreateCredential(%s): %v", n.host, err)
 	}
 
-	finishResp, err := n.authCli.FinishSetup(t.Context(), connect.NewRequest(&wicketv1.FinishSetupRequest{
-		ChallengeId:    beginResp.Msg.GetChallengeId(),
+	finishResp, err := n.authCli.FinishSetup(t.Context(), &wicketv1.FinishSetupRequest{
+		ChallengeId:    beginResp.GetChallengeId(),
 		PasskeyName:    passkeyName,
 		CredentialJson: credJSON,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("FinishSetup(%s): %v", n.host, err)
 	}
-	if finishResp.Msg.GetDisplayName() != displayName {
-		t.Fatalf("FinishSetup display_name = %q, want %q", finishResp.Msg.GetDisplayName(), displayName)
+	if finishResp.GetDisplayName() != displayName {
+		t.Fatalf("FinishSetup display_name = %q, want %q", finishResp.GetDisplayName(), displayName)
 	}
 	return cred
 }
@@ -423,9 +425,9 @@ func startEventCollector(t *testing.T, node *e2eNode) *eventCollector {
 
 	beforeCount := node.app.Broker.SubscriberCount()
 	ctx, cancel := context.WithCancel(t.Context())
-	stream, err := node.clientCli.SubscribeEvents(ctx, connect.NewRequest(&wicketv1.SubscribeEventsRequest{
+	stream, err := node.clientCli.SubscribeEvents(ctx, &wicketv1.SubscribeEventsRequest{
 		AfterEventId: 0,
-	}))
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("SubscribeEvents(%s): %v", node.host, err)
@@ -440,15 +442,18 @@ func startEventCollector(t *testing.T, node *e2eNode) *eventCollector {
 	go func() {
 		defer close(ec.done)
 		defer func() { _ = stream.Close() }()
-		for stream.Receive() {
-			msg := stream.Msg()
+		for {
+			msg, recvErr := stream.Receive()
+			if recvErr != nil {
+				ec.err = recvErr
+				return
+			}
 			select {
 			case ec.ch <- msg:
 			case <-ctx.Done():
 				return
 			}
 		}
-		ec.err = stream.Err()
 	}()
 
 	t.Cleanup(func() {
@@ -510,15 +515,15 @@ func TestE2E_SetupProfilePasskeysAndRecovery(t *testing.T) {
 	alice := mesh.addNode(t, "alice.wicket.test")
 
 	// 1. Pre-setup auth status and unauthenticated guard.
-	statusResp, err := alice.authCli.GetAuthStatus(t.Context(), connect.NewRequest(&wicketv1.GetAuthStatusRequest{}))
+	statusResp, err := alice.authCli.GetAuthStatus(t.Context(), &wicketv1.GetAuthStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetAuthStatus before setup: %v", err)
 	}
-	if !statusResp.Msg.GetNeedsSetup() || statusResp.Msg.GetRecoveryAvailable() || statusResp.Msg.GetAuthenticated() {
-		t.Fatalf("unexpected pre-setup status: %+v", statusResp.Msg)
+	if !statusResp.GetNeedsSetup() || statusResp.GetRecoveryAvailable() || statusResp.GetAuthenticated() {
+		t.Fatalf("unexpected pre-setup status: %+v", statusResp)
 	}
 
-	_, err = alice.clientCli.GetProfile(t.Context(), connect.NewRequest(&wicketv1.GetProfileRequest{}))
+	_, err = alice.clientCli.GetProfile(t.Context(), &wicketv1.GetProfileRequest{})
 	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("unauthenticated GetProfile code = %v, want Unauthenticated", connect.CodeOf(err))
 	}
@@ -526,120 +531,120 @@ func TestE2E_SetupProfilePasskeysAndRecovery(t *testing.T) {
 	// 2. First-run bootstrap setup with virtual WebAuthn authenticator.
 	initialCred := alice.completeInitialSetup(t, "Alice", "Laptop Passkey")
 
-	statusResp, err = alice.authCli.GetAuthStatus(t.Context(), connect.NewRequest(&wicketv1.GetAuthStatusRequest{}))
+	statusResp, err = alice.authCli.GetAuthStatus(t.Context(), &wicketv1.GetAuthStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetAuthStatus after setup: %v", err)
 	}
-	if statusResp.Msg.GetNeedsSetup() || statusResp.Msg.GetRecoveryAvailable() || !statusResp.Msg.GetAuthenticated() {
-		t.Fatalf("unexpected post-setup status: %+v", statusResp.Msg)
+	if statusResp.GetNeedsSetup() || statusResp.GetRecoveryAvailable() || !statusResp.GetAuthenticated() {
+		t.Fatalf("unexpected post-setup status: %+v", statusResp)
 	}
 
 	// 3. Logout and passkey login round-trip.
-	if _, err = alice.authCli.Logout(t.Context(), connect.NewRequest(&wicketv1.LogoutRequest{})); err != nil {
+	if _, err = alice.authCli.Logout(t.Context(), &wicketv1.LogoutRequest{}); err != nil {
 		t.Fatalf("Logout: %v", err)
 	}
-	statusResp, err = alice.authCli.GetAuthStatus(t.Context(), connect.NewRequest(&wicketv1.GetAuthStatusRequest{}))
+	statusResp, err = alice.authCli.GetAuthStatus(t.Context(), &wicketv1.GetAuthStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetAuthStatus after logout: %v", err)
 	}
-	if statusResp.Msg.GetAuthenticated() {
+	if statusResp.GetAuthenticated() {
 		t.Fatalf("expected authenticated=false after logout")
 	}
 
-	beginLoginResp, err := alice.authCli.BeginLogin(t.Context(), connect.NewRequest(&wicketv1.BeginLoginRequest{}))
+	beginLoginResp, err := alice.authCli.BeginLogin(t.Context(), &wicketv1.BeginLoginRequest{})
 	if err != nil {
 		t.Fatalf("BeginLogin: %v", err)
 	}
-	assertionJSON, err := alice.webauthn.Assert(beginLoginResp.Msg.GetRequestOptionsJson(), initialCred)
+	assertionJSON, err := alice.webauthn.Assert(beginLoginResp.GetRequestOptionsJson(), initialCred)
 	if err != nil {
 		t.Fatalf("Assert: %v", err)
 	}
-	finishLoginResp, err := alice.authCli.FinishLogin(t.Context(), connect.NewRequest(&wicketv1.FinishLoginRequest{
-		ChallengeId:    beginLoginResp.Msg.GetChallengeId(),
+	finishLoginResp, err := alice.authCli.FinishLogin(t.Context(), &wicketv1.FinishLoginRequest{
+		ChallengeId:    beginLoginResp.GetChallengeId(),
 		CredentialJson: assertionJSON,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
 	}
-	if finishLoginResp.Msg.GetDisplayName() != "Alice" {
-		t.Fatalf("FinishLogin display_name = %q, want Alice", finishLoginResp.Msg.GetDisplayName())
+	if finishLoginResp.GetDisplayName() != "Alice" {
+		t.Fatalf("FinishLogin display_name = %q, want Alice", finishLoginResp.GetDisplayName())
 	}
 
 	// 4. Profile update and passkey management (including last-passkey refusal).
-	profileResp, err := alice.clientCli.GetProfile(t.Context(), connect.NewRequest(&wicketv1.GetProfileRequest{}))
+	profileResp, err := alice.clientCli.GetProfile(t.Context(), &wicketv1.GetProfileRequest{})
 	if err != nil {
 		t.Fatalf("GetProfile: %v", err)
 	}
-	if profileResp.Msg.GetDisplayName() != "Alice" || profileResp.Msg.GetPublicUrl() != alice.baseURL || profileResp.Msg.GetKeyId() == "" {
-		t.Fatalf("unexpected profile: %+v", profileResp.Msg)
+	if profileResp.GetDisplayName() != "Alice" || profileResp.GetPublicUrl() != alice.baseURL || profileResp.GetKeyId() == "" {
+		t.Fatalf("unexpected profile: %+v", profileResp)
 	}
 
-	updateResp, err := alice.clientCli.UpdateDisplayName(t.Context(), connect.NewRequest(&wicketv1.UpdateDisplayNameRequest{
+	updateResp, err := alice.clientCli.UpdateDisplayName(t.Context(), &wicketv1.UpdateDisplayNameRequest{
 		DisplayName: "Alice Rivera",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("UpdateDisplayName: %v", err)
 	}
-	if updateResp.Msg.GetDisplayName() != "Alice Rivera" {
-		t.Fatalf("UpdateDisplayName = %q, want Alice Rivera", updateResp.Msg.GetDisplayName())
+	if updateResp.GetDisplayName() != "Alice Rivera" {
+		t.Fatalf("UpdateDisplayName = %q, want Alice Rivera", updateResp.GetDisplayName())
 	}
 
-	passkeysResp, err := alice.clientCli.ListPasskeys(t.Context(), connect.NewRequest(&wicketv1.ListPasskeysRequest{}))
+	passkeysResp, err := alice.clientCli.ListPasskeys(t.Context(), &wicketv1.ListPasskeysRequest{})
 	if err != nil {
 		t.Fatalf("ListPasskeys: %v", err)
 	}
-	if len(passkeysResp.Msg.GetPasskeys()) != 1 {
-		t.Fatalf("expected 1 passkey, got %d", len(passkeysResp.Msg.GetPasskeys()))
+	if len(passkeysResp.GetPasskeys()) != 1 {
+		t.Fatalf("expected 1 passkey, got %d", len(passkeysResp.GetPasskeys()))
 	}
-	firstPasskeyID := passkeysResp.Msg.GetPasskeys()[0].GetId()
+	firstPasskeyID := passkeysResp.GetPasskeys()[0].GetId()
 
-	_, err = alice.clientCli.DeletePasskey(t.Context(), connect.NewRequest(&wicketv1.DeletePasskeyRequest{
+	_, err = alice.clientCli.DeletePasskey(t.Context(), &wicketv1.DeletePasskeyRequest{
 		Id: firstPasskeyID,
-	}))
+	})
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("DeletePasskey last passkey code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
-	beginAddResp, err := alice.clientCli.BeginAddPasskey(t.Context(), connect.NewRequest(&wicketv1.BeginAddPasskeyRequest{}))
+	beginAddResp, err := alice.clientCli.BeginAddPasskey(t.Context(), &wicketv1.BeginAddPasskeyRequest{})
 	if err != nil {
 		t.Fatalf("BeginAddPasskey: %v", err)
 	}
-	secondCredJSON, secondCred, err := alice.webauthn.CreateCredential(beginAddResp.Msg.GetCreationOptionsJson())
+	secondCredJSON, secondCred, err := alice.webauthn.CreateCredential(beginAddResp.GetCreationOptionsJson())
 	if err != nil {
 		t.Fatalf("CreateCredential second passkey: %v", err)
 	}
-	finishAddResp, err := alice.clientCli.FinishAddPasskey(t.Context(), connect.NewRequest(&wicketv1.FinishAddPasskeyRequest{
-		ChallengeId:    beginAddResp.Msg.GetChallengeId(),
+	finishAddResp, err := alice.clientCli.FinishAddPasskey(t.Context(), &wicketv1.FinishAddPasskeyRequest{
+		ChallengeId:    beginAddResp.GetChallengeId(),
 		Name:           "Phone Passkey",
 		CredentialJson: secondCredJSON,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("FinishAddPasskey: %v", err)
 	}
-	if finishAddResp.Msg.GetPasskey().GetName() != "Phone Passkey" {
-		t.Fatalf("added passkey name = %q, want Phone Passkey", finishAddResp.Msg.GetPasskey().GetName())
+	if finishAddResp.GetPasskey().GetName() != "Phone Passkey" {
+		t.Fatalf("added passkey name = %q, want Phone Passkey", finishAddResp.GetPasskey().GetName())
 	}
 
-	passkeysResp, err = alice.clientCli.ListPasskeys(t.Context(), connect.NewRequest(&wicketv1.ListPasskeysRequest{}))
+	passkeysResp, err = alice.clientCli.ListPasskeys(t.Context(), &wicketv1.ListPasskeysRequest{})
 	if err != nil {
 		t.Fatalf("ListPasskeys after add: %v", err)
 	}
-	if len(passkeysResp.Msg.GetPasskeys()) != 2 {
-		t.Fatalf("expected 2 passkeys, got %d", len(passkeysResp.Msg.GetPasskeys()))
+	if len(passkeysResp.GetPasskeys()) != 2 {
+		t.Fatalf("expected 2 passkeys, got %d", len(passkeysResp.GetPasskeys()))
 	}
 
-	if _, err = alice.clientCli.DeletePasskey(t.Context(), connect.NewRequest(&wicketv1.DeletePasskeyRequest{
+	if _, err = alice.clientCli.DeletePasskey(t.Context(), &wicketv1.DeletePasskeyRequest{
 		Id: firstPasskeyID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("DeletePasskey first passkey: %v", err)
 	}
 
-	passkeysResp, err = alice.clientCli.ListPasskeys(t.Context(), connect.NewRequest(&wicketv1.ListPasskeysRequest{}))
+	passkeysResp, err = alice.clientCli.ListPasskeys(t.Context(), &wicketv1.ListPasskeysRequest{})
 	if err != nil {
 		t.Fatalf("ListPasskeys after delete: %v", err)
 	}
-	if len(passkeysResp.Msg.GetPasskeys()) != 1 {
-		t.Fatalf("expected 1 passkey after delete, got %d", len(passkeysResp.Msg.GetPasskeys()))
+	if len(passkeysResp.GetPasskeys()) != 1 {
+		t.Fatalf("expected 1 passkey after delete, got %d", len(passkeysResp.GetPasskeys()))
 	}
 
 	// 5. Recovery flow via CLI (`wicket recover --data-dir`).
@@ -654,73 +659,74 @@ func TestE2E_SetupProfilePasskeysAndRecovery(t *testing.T) {
 	// Use a fresh client and authenticator to simulate recovering on a new device.
 	recoveredHTTP := mesh.newOwnerHTTPClient(t)
 	t.Cleanup(recoveredHTTP.CloseIdleConnections)
-	recoveredAuth := wicketv1connect.NewAuthServiceClient(recoveredHTTP, alice.baseURL)
-	recoveredClient := wicketv1connect.NewClientServiceClient(recoveredHTTP, alice.baseURL)
+	recoveredConnect := connect.NewClient(connecthttp.NewTransport(recoveredHTTP, alice.baseURL))
+	recoveredAuth := wicketv1connect.NewAuthServiceClient(recoveredConnect)
+	recoveredClient := wicketv1connect.NewClientServiceClient(recoveredConnect)
 	recoveredAuthenticator := webauthntest.NewAuthenticator(alice.baseURL)
 
-	statusResp, err = recoveredAuth.GetAuthStatus(t.Context(), connect.NewRequest(&wicketv1.GetAuthStatusRequest{}))
+	statusResp, err = recoveredAuth.GetAuthStatus(t.Context(), &wicketv1.GetAuthStatusRequest{})
 	if err != nil {
 		t.Fatalf("GetAuthStatus with recovery token: %v", err)
 	}
-	if statusResp.Msg.GetNeedsSetup() || !statusResp.Msg.GetRecoveryAvailable() || statusResp.Msg.GetAuthenticated() {
-		t.Fatalf("unexpected recovery status: %+v", statusResp.Msg)
+	if statusResp.GetNeedsSetup() || !statusResp.GetRecoveryAvailable() || statusResp.GetAuthenticated() {
+		t.Fatalf("unexpected recovery status: %+v", statusResp)
 	}
 
-	beginRecResp, err := recoveredAuth.BeginSetup(t.Context(), connect.NewRequest(&wicketv1.BeginSetupRequest{
+	beginRecResp, err := recoveredAuth.BeginSetup(t.Context(), &wicketv1.BeginSetupRequest{
 		Token: recoveryToken,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("BeginSetup recovery: %v", err)
 	}
-	if !beginRecResp.Msg.GetIsRecovery() {
+	if !beginRecResp.GetIsRecovery() {
 		t.Fatalf("expected is_recovery=true")
 	}
 
-	recCredJSON, _, err := recoveredAuthenticator.CreateCredential(beginRecResp.Msg.GetCreationOptionsJson())
+	recCredJSON, _, err := recoveredAuthenticator.CreateCredential(beginRecResp.GetCreationOptionsJson())
 	if err != nil {
 		t.Fatalf("CreateCredential recovery: %v", err)
 	}
-	finishRecResp, err := recoveredAuth.FinishSetup(t.Context(), connect.NewRequest(&wicketv1.FinishSetupRequest{
-		ChallengeId:    beginRecResp.Msg.GetChallengeId(),
+	finishRecResp, err := recoveredAuth.FinishSetup(t.Context(), &wicketv1.FinishSetupRequest{
+		ChallengeId:    beginRecResp.GetChallengeId(),
 		PasskeyName:    "Recovered Passkey",
 		CredentialJson: recCredJSON,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("FinishSetup recovery: %v", err)
 	}
-	if finishRecResp.Msg.GetDisplayName() != "Alice Rivera" {
-		t.Fatalf("recovery FinishSetup display_name = %q, want Alice Rivera", finishRecResp.Msg.GetDisplayName())
+	if finishRecResp.GetDisplayName() != "Alice Rivera" {
+		t.Fatalf("recovery FinishSetup display_name = %q, want Alice Rivera", finishRecResp.GetDisplayName())
 	}
 
 	// Old session must be invalidated.
-	_, err = alice.clientCli.GetProfile(t.Context(), connect.NewRequest(&wicketv1.GetProfileRequest{}))
+	_, err = alice.clientCli.GetProfile(t.Context(), &wicketv1.GetProfileRequest{})
 	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("old session GetProfile code = %v, want Unauthenticated", connect.CodeOf(err))
 	}
 
 	// Old passkey must no longer be able to log in.
-	oldLoginBegin, err := alice.authCli.BeginLogin(t.Context(), connect.NewRequest(&wicketv1.BeginLoginRequest{}))
+	oldLoginBegin, err := alice.authCli.BeginLogin(t.Context(), &wicketv1.BeginLoginRequest{})
 	if err != nil {
 		t.Fatalf("BeginLogin after recovery: %v", err)
 	}
-	oldAssertion, err := alice.webauthn.Assert(oldLoginBegin.Msg.GetRequestOptionsJson(), secondCred)
+	oldAssertion, err := alice.webauthn.Assert(oldLoginBegin.GetRequestOptionsJson(), secondCred)
 	if err != nil {
 		t.Fatalf("Assert old credential: %v", err)
 	}
-	if _, err = alice.authCli.FinishLogin(t.Context(), connect.NewRequest(&wicketv1.FinishLoginRequest{
-		ChallengeId:    oldLoginBegin.Msg.GetChallengeId(),
+	if _, err = alice.authCli.FinishLogin(t.Context(), &wicketv1.FinishLoginRequest{
+		ChallengeId:    oldLoginBegin.GetChallengeId(),
 		CredentialJson: oldAssertion,
-	})); err == nil {
+	}); err == nil {
 		t.Fatalf("expected FinishLogin with old passkey to fail after recovery")
 	}
 
 	// New session works and preserves display_name.
-	newProfile, err := recoveredClient.GetProfile(t.Context(), connect.NewRequest(&wicketv1.GetProfileRequest{}))
+	newProfile, err := recoveredClient.GetProfile(t.Context(), &wicketv1.GetProfileRequest{})
 	if err != nil {
 		t.Fatalf("recovered GetProfile: %v", err)
 	}
-	if newProfile.Msg.GetDisplayName() != "Alice Rivera" {
-		t.Fatalf("recovered display_name = %q, want Alice Rivera", newProfile.Msg.GetDisplayName())
+	if newProfile.GetDisplayName() != "Alice Rivera" {
+		t.Fatalf("recovered display_name = %q, want Alice Rivera", newProfile.GetDisplayName())
 	}
 }
 
@@ -751,29 +757,29 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	bobEvents := startEventCollector(t, bob)
 
 	// 1. Invite creation, listing, and revocation.
-	unusedInv, err := alice.clientCli.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	unusedInv, err := alice.clientCli.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: "Unused Invite",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateInvite unused: %v", err)
 	}
-	listInvResp, err := alice.clientCli.ListInvites(t.Context(), connect.NewRequest(&wicketv1.ListInvitesRequest{}))
+	listInvResp, err := alice.clientCli.ListInvites(t.Context(), &wicketv1.ListInvitesRequest{})
 	if err != nil {
 		t.Fatalf("ListInvites: %v", err)
 	}
-	if len(listInvResp.Msg.GetInvites()) != 1 || listInvResp.Msg.GetInvites()[0].GetId() != unusedInv.Msg.GetInvite().GetId() {
-		t.Fatalf("unexpected ListInvites: %+v", listInvResp.Msg.GetInvites())
+	if len(listInvResp.GetInvites()) != 1 || listInvResp.GetInvites()[0].GetId() != unusedInv.GetInvite().GetId() {
+		t.Fatalf("unexpected ListInvites: %+v", listInvResp.GetInvites())
 	}
-	if _, err = alice.clientCli.RevokeInvite(t.Context(), connect.NewRequest(&wicketv1.RevokeInviteRequest{
-		Id: unusedInv.Msg.GetInvite().GetId(),
-	})); err != nil {
+	if _, err = alice.clientCli.RevokeInvite(t.Context(), &wicketv1.RevokeInviteRequest{
+		Id: unusedInv.GetInvite().GetId(),
+	}); err != nil {
 		t.Fatalf("RevokeInvite: %v", err)
 	}
 
 	// 2. Out-of-band invite linking and GET /invite static copy page check.
-	invResp, err := alice.clientCli.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	invResp, err := alice.clientCli.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: "For Bob",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateInvite for Bob: %v", err)
 	}
@@ -795,15 +801,15 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 		t.Fatalf("GET /invite status=%d, missing invite page markup", inviteHTTPResp.StatusCode)
 	}
 
-	redeemResp, err := bob.clientCli.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: invResp.Msg.GetInviteUrl(),
-	}))
+	redeemResp, err := bob.clientCli.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: invResp.GetInviteUrl(),
+	})
 	if err != nil {
 		t.Fatalf("Bob RedeemInvite: %v", err)
 	}
-	bobConvID := redeemResp.Msg.GetConversationId()
-	if bobConvID == "" || redeemResp.Msg.GetContact().GetDisplayName() != "Alice" {
-		t.Fatalf("unexpected RedeemInvite response: %+v", redeemResp.Msg)
+	bobConvID := redeemResp.GetConversationId()
+	if bobConvID == "" || redeemResp.GetContact().GetDisplayName() != "Alice" {
+		t.Fatalf("unexpected RedeemInvite response: %+v", redeemResp)
 	}
 
 	aliceContactEv := aliceEvents.waitFor(t, "Alice ContactAdded", func(ev *wicketv1.SubscribeEventsResponse) bool {
@@ -822,14 +828,14 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	}
 
 	// 3. 1-on-1 messaging and live delivery.
-	send1, err := alice.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	send1, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceConvID,
 		Body:           "Hello Bob!",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendMessage 1: %v", err)
 	}
-	msg1ID := send1.Msg.GetMessage().GetId()
+	msg1ID := send1.GetMessage().GetId()
 
 	bobEvents.waitFor(t, "Bob receives Hello Bob!", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		mc := ev.GetMessageCreated()
@@ -840,14 +846,14 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 		return sc != nil && sc.GetMessageId() == msg1ID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
 	})
 
-	send2, err := bob.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	send2, err := bob.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobConvID,
 		Body:           "Hi Alice!",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob SendMessage reply: %v", err)
 	}
-	msg2ID := send2.Msg.GetMessage().GetId()
+	msg2ID := send2.GetMessage().GetId()
 
 	aliceEvents.waitFor(t, "Alice receives Hi Alice!", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		mc := ev.GetMessageCreated()
@@ -860,14 +866,14 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 
 	// Send two more messages to exercise ListConversations and ListMessages pagination.
 	for _, body := range []string{"Message 3", "Message 4"} {
-		sent, sendErr := alice.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		sent, sendErr := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: aliceConvID,
 			Body:           body,
-		}))
+		})
 		if sendErr != nil {
 			t.Fatalf("Alice SendMessage %q: %v", body, sendErr)
 		}
-		sentID := sent.Msg.GetMessage().GetId()
+		sentID := sent.GetMessage().GetId()
 		aliceEvents.waitFor(t, "Alice "+body+" SENT", func(ev *wicketv1.SubscribeEventsResponse) bool {
 			sc := ev.GetMessageStatusChanged()
 			return sc != nil && sc.GetMessageId() == sentID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
@@ -878,69 +884,69 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 		})
 	}
 
-	convsResp, err := bob.clientCli.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	convsResp, err := bob.clientCli.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("Bob ListConversations: %v", err)
 	}
-	if len(convsResp.Msg.GetConversations()) != 1 || convsResp.Msg.GetConversations()[0].GetLastMessage().GetBody() != "Message 4" {
-		t.Fatalf("unexpected Bob conversations: %+v", convsResp.Msg.GetConversations())
+	if len(convsResp.GetConversations()) != 1 || convsResp.GetConversations()[0].GetLastMessage().GetBody() != "Message 4" {
+		t.Fatalf("unexpected Bob conversations: %+v", convsResp.GetConversations())
 	}
 
-	page1, err := bob.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	page1, err := bob.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: bobConvID,
 		Limit:          2,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages page 1: %v", err)
 	}
-	if len(page1.Msg.GetMessages()) != 2 || !page1.Msg.GetHasMore() {
-		t.Fatalf("page 1 len=%d has_more=%v, want len=2 has_more=true", len(page1.Msg.GetMessages()), page1.Msg.GetHasMore())
+	if len(page1.GetMessages()) != 2 || !page1.GetHasMore() {
+		t.Fatalf("page 1 len=%d has_more=%v, want len=2 has_more=true", len(page1.GetMessages()), page1.GetHasMore())
 	}
-	if page1.Msg.GetMessages()[0].GetBody() != "Message 4" || page1.Msg.GetMessages()[1].GetBody() != "Message 3" {
-		t.Fatalf("unexpected page 1 bodies: %q, %q", page1.Msg.GetMessages()[0].GetBody(), page1.Msg.GetMessages()[1].GetBody())
+	if page1.GetMessages()[0].GetBody() != "Message 4" || page1.GetMessages()[1].GetBody() != "Message 3" {
+		t.Fatalf("unexpected page 1 bodies: %q, %q", page1.GetMessages()[0].GetBody(), page1.GetMessages()[1].GetBody())
 	}
 
-	page2, err := bob.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	page2, err := bob.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: bobConvID,
-		BeforeId:       page1.Msg.GetMessages()[1].GetId(),
+		BeforeId:       page1.GetMessages()[1].GetId(),
 		Limit:          2,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages page 2: %v", err)
 	}
-	if len(page2.Msg.GetMessages()) != 2 || page2.Msg.GetHasMore() {
-		t.Fatalf("page 2 len=%d has_more=%v, want len=2 has_more=false", len(page2.Msg.GetMessages()), page2.Msg.GetHasMore())
+	if len(page2.GetMessages()) != 2 || page2.GetHasMore() {
+		t.Fatalf("page 2 len=%d has_more=%v, want len=2 has_more=false", len(page2.GetMessages()), page2.GetHasMore())
 	}
-	if page2.Msg.GetMessages()[0].GetBody() != "Hi Alice!" || page2.Msg.GetMessages()[1].GetBody() != "Hello Bob!" {
-		t.Fatalf("unexpected page 2 bodies: %q, %q", page2.Msg.GetMessages()[0].GetBody(), page2.Msg.GetMessages()[1].GetBody())
+	if page2.GetMessages()[0].GetBody() != "Hi Alice!" || page2.GetMessages()[1].GetBody() != "Hello Bob!" {
+		t.Fatalf("unexpected page 2 bodies: %q, %q", page2.GetMessages()[0].GetBody(), page2.GetMessages()[1].GetBody())
 	}
 
 	// 4. Offline retry: Bob goes offline, Alice sends a message, stays pending, then delivers on reconnect.
 	mesh.SetOffline(bob.host, true)
 
-	offlineSend, err := alice.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	offlineSend, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceConvID,
 		Body:           "Offline delivery test",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendMessage while Bob offline: %v", err)
 	}
-	offlineMsgID := offlineSend.Msg.GetMessage().GetId()
+	offlineMsgID := offlineSend.GetMessage().GetId()
 
 	waitUntil(t, "at least one offline delivery attempt", func() bool {
 		return mesh.OfflineAttempts(bob.host) >= 1
 	})
 
-	aliceMsgs, err := alice.clientCli.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	aliceMsgs, err := alice.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: aliceConvID,
 		Limit:          1,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice ListMessages while offline: %v", err)
 	}
-	if aliceMsgs.Msg.GetMessages()[0].GetId() != offlineMsgID ||
-		aliceMsgs.Msg.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING {
-		t.Fatalf("expected offline message to remain PENDING, got %+v", aliceMsgs.Msg.GetMessages()[0])
+	if aliceMsgs.GetMessages()[0].GetId() != offlineMsgID ||
+		aliceMsgs.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_PENDING {
+		t.Fatalf("expected offline message to remain PENDING, got %+v", aliceMsgs.GetMessages()[0])
 	}
 
 	mesh.SetOffline(bob.host, false)
@@ -955,48 +961,48 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	})
 
 	// 5. Permanent failure after contact removal -> FAILED -> manual RetryMessage after re-linking.
-	bobContacts, err := bob.clientCli.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	bobContacts, err := bob.clientCli.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("Bob ListContacts: %v", err)
 	}
-	if len(bobContacts.Msg.GetContacts()) != 1 {
-		t.Fatalf("expected 1 contact for Bob, got %d", len(bobContacts.Msg.GetContacts()))
+	if len(bobContacts.GetContacts()) != 1 {
+		t.Fatalf("expected 1 contact for Bob, got %d", len(bobContacts.GetContacts()))
 	}
-	if _, err = bob.clientCli.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
-		Id: bobContacts.Msg.GetContacts()[0].GetId(),
-	})); err != nil {
+	if _, err = bob.clientCli.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
+		Id: bobContacts.GetContacts()[0].GetId(),
+	}); err != nil {
 		t.Fatalf("Bob RemoveContact: %v", err)
 	}
 
-	failSend, err := alice.clientCli.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	failSend, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceConvID,
 		Body:           "Retry after relink",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice SendMessage after Bob removed contact: %v", err)
 	}
-	failMsgID := failSend.Msg.GetMessage().GetId()
+	failMsgID := failSend.GetMessage().GetId()
 
 	aliceEvents.waitFor(t, "Alice message FAILED permanently", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		sc := ev.GetMessageStatusChanged()
 		return sc != nil && sc.GetMessageId() == failMsgID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
 	})
 
-	relinkInv, err := alice.clientCli.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	relinkInv, err := alice.clientCli.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: "Relink Bob",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateInvite relink: %v", err)
 	}
-	if _, err = bob.clientCli.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: relinkInv.Msg.GetInviteUrl(),
-	})); err != nil {
+	if _, err = bob.clientCli.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: relinkInv.GetInviteUrl(),
+	}); err != nil {
 		t.Fatalf("Bob RedeemInvite relink: %v", err)
 	}
 
-	if _, err = alice.clientCli.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	if _, err = alice.clientCli.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: failMsgID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Alice RetryMessage: %v", err)
 	}
 

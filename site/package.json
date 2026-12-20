@@ -18,7 +18,7 @@
     "@astrojs/markdown-satteri": "^0.5.0",
     "@biomejs/biome": "^2.6.11",
     "pagefind": "^1.6.0",
-    "typescript": "^5.9.3"
+    "typescript": "^6.0.3"
   },
   "overrides": {
     "css-what": "^8.1.0"

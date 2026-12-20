@@ -16,7 +16,6 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -736,7 +735,7 @@ func (w *Worker) SignedPeerCall(
 	procedure string,
 	reqMsg proto.Message,
 	respMsg proto.Message,
-	call func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*connect.Response[wicketv1.SignedEnvelope], error),
+	call func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
 ) error {
 	signedReq, err := w.coder.SignMessage(
 		procedure,
@@ -761,12 +760,11 @@ func (w *Worker) SignedPeerCall(
 		return fmt.Errorf("create peer client: %w", err)
 	}
 
-	rpcResp, err := call(remoteClient, signedReq)
+	respEnv, err := call(remoteClient, signedReq)
 	if err != nil {
 		return err
 	}
 
-	respEnv := rpcResp.Msg
 	if respEnv == nil {
 		return Permanent(fmt.Errorf("%w: peer returned empty signed response", peerclient.ErrInvalidResponse))
 	}
