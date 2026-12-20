@@ -109,5 +109,6 @@ Not relevant: one outbound request per contact per migration.
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
+- `group-chat-security-hardening`: `GetServerKey` URL binding, `peers.base_url`, `group_pending_peers`, and `control_outbox.rpc_type` CHECK constraint. Agreed: ordered (`group-chat-security-hardening` ships first on `feat/group-chat`).
 - `group-chat`: `PeerService`, `peers.base_url`, and outbound control queue. Agreed: accepted with a note (`group-chat` adds `control_outbox`, which this plan can reuse; this plan must also cover `peers.is_contact = 0` group-only peers).
 - `group-sync`: `peers.base_url` resolution when a peer moved domains while the local server was offline. Agreed: to be settled during grilling.
