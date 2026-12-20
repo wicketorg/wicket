@@ -520,14 +520,16 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 	currentMs.Store(currentMs.Load() + 100)
 	w.Wake()
 
-	waitUntil(t, materialized.Load, "pending peer promoted and materialized")
-
-	if _, lookupErr := st.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  remoteKeyID,
-	}); !errors.Is(lookupErr, sql.ErrNoRows) {
-		t.Fatalf("promoted pending peer row should be deleted, err=%v", lookupErr)
-	}
+	waitUntil(t, func() bool {
+		if !materialized.Load() {
+			return false
+		}
+		_, lookupErr := st.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
+			ConversationID: conv.ID,
+			ExpectedKeyID:  remoteKeyID,
+		})
+		return errors.Is(lookupErr, sql.ErrNoRows)
+	}, "pending peer promoted, materialized, and committed")
 	promoted, err := st.Reader().GetPeerByBaseURL(t.Context(), "https://stage1.example.com")
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL promoted: %v", err)
