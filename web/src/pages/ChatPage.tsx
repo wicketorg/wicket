@@ -21,7 +21,7 @@ import {
 import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { GroupMembersPanel } from "../components/GroupMembersPanel";
-import { BackIcon, GroupIcon, SendIcon } from "../components/Icons";
+import { BackIcon, CloseIcon, GroupIcon, SendIcon } from "../components/Icons";
 import {
   type ListContactsResponse,
   type ListConversationsResponse,
@@ -57,21 +57,19 @@ interface OpenMessageMenu {
 function MessageActionPopover({
   anchorX,
   anchorY,
-  detailsExpanded,
   canRetry,
   isRetrying,
   retryDisabled,
-  onToggleDetails,
+  onOpenDetails,
   onRetry,
   onClose,
 }: {
   anchorX: number;
   anchorY: number;
-  detailsExpanded: boolean;
   canRetry: boolean;
   isRetrying: boolean;
   retryDisabled: boolean;
-  onToggleDetails: () => void;
+  onOpenDetails: () => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
@@ -115,12 +113,12 @@ function MessageActionPopover({
         type="button"
         role="menuitem"
         onClick={() => {
-          onToggleDetails();
+          onOpenDetails();
           onClose();
         }}
         className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
       >
-        {detailsExpanded ? "Hide delivery details" : "Delivery details"}
+        Delivery details
       </button>
       {canRetry ? (
         <button
@@ -174,92 +172,172 @@ function formatGroupDeliveryLabel(msg: Message): string | null {
   return "Delivered";
 }
 
-function MessageDeliveriesDetails({
+function MessageDeliveriesDialog({
   messageId,
+  canRetry,
+  isRetrying,
+  retryDisabled,
+  onRetry,
   onClose,
 }: {
   messageId: string;
+  canRetry: boolean;
+  isRetrying: boolean;
+  retryDisabled: boolean;
+  onRetry: () => void;
   onClose: () => void;
 }) {
   const { client } = useWicketClients();
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const deliveriesQuery = useQuery({
     queryKey: queryKeys.messageDeliveries(messageId),
     queryFn: () => client.getMessageDeliveries({ messageId }),
   });
 
+  useEffect(() => {
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    closeButtonRef.current?.focus();
+
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (previouslyFocused && document.contains(previouslyFocused)) {
+        previouslyFocused.focus();
+      }
+    };
+  }, [onClose]);
+
   return (
-    <div className="mt-1.5 w-full max-w-[85%] rounded-xl border border-wk-line bg-wk-side px-3 py-2 text-xs sm:max-w-[75%]">
-      <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="font-medium text-wk-muted">Delivery details</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md px-1.5 py-0.5 text-xs font-medium text-wk-muted transition-colors hover:bg-wk-raised hover:text-wk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
-        >
-          Hide
-        </button>
-      </div>
-      {deliveriesQuery.isLoading ? (
-        <p role="status" className="text-wk-muted">
-          Loading delivery details…
-        </p>
-      ) : deliveriesQuery.isError ? (
-        <p role="alert" className="text-red-700 dark:text-red-400">
-          {formatConnectError(
-            deliveriesQuery.error,
-            "Could not load delivery details.",
-          )}
-        </p>
-      ) : (deliveriesQuery.data?.deliveries ?? []).length === 0 ? (
-        <p className="text-wk-muted">No recipient details yet.</p>
-      ) : (
-        <ul aria-label="Delivery details" className="space-y-1.5">
-          {(deliveriesQuery.data?.deliveries ?? []).map((delivery) => {
-            const host = formatServerHost(delivery.baseUrl);
-            const statusLabel =
-              formatMessageStatus(delivery.status) ?? "Unknown";
-            const isDeliveryFailed = delivery.status === MessageStatus.FAILED;
-            return (
-              <li key={delivery.peerId} className="space-y-0.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="min-w-0 truncate text-wk-text">
-                    <span className="font-medium">
-                      {delivery.displayName || "Unknown"}
-                    </span>
-                    {host ? (
-                      <>
-                        {" "}
-                        <span
-                          translate="no"
-                          className="font-mono text-wk-muted"
-                        >
-                          {host}
-                        </span>
-                      </>
-                    ) : null}
-                  </span>
-                  <span
-                    className={
-                      isDeliveryFailed
-                        ? "shrink-0 font-medium text-red-700 dark:text-red-400"
-                        : delivery.status === MessageStatus.PENDING
-                          ? "shrink-0 font-medium text-amber-700 dark:text-amber-400"
-                          : "shrink-0 font-medium text-wk-accent-text"
-                    }
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
+        onClick={onClose}
+        className="fixed inset-0 bg-black/40"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delivery-details-title"
+        className="relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-wk-line bg-wk-bg shadow-xl"
+      >
+        <div className="flex items-center justify-between border-b border-wk-line px-4 py-3">
+          <h2
+            id="delivery-details-title"
+            className="text-base font-semibold text-wk-text"
+          >
+            Delivery details
+          </h2>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-wk-muted transition-colors hover:bg-wk-raised hover:text-wk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
+          >
+            <CloseIcon />
+          </button>
+        </div>
+
+        <div className="overflow-y-auto px-4 py-3 text-xs">
+          {deliveriesQuery.isLoading ? (
+            <p role="status" className="py-4 text-center text-wk-muted">
+              Loading delivery details…
+            </p>
+          ) : deliveriesQuery.isError ? (
+            <p role="alert" className="text-red-700 dark:text-red-400">
+              {formatConnectError(
+                deliveriesQuery.error,
+                "Could not load delivery details.",
+              )}
+            </p>
+          ) : (deliveriesQuery.data?.deliveries ?? []).length === 0 ? (
+            <p className="py-4 text-center text-wk-muted">
+              No recipient details yet.
+            </p>
+          ) : (
+            <ul aria-label="Delivery details" className="space-y-2.5">
+              {(deliveriesQuery.data?.deliveries ?? []).map((delivery) => {
+                const host = formatServerHost(delivery.baseUrl);
+                const statusLabel =
+                  formatMessageStatus(delivery.status) ?? "Unknown";
+                const isDeliveryFailed =
+                  delivery.status === MessageStatus.FAILED;
+                return (
+                  <li
+                    key={delivery.peerId}
+                    className="space-y-0.5 rounded-xl border border-wk-line bg-wk-side px-3 py-2"
                   >
-                    {statusLabel}
-                  </span>
-                </div>
-                {delivery.errorMessage ? (
-                  <p className="text-red-700 dark:text-red-400">
-                    {delivery.errorMessage}
-                  </p>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0 truncate text-wk-text">
+                        <span className="font-medium">
+                          {delivery.displayName || "Unknown"}
+                        </span>
+                        {host ? (
+                          <>
+                            {" "}
+                            <span
+                              translate="no"
+                              className="font-mono text-wk-muted"
+                            >
+                              {host}
+                            </span>
+                          </>
+                        ) : null}
+                      </span>
+                      <span
+                        className={
+                          isDeliveryFailed
+                            ? "shrink-0 font-medium text-red-700 dark:text-red-400"
+                            : delivery.status === MessageStatus.PENDING
+                              ? "shrink-0 font-medium text-amber-700 dark:text-amber-400"
+                              : "shrink-0 font-medium text-wk-accent-text"
+                        }
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+                    {delivery.errorMessage ? (
+                      <p className="text-red-700 dark:text-red-400">
+                        {delivery.errorMessage}
+                      </p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-wk-line px-4 py-3">
+          {canRetry ? (
+            <button
+              type="button"
+              disabled={retryDisabled}
+              onClick={onRetry}
+              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 px-4 py-2 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-60 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50 dark:focus-visible:ring-red-400"
+            >
+              {isRetrying ? "Retrying…" : "Retry failed"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
+          >
+            Done
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -277,9 +355,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [sendError, setSendError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
-  const [expandedDeliveryIds, setExpandedDeliveryIds] = useState<
-    Record<string, boolean>
-  >({});
+  const [detailsMessageId, setDetailsMessageId] = useState<string | null>(null);
   const [openMenu, setOpenMenu] = useState<OpenMessageMenu | null>(null);
   const lastTapRef = useRef<{ messageId: string; at: number } | null>(null);
 
@@ -521,13 +597,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       setRetryError(formatConnectError(err, "Could not retry message."));
     },
   });
-
-  const toggleDeliveryDetails = (messageId: string) => {
-    setExpandedDeliveryIds((prev) => ({
-      ...prev,
-      [messageId]: !prev[messageId],
-    }));
-  };
 
   const byteLength = useMemo(() => getUtf8ByteLength(draft), [draft]);
   const isOverLimit = byteLength > MAX_MESSAGE_BYTES;
@@ -780,9 +849,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                     retryMutation.variables === msg.id;
                   const canInspectDeliveries =
                     isOutgoing && isGroup && (hasGroupCounts || isFailed);
-                  const deliveryDetailsExpanded = Boolean(
-                    expandedDeliveryIds[msg.id],
-                  );
                   const showStatus =
                     Boolean(statusLabel) &&
                     (isLastInRun ||
@@ -892,13 +958,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         </div>
                       ) : null}
 
-                      {canInspectDeliveries && deliveryDetailsExpanded ? (
-                        <MessageDeliveriesDetails
-                          messageId={msg.id}
-                          onClose={() => toggleDeliveryDetails(msg.id)}
-                        />
-                      ) : null}
-
                       {isFailed && msg.errorMessage && !isGroup ? (
                         <p className="mt-0.5 max-w-[85%] text-right text-xs text-red-700 dark:text-red-400">
                           {msg.errorMessage}
@@ -1006,16 +1065,39 @@ function ChatThread({ conversationId }: { conversationId: string }) {
               <MessageActionPopover
                 anchorX={openMenu.x}
                 anchorY={openMenu.y}
-                detailsExpanded={Boolean(expandedDeliveryIds[targetMsg.id])}
                 canRetry={targetFailed && !isLeft}
                 isRetrying={
                   retryMutation.isPending &&
                   retryMutation.variables === targetMsg.id
                 }
                 retryDisabled={retryMutation.isPending}
-                onToggleDetails={() => toggleDeliveryDetails(targetMsg.id)}
+                onOpenDetails={() => setDetailsMessageId(targetMsg.id)}
                 onRetry={() => retryMutation.mutate(targetMsg.id)}
                 onClose={() => setOpenMenu(null)}
+              />
+            );
+          })()
+        : null}
+
+      {detailsMessageId
+        ? (() => {
+            const targetMsg = messages.find((m) => m.id === detailsMessageId);
+            const targetFailed =
+              Boolean(targetMsg) &&
+              targetMsg?.direction === MessageDirection.OUTGOING &&
+              (targetMsg.status === MessageStatus.FAILED ||
+                (isGroup && targetMsg.failedCount > 0));
+            return (
+              <MessageDeliveriesDialog
+                messageId={detailsMessageId}
+                canRetry={targetFailed && !isLeft}
+                isRetrying={
+                  retryMutation.isPending &&
+                  retryMutation.variables === detailsMessageId
+                }
+                retryDisabled={retryMutation.isPending}
+                onRetry={() => retryMutation.mutate(detailsMessageId)}
+                onClose={() => setDetailsMessageId(null)}
               />
             );
           })()

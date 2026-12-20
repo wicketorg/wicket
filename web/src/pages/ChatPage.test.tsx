@@ -1017,7 +1017,7 @@ describe("ChatPage", () => {
       screen.queryByRole("menu", { name: "Message actions" }),
     ).not.toBeInTheDocument();
 
-    // Expand delivery details via message popover menu (double-click)
+    // Open delivery details modal via message popover menu (double-click)
     const partialBubble = screen.getByText("Heading out now");
     const partialItem = partialBubble.closest("li") as HTMLElement;
     await user.dblClick(partialBubble);
@@ -1030,17 +1030,22 @@ describe("ChatPage", () => {
     expect(client.getMessageDeliveries).toHaveBeenCalledWith({
       messageId: "msg-out-partial",
     });
+    const detailsDialog = await screen.findByRole("dialog", {
+      name: "Delivery details",
+    });
     expect(
-      await within(partialItem).findByText("Server unreachable"),
+      await within(detailsDialog).findByText("Server unreachable"),
     ).toBeInTheDocument();
     expect(
-      within(partialItem).getByText("sam.example.com"),
+      within(detailsDialog).getByText("sam.example.com"),
     ).toBeInTheDocument();
 
-    // Hide delivery details inline
-    await user.click(within(partialItem).getByRole("button", { name: "Hide" }));
+    // Close delivery details modal
+    await user.click(
+      within(detailsDialog).getByRole("button", { name: "Close" }),
+    );
     expect(
-      within(partialItem).queryByText("Server unreachable"),
+      screen.queryByRole("dialog", { name: "Delivery details" }),
     ).not.toBeInTheDocument();
 
     // Retry button works even while pendingCount > 0
