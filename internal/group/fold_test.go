@@ -6,9 +6,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/internal/group"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/group"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 func mustMarshalProof(t *testing.T, proof *wicketv1.GroupInviteProof) []byte {

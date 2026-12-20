@@ -1,4 +1,8 @@
-# Use group chat
+---
+title: Use group chat
+description: Create groups, invite contacts, manage owners and admins, send direct message requests, and block group-only peers.
+order: 6
+---
 
 A group connects up to 50 Wicket servers directly. Each person stays on their own server, and you must link a contact 1-on-1 before you can invite them to a group.
 

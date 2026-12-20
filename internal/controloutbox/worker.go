@@ -19,13 +19,13 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/nameutil"
-	"github.com/wicketchat/wicket/internal/peerclient"
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/nameutil"
+	"github.com/wicketorg/wicket/internal/peerclient"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 const (

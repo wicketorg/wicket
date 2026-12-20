@@ -10,11 +10,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/events"
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole string, leftAt sql.NullInt64, peerIDs []int64, nowMs int64) sqlcgen.Conversation {

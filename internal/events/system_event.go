@@ -4,7 +4,7 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 )
 
 type systemEventJSON struct {

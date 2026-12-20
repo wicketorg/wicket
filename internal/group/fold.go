@@ -11,10 +11,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/internal/nameutil"
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/nameutil"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 const (

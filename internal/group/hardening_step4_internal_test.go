@@ -8,12 +8,12 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/internal/controloutbox"
-	"github.com/wicketchat/wicket/internal/peer"
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/controloutbox"
+	"github.com/wicketorg/wicket/internal/peer"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 func TestDeliverGroupEventAndInviteTasksDropStaleRows(t *testing.T) {

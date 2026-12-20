@@ -14,12 +14,12 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/events"
-	"github.com/wicketchat/wicket/internal/group"
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/group"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 // setupThreePeerSharedGroup creates a 3-node mesh (Alice, Bob, Charlie) where

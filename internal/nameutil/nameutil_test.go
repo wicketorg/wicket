@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/wicketchat/wicket/internal/nameutil"
+	"github.com/wicketorg/wicket/internal/nameutil"
 )
 
 func TestSanitizeNormalizesAndStripsControls(t *testing.T) {

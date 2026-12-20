@@ -10,7 +10,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/wicketchat/wicket/internal/peerclient"
+	"github.com/wicketorg/wicket/internal/peerclient"
 )
 
 func TestIsPermanentPeerError(t *testing.T) {

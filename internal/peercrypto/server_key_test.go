@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wicketchat/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peercrypto"
 )
 
 func TestServerKeyProofSignAndVerify(t *testing.T) {

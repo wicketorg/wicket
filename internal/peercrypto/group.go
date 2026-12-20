@@ -13,7 +13,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 )
 
 const (
