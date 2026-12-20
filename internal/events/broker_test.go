@@ -476,7 +476,8 @@ func TestSubscribeEventsPrunedAfterEmptyTableStart(t *testing.T) {
 
 	waitForSubscriberCount(t, broker, 1)
 
-	// Insert events directly without notifying broker yet, then prune early events so MinID > 1.
+	// Insert and prune in one transaction so the subscriber never sees the
+	// events before the prune.
 	now := time.Now()
 	oldMs := now.Add(-48 * time.Hour).UnixMilli()
 	recentMs := now.UnixMilli()
@@ -485,27 +486,30 @@ func TestSubscribeEventsPrunedAfterEmptyTableStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("events.Encode: %v", err)
 	}
-	for i := range 4 {
-		ts := oldMs + int64(i)
-		if i >= 2 {
-			ts = recentMs + int64(i)
+	var pruned int64
+	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		for i := range 4 {
+			ts := oldMs + int64(i)
+			if i >= 2 {
+				ts = recentMs + int64(i)
+			}
+			if _, insertErr := q.InsertEvent(t.Context(), sqlcgen.InsertEventParams{
+				EventType: eventType,
+				Payload:   payload,
+				CreatedAt: ts,
+			}); insertErr != nil {
+				return insertErr
+			}
 		}
-		if _, insertErr := st.Writer().InsertEvent(t.Context(), sqlcgen.InsertEventParams{
-			EventType: eventType,
-			Payload:   payload,
-			CreatedAt: ts,
-		}); insertErr != nil {
-			t.Fatalf("InsertEvent %d: %v", i, insertErr)
-		}
-	}
-
-	pruned, err := st.PruneEvents(t.Context(), store.PruneConfig{
-		MaxAge:  24 * time.Hour,
-		MinKeep: 2,
-		Now:     func() time.Time { return now },
+		var pruneErr error
+		pruned, pruneErr = q.PruneEventsBefore(t.Context(), sqlcgen.PruneEventsBeforeParams{
+			CreatedAt: now.Add(-24 * time.Hour).UnixMilli(),
+			Limit:     2,
+		})
+		return pruneErr
 	})
 	if err != nil {
-		t.Fatalf("PruneEvents: %v", err)
+		t.Fatalf("insert and prune: %v", err)
 	}
 	if pruned != 2 {
 		t.Fatalf("pruned = %d, want 2", pruned)

@@ -6,3 +6,7 @@ description = "Test fixture: a fake base64 string, not a secret"
 condition = "AND"
 paths = ['''^internal/peercrypto/invite_test\.go$''']
 regexes = ['''^abcd\+efg/hij$''']
+
+[[allowlists]]
+description = "Signing algorithm identifier, not a secret"
+regexes = ['''^mldsa65-ed25519-v1$''']

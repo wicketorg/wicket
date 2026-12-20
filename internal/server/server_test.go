@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"github.com/wicketchat/wicket/internal/server"
 	"github.com/wicketchat/wicket/internal/store"
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	"github.com/wicketchat/wicket/web"
 )
 
 type pipeListener struct {
@@ -280,6 +282,9 @@ func TestHTTPRoutesInviteHealthzSPAAndRPCIsolation(t *testing.T) {
 	})
 
 	t.Run("Embedded web.DistFS serves default index.html", func(t *testing.T) {
+		if _, err := fs.Stat(web.DistFS, "dist/index.html"); err != nil {
+			t.Skip("dist/index.html not built")
+		}
 		defaultApp, err := server.NewApp(t.Context(), server.AppConfig{
 			DataDir:   t.TempDir(),
 			PublicURL: "https://bob.example.com",
