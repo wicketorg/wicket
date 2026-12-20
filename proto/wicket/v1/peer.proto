@@ -96,6 +96,7 @@ message GroupInviteProof {
   string invitee_key_id = 6;
   int64 expires_at_unix_ms = 7;
   bytes signature = 8; // domain-separated admin signature over canonical proof fields
+  int64 issued_at_unix_ms = 9;
 }
 
 message DeliverGroupInviteRequest {

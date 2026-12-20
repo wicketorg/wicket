@@ -46,6 +46,7 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 		InviterKeyId:   "alice-key",
 		InviteeBaseUrl: "https://bob.example.com",
 		InviteeKeyId:   "bob-key",
+		IssuedAtUnixMs: 1100,
 	})
 
 	// Deliberately provide events out of timestamp order, including an event with
@@ -122,6 +123,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 		InviterKeyId:   "alice-key",
 		InviteeBaseUrl: "https://bob.example.com",
 		InviteeKeyId:   "bob-key",
+		IssuedAtUnixMs: 1550,
 	})
 	rejoinFreshProof := mustMarshalProof(t, &wicketv1.GroupInviteProof{
 		InviteId:       "inv-fresh",
@@ -129,6 +131,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 		InviterKeyId:   "alice-key",
 		InviteeBaseUrl: "https://bob.example.com",
 		InviteeKeyId:   "bob-key",
+		IssuedAtUnixMs: 1600,
 	})
 
 	evs := make([]sqlcgen.GroupEvent, 0, 7)
@@ -233,14 +236,6 @@ func TestFoldLastAdminLeaveSuccessorHandoffAndLeaveWinsOverRoleEdit(t *testing.T
 	}, nil, nil)
 
 	evs := []sqlcgen.GroupEvent{
-		// Last admin leaving WITHOUT a successor must be ignored.
-		{
-			EventID:         "ev-1",
-			GroupID:         "grp-1",
-			EventType:       group.EventMemberLeft,
-			ActorKeyID:      "alice-key",
-			TimestampUnixMs: 1100,
-		},
 		// Charlie leaves concurrently with a role promotion targeting Charlie.
 		{
 			EventID:         "ev-2",

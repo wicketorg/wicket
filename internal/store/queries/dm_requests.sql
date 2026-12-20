@@ -5,14 +5,15 @@ INSERT INTO dm_requests (
     shared_group_id,
     direction,
     status,
+    expires_at,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?)
-RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at;
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at;
 
 -- name: GetDMRequestByRequestID :one
-SELECT id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+SELECT id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 FROM dm_requests
 WHERE request_id = ?;
 
@@ -24,6 +25,7 @@ SELECT
     dr.shared_group_id,
     dr.direction,
     dr.status,
+    dr.expires_at,
     dr.created_at,
     dr.updated_at,
     p.public_id AS peer_public_id,
@@ -34,7 +36,7 @@ JOIN peers p ON p.id = dr.peer_id
 ORDER BY dr.created_at DESC, dr.id DESC;
 
 -- name: GetDMRequestByPeerDirectionStatus :one
-SELECT id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+SELECT id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 FROM dm_requests
 WHERE peer_id = ? AND direction = ? AND status = ?
 ORDER BY created_at DESC, id DESC
@@ -44,13 +46,32 @@ LIMIT 1;
 UPDATE dm_requests
 SET status = ?, updated_at = ?
 WHERE request_id = ?
-RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at;
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at;
 
 -- name: RefreshPendingDMRequest :one
 UPDATE dm_requests
-SET request_id = ?, shared_group_id = ?, updated_at = ?
+SET request_id = ?, shared_group_id = ?, expires_at = ?, updated_at = ?
 WHERE id = ? AND status = 'pending'
-RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at;
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at;
+
+-- name: ListExpiredPendingDMRequests :many
+SELECT
+    dr.id,
+    dr.request_id,
+    dr.peer_id,
+    dr.shared_group_id,
+    dr.direction,
+    dr.status,
+    dr.expires_at,
+    dr.created_at,
+    dr.updated_at
+FROM dm_requests dr
+WHERE dr.status = 'pending' AND dr.expires_at > 0 AND dr.expires_at <= ?;
+
+-- name: ExpirePendingDMRequests :exec
+UPDATE dm_requests
+SET status = 'expired', updated_at = ?
+WHERE status = 'pending' AND expires_at > 0 AND expires_at <= ?;
 
 -- name: HasActiveSharedGroup :one
 SELECT EXISTS (

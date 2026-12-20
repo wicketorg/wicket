@@ -1,30 +1,32 @@
 -- name: UpsertPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, created_at, updated_at)
-VALUES (?, ?, ?, ?, 1, ?, ?)
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, display_name_self_asserted, is_blocked, created_at, updated_at)
+VALUES (?, ?, ?, ?, 1, 1, 0, ?, ?)
 ON CONFLICT (base_url) DO UPDATE SET
     display_name = excluded.display_name,
     supported_suites = excluded.supported_suites,
     is_contact = 1,
+    display_name_self_asserted = 1,
+    is_blocked = 0,
     updated_at = excluded.updated_at
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures;
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked;
 
 -- name: GetPeerByID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
 FROM peers
 WHERE id = ?;
 
 -- name: GetPeerByPublicID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
 FROM peers
 WHERE public_id = ?;
 
 -- name: GetPeerByBaseURL :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
 FROM peers
 WHERE base_url = ?;
 
 -- name: ListPeers :many
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
 FROM peers
 ORDER BY created_at DESC, id DESC;
 
@@ -99,6 +101,8 @@ SELECT
     p.display_name,
     p.supported_suites,
     p.is_contact,
+    p.display_name_self_asserted,
+    p.is_blocked,
     pk.id AS peer_key_id,
     pk.suite_id,
     pk.key_id,
@@ -118,18 +122,28 @@ DELETE FROM peer_keys
 WHERE peer_id = ?;
 
 -- name: InsertVerifiedGroupPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, created_at, updated_at)
-VALUES (?, ?, ?, ?, 0, ?, ?)
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures;
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, display_name_self_asserted, is_blocked, created_at, updated_at)
+VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?)
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked;
 
 -- name: PromotePeerToContact :exec
 UPDATE peers
-SET is_contact = 1, updated_at = ?
+SET is_contact = 1, is_blocked = 0, updated_at = ?
 WHERE id = ?;
 
 -- name: UpdateGroupPeerDisplayName :exec
 UPDATE peers
 SET display_name = ?, updated_at = ?
+WHERE id = ? AND is_contact = 0 AND display_name_self_asserted = 0 AND display_name = '';
+
+-- name: SetPeerSelfAssertedDisplayName :exec
+UPDATE peers
+SET display_name = ?, display_name_self_asserted = 1, updated_at = ?
+WHERE id = ? AND is_contact = 0;
+
+-- name: SetPeerBlocked :exec
+UPDATE peers
+SET is_blocked = ?, updated_at = ?
 WHERE id = ? AND is_contact = 0;
 
 -- name: IncrementPeerConsecutiveFailures :exec

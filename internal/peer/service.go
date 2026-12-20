@@ -21,7 +21,9 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
 	"github.com/wicketorg/wicket/internal/store"
@@ -32,7 +34,6 @@ const (
 	defaultInviteTTL     = 24 * time.Hour
 	inviteTokenByteCount = 32
 	maxInviteLabelLen    = 120
-	maxDisplayNameLen    = 120
 	maxSupportedSuites   = 16
 	maxSuiteIDLen        = 64
 
@@ -71,6 +72,9 @@ type Config struct {
 	// PeerClient performs outbound SSRF-checked HTTPS PeerService calls.
 	PeerClient *peerclient.Client
 
+	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
+	PeerKeyLimiter *edge.Limiter
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -99,6 +103,7 @@ type Service struct {
 	registry           *peercrypto.Registry
 	coder              *peercrypto.EnvelopeCoder
 	peerClient         *peerclient.Client
+	peerKeyLimiter     *edge.Limiter
 	now                func() time.Time
 	logger             *slog.Logger
 	materializePending PendingPeerMaterializer
@@ -152,14 +157,15 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		store:      st,
-		publicURL:  publicURL,
-		inviteTTL:  inviteTTL,
-		registry:   registry,
-		coder:      coder,
-		peerClient: pc,
-		now:        nowFn,
-		logger:     cmp.Or(cfg.Logger, slog.Default()),
+		store:          st,
+		publicURL:      publicURL,
+		inviteTTL:      inviteTTL,
+		registry:       registry,
+		coder:          coder,
+		peerClient:     pc,
+		peerKeyLimiter: cfg.PeerKeyLimiter,
+		now:            nowFn,
+		logger:         cmp.Or(cfg.Logger, slog.Default()),
 	}, nil
 }
 
@@ -533,6 +539,12 @@ func (s *Service) AcceptInvite(
 	if joinerBaseURL == s.publicURL || subtle.ConstantTimeCompare([]byte(joinerKeyID), []byte(localKey.KeyID)) == 1 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("you cannot redeem your own invite"))
 	}
+	if err = checkPeerNotBlocked(ctx, s.store.Reader(), joinerKeyID); err != nil {
+		return nil, toConnectError(err)
+	}
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(joinerKeyID, s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+	}
 
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
 	if err != nil {
@@ -566,6 +578,9 @@ func (s *Service) AcceptInvite(
 	var pendingEventIDs []int64
 	wakeControl := false
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if blockErr := checkPeerNotBlocked(ctx, q, joinerKeyID); blockErr != nil {
+			return blockErr
+		}
 		inv, lookupErr := lookupValidInvite(ctx, q, tokenHash, nowMs)
 		if lookupErr != nil {
 			return lookupErr
@@ -894,6 +909,20 @@ func upsertLinkedPeerTx(
 	return contact, ev.ID, nil
 }
 
+func checkPeerNotBlocked(ctx context.Context, q *sqlcgen.Queries, keyID string) error {
+	existing, err := q.GetPeerWithKeyByKeyID(ctx, keyID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("lookup peer block status: %w", err)
+	}
+	if existing.IsBlocked != 0 {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+	}
+	return nil
+}
+
 // checkPeerIdentity refuses a new key for a known base URL and a known key at
 // another base URL. The key is the peer identity; a pinned key is never replaced.
 func checkPeerIdentity(ctx context.Context, q *sqlcgen.Queries, baseURL, keyID string) error {
@@ -1041,7 +1070,7 @@ func (s *Service) loadLocalDisplayName(ctx context.Context) (string, error) {
 }
 
 func fallbackDisplayName(displayName, baseURL string) string {
-	trimmed := strings.TrimSpace(displayName)
+	trimmed := nameutil.Sanitize(displayName)
 	if trimmed != "" {
 		return trimmed
 	}
@@ -1052,11 +1081,11 @@ func fallbackDisplayName(displayName, baseURL string) string {
 }
 
 func validateRemoteDisplayName(displayName, baseURL string) (string, error) {
-	trimmed := strings.TrimSpace(displayName)
-	if utf8.RuneCountInString(trimmed) > maxDisplayNameLen {
-		return "", fmt.Errorf("display_name must be at most %d characters", maxDisplayNameLen)
+	clean, err := nameutil.Validate(displayName, "display_name")
+	if err != nil {
+		return "", err
 	}
-	return fallbackDisplayName(trimmed, baseURL), nil
+	return fallbackDisplayName(clean, baseURL), nil
 }
 
 func validateSupportedSuites(suites []string) ([]string, error) {

@@ -43,6 +43,10 @@ WHERE id = ?;
 DELETE FROM control_outbox
 WHERE id = ?;
 
+-- name: DeleteControlOutboxByRPCTypeAndDedupeKey :exec
+DELETE FROM control_outbox
+WHERE rpc_type = ? AND dedupe_key = ?;
+
 -- name: GetControlOutboxByID :one
 SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
 FROM control_outbox

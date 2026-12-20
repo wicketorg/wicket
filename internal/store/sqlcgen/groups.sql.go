@@ -23,6 +23,27 @@ func (q *Queries) CountGroupEventsByGroupID(ctx context.Context, groupID string)
 	return count, err
 }
 
+const countPendingIncomingGroupInvitesByInviter = `-- name: CountPendingIncomingGroupInvitesByInviter :one
+SELECT COUNT(*) AS count
+FROM group_invites
+WHERE direction = 'incoming'
+  AND inviter_key_id = ?
+  AND status = 'pending'
+  AND expires_at > ?
+`
+
+type CountPendingIncomingGroupInvitesByInviterParams struct {
+	InviterKeyID string
+	ExpiresAt    int64
+}
+
+func (q *Queries) CountPendingIncomingGroupInvitesByInviter(ctx context.Context, arg CountPendingIncomingGroupInvitesByInviterParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingIncomingGroupInvitesByInviter, arg.InviterKeyID, arg.ExpiresAt)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteConversationMember = `-- name: DeleteConversationMember :exec
 DELETE FROM conversation_members
 WHERE conversation_id = ? AND peer_id = ?
@@ -35,6 +56,17 @@ type DeleteConversationMemberParams struct {
 
 func (q *Queries) DeleteConversationMember(ctx context.Context, arg DeleteConversationMemberParams) error {
 	_, err := q.db.ExecContext(ctx, deleteConversationMember, arg.ConversationID, arg.PeerID)
+	return err
+}
+
+const deleteExpiredOrDeclinedIncomingGroupInvites = `-- name: DeleteExpiredOrDeclinedIncomingGroupInvites :exec
+DELETE FROM group_invites
+WHERE direction = 'incoming'
+  AND (status IN ('expired', 'declined') OR (status = 'pending' AND expires_at <= ?))
+`
+
+func (q *Queries) DeleteExpiredOrDeclinedIncomingGroupInvites(ctx context.Context, expiresAt int64) error {
+	_, err := q.db.ExecContext(ctx, deleteExpiredOrDeclinedIncomingGroupInvites, expiresAt)
 	return err
 }
 
@@ -80,6 +112,22 @@ type DeleteGroupPendingPeerParams struct {
 
 func (q *Queries) DeleteGroupPendingPeer(ctx context.Context, arg DeleteGroupPendingPeerParams) error {
 	_, err := q.db.ExecContext(ctx, deleteGroupPendingPeer, arg.ConversationID, arg.ExpectedKeyID)
+	return err
+}
+
+const expireStalePendingGroupInvites = `-- name: ExpireStalePendingGroupInvites :exec
+UPDATE group_invites
+SET status = 'expired', updated_at = ?
+WHERE status = 'pending' AND expires_at <= ?
+`
+
+type ExpireStalePendingGroupInvitesParams struct {
+	UpdatedAt int64
+	ExpiresAt int64
+}
+
+func (q *Queries) ExpireStalePendingGroupInvites(ctx context.Context, arg ExpireStalePendingGroupInvitesParams) error {
+	_, err := q.db.ExecContext(ctx, expireStalePendingGroupInvites, arg.UpdatedAt, arg.ExpiresAt)
 	return err
 }
 
@@ -677,6 +725,7 @@ SELECT
     p.base_url,
     p.display_name,
     p.is_contact,
+    p.is_blocked,
     p.consecutive_failures,
     CAST(COALESCE((
         SELECT pk.key_id
@@ -699,6 +748,7 @@ type ListGroupMembersWithDetailsRow struct {
 	BaseUrl             string
 	DisplayName         string
 	IsContact           int64
+	IsBlocked           int64
 	ConsecutiveFailures int64
 	KeyID               string
 }
@@ -720,6 +770,7 @@ func (q *Queries) ListGroupMembersWithDetails(ctx context.Context, conversationI
 			&i.BaseUrl,
 			&i.DisplayName,
 			&i.IsContact,
+			&i.IsBlocked,
 			&i.ConsecutiveFailures,
 			&i.KeyID,
 		); err != nil {
@@ -798,6 +849,112 @@ func (q *Queries) ListGroupPendingPeersByKeyID(ctx context.Context, expectedKeyI
 			&i.Attempts,
 			&i.NextAttemptAt,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingGroupInvitesByGroupAndInvitee = `-- name: ListPendingGroupInvitesByGroupAndInvitee :many
+SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+FROM group_invites
+WHERE group_id = ? AND invitee_key_id = ? AND direction = 'outgoing' AND status = 'pending'
+ORDER BY created_at ASC, id ASC
+`
+
+type ListPendingGroupInvitesByGroupAndInviteeParams struct {
+	GroupID      string
+	InviteeKeyID string
+}
+
+func (q *Queries) ListPendingGroupInvitesByGroupAndInvitee(ctx context.Context, arg ListPendingGroupInvitesByGroupAndInviteeParams) ([]GroupInvite, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingGroupInvitesByGroupAndInvitee, arg.GroupID, arg.InviteeKeyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupInvite{}
+	for rows.Next() {
+		var i GroupInvite
+		if err := rows.Scan(
+			&i.ID,
+			&i.InviteID,
+			&i.GroupID,
+			&i.GroupName,
+			&i.Direction,
+			&i.InviterBaseUrl,
+			&i.InviterDisplayName,
+			&i.InviterKeyID,
+			&i.InviteeBaseUrl,
+			&i.InviteeDisplayName,
+			&i.InviteeKeyID,
+			&i.Proof,
+			&i.Snapshot,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingIncomingGroupInvitesByGroupAndInvitee = `-- name: ListPendingIncomingGroupInvitesByGroupAndInvitee :many
+SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+FROM group_invites
+WHERE group_id = ? AND invitee_key_id = ? AND direction = 'incoming' AND status = 'pending'
+ORDER BY created_at ASC, id ASC
+`
+
+type ListPendingIncomingGroupInvitesByGroupAndInviteeParams struct {
+	GroupID      string
+	InviteeKeyID string
+}
+
+func (q *Queries) ListPendingIncomingGroupInvitesByGroupAndInvitee(ctx context.Context, arg ListPendingIncomingGroupInvitesByGroupAndInviteeParams) ([]GroupInvite, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingIncomingGroupInvitesByGroupAndInvitee, arg.GroupID, arg.InviteeKeyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupInvite{}
+	for rows.Next() {
+		var i GroupInvite
+		if err := rows.Scan(
+			&i.ID,
+			&i.InviteID,
+			&i.GroupID,
+			&i.GroupName,
+			&i.Direction,
+			&i.InviterBaseUrl,
+			&i.InviterDisplayName,
+			&i.InviterKeyID,
+			&i.InviteeBaseUrl,
+			&i.InviteeDisplayName,
+			&i.InviteeKeyID,
+			&i.Proof,
+			&i.Snapshot,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

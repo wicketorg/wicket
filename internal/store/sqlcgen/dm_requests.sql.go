@@ -9,8 +9,24 @@ import (
 	"context"
 )
 
+const expirePendingDMRequests = `-- name: ExpirePendingDMRequests :exec
+UPDATE dm_requests
+SET status = 'expired', updated_at = ?
+WHERE status = 'pending' AND expires_at > 0 AND expires_at <= ?
+`
+
+type ExpirePendingDMRequestsParams struct {
+	UpdatedAt int64
+	ExpiresAt int64
+}
+
+func (q *Queries) ExpirePendingDMRequests(ctx context.Context, arg ExpirePendingDMRequestsParams) error {
+	_, err := q.db.ExecContext(ctx, expirePendingDMRequests, arg.UpdatedAt, arg.ExpiresAt)
+	return err
+}
+
 const getDMRequestByPeerDirectionStatus = `-- name: GetDMRequestByPeerDirectionStatus :one
-SELECT id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+SELECT id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 FROM dm_requests
 WHERE peer_id = ? AND direction = ? AND status = ?
 ORDER BY created_at DESC, id DESC
@@ -33,6 +49,7 @@ func (q *Queries) GetDMRequestByPeerDirectionStatus(ctx context.Context, arg Get
 		&i.SharedGroupID,
 		&i.Direction,
 		&i.Status,
+		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -40,7 +57,7 @@ func (q *Queries) GetDMRequestByPeerDirectionStatus(ctx context.Context, arg Get
 }
 
 const getDMRequestByRequestID = `-- name: GetDMRequestByRequestID :one
-SELECT id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+SELECT id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 FROM dm_requests
 WHERE request_id = ?
 `
@@ -55,6 +72,7 @@ func (q *Queries) GetDMRequestByRequestID(ctx context.Context, requestID string)
 		&i.SharedGroupID,
 		&i.Direction,
 		&i.Status,
+		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -92,11 +110,12 @@ INSERT INTO dm_requests (
     shared_group_id,
     direction,
     status,
+    expires_at,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?)
-RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 `
 
 type InsertDMRequestParams struct {
@@ -105,6 +124,7 @@ type InsertDMRequestParams struct {
 	SharedGroupID string
 	Direction     string
 	Status        string
+	ExpiresAt     int64
 	CreatedAt     int64
 	UpdatedAt     int64
 }
@@ -116,6 +136,7 @@ func (q *Queries) InsertDMRequest(ctx context.Context, arg InsertDMRequestParams
 		arg.SharedGroupID,
 		arg.Direction,
 		arg.Status,
+		arg.ExpiresAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -127,6 +148,7 @@ func (q *Queries) InsertDMRequest(ctx context.Context, arg InsertDMRequestParams
 		&i.SharedGroupID,
 		&i.Direction,
 		&i.Status,
+		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -174,6 +196,7 @@ SELECT
     dr.shared_group_id,
     dr.direction,
     dr.status,
+    dr.expires_at,
     dr.created_at,
     dr.updated_at,
     p.public_id AS peer_public_id,
@@ -191,6 +214,7 @@ type ListDMRequestsRow struct {
 	SharedGroupID   string
 	Direction       string
 	Status          string
+	ExpiresAt       int64
 	CreatedAt       int64
 	UpdatedAt       int64
 	PeerPublicID    string
@@ -214,6 +238,7 @@ func (q *Queries) ListDMRequests(ctx context.Context) ([]ListDMRequestsRow, erro
 			&i.SharedGroupID,
 			&i.Direction,
 			&i.Status,
+			&i.ExpiresAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.PeerPublicID,
@@ -233,16 +258,65 @@ func (q *Queries) ListDMRequests(ctx context.Context) ([]ListDMRequestsRow, erro
 	return items, nil
 }
 
+const listExpiredPendingDMRequests = `-- name: ListExpiredPendingDMRequests :many
+SELECT
+    dr.id,
+    dr.request_id,
+    dr.peer_id,
+    dr.shared_group_id,
+    dr.direction,
+    dr.status,
+    dr.expires_at,
+    dr.created_at,
+    dr.updated_at
+FROM dm_requests dr
+WHERE dr.status = 'pending' AND dr.expires_at > 0 AND dr.expires_at <= ?
+`
+
+func (q *Queries) ListExpiredPendingDMRequests(ctx context.Context, expiresAt int64) ([]DmRequest, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredPendingDMRequests, expiresAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DmRequest{}
+	for rows.Next() {
+		var i DmRequest
+		if err := rows.Scan(
+			&i.ID,
+			&i.RequestID,
+			&i.PeerID,
+			&i.SharedGroupID,
+			&i.Direction,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const refreshPendingDMRequest = `-- name: RefreshPendingDMRequest :one
 UPDATE dm_requests
-SET request_id = ?, shared_group_id = ?, updated_at = ?
+SET request_id = ?, shared_group_id = ?, expires_at = ?, updated_at = ?
 WHERE id = ? AND status = 'pending'
-RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 `
 
 type RefreshPendingDMRequestParams struct {
 	RequestID     string
 	SharedGroupID string
+	ExpiresAt     int64
 	UpdatedAt     int64
 	ID            int64
 }
@@ -251,6 +325,7 @@ func (q *Queries) RefreshPendingDMRequest(ctx context.Context, arg RefreshPendin
 	row := q.db.QueryRowContext(ctx, refreshPendingDMRequest,
 		arg.RequestID,
 		arg.SharedGroupID,
+		arg.ExpiresAt,
 		arg.UpdatedAt,
 		arg.ID,
 	)
@@ -262,6 +337,7 @@ func (q *Queries) RefreshPendingDMRequest(ctx context.Context, arg RefreshPendin
 		&i.SharedGroupID,
 		&i.Direction,
 		&i.Status,
+		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -272,7 +348,7 @@ const updateDMRequestStatus = `-- name: UpdateDMRequestStatus :one
 UPDATE dm_requests
 SET status = ?, updated_at = ?
 WHERE request_id = ?
-RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 `
 
 type UpdateDMRequestStatusParams struct {
@@ -291,6 +367,7 @@ func (q *Queries) UpdateDMRequestStatus(ctx context.Context, arg UpdateDMRequest
 		&i.SharedGroupID,
 		&i.Direction,
 		&i.Status,
+		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

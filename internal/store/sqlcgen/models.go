@@ -59,6 +59,7 @@ type DmRequest struct {
 	SharedGroupID string
 	Direction     string
 	Status        string
+	ExpiresAt     int64
 	CreatedAt     int64
 	UpdatedAt     int64
 }
@@ -183,15 +184,17 @@ type Passkey struct {
 }
 
 type Peer struct {
-	ID                  int64
-	PublicID            string
-	BaseUrl             string
-	DisplayName         string
-	SupportedSuites     string
-	CreatedAt           int64
-	UpdatedAt           int64
-	IsContact           int64
-	ConsecutiveFailures int64
+	ID                      int64
+	PublicID                string
+	BaseUrl                 string
+	DisplayName             string
+	SupportedSuites         string
+	CreatedAt               int64
+	UpdatedAt               int64
+	IsContact               int64
+	ConsecutiveFailures     int64
+	DisplayNameSelfAsserted int64
+	IsBlocked               int64
 }
 
 type PeerKey struct {

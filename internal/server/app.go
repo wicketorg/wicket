@@ -175,13 +175,17 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		peercrypto.WithClock(nowFn),
 	)
 
+	peerKeyLimiter := edge.NewLimiter(peerKeyRate, peerKeyBurst)
+	groupEventLimiter := edge.NewLimiter(groupEventRate, groupEventBurst)
+
 	peerSvc, err := peer.NewService(st, peer.Config{
-		PublicURL:  publicURL,
-		Registry:   registry,
-		Coder:      coder,
-		PeerClient: pc,
-		Now:        nowFn,
-		Logger:     logger,
+		PublicURL:      publicURL,
+		Registry:       registry,
+		Coder:          coder,
+		PeerClient:     pc,
+		PeerKeyLimiter: peerKeyLimiter,
+		Now:            nowFn,
+		Logger:         logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize peer service: %w", err)
@@ -247,6 +251,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		Coder:           coder,
 		Waker:           outboxWorker,
 		PeerKeyVerifier: controlOutboxWorker,
+		PeerKeyLimiter:  peerKeyLimiter,
 		IsOwnAudience:   peerSvc.IsOwnAudience,
 		Now:             nowFn,
 	})
@@ -255,14 +260,16 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	}
 
 	groupSvc, err := group.NewService(st, group.Config{
-		PublicURL:     publicURL,
-		Registry:      registry,
-		Coder:         coder,
-		PeerClient:    pc,
-		ControlOutbox: controlOutboxWorker,
-		IsOwnAudience: peerSvc.IsOwnAudience,
-		Now:           nowFn,
-		Logger:        logger,
+		PublicURL:         publicURL,
+		Registry:          registry,
+		Coder:             coder,
+		PeerClient:        pc,
+		ControlOutbox:     controlOutboxWorker,
+		PeerKeyLimiter:    peerKeyLimiter,
+		GroupEventLimiter: groupEventLimiter,
+		IsOwnAudience:     peerSvc.IsOwnAudience,
+		Now:               nowFn,
+		Logger:            logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize group service: %w", err)
@@ -375,13 +382,17 @@ func resolveStaticFS(override fs.FS) fs.FS {
 }
 
 const (
-	authRate      = 20 // per minute
-	authBurst     = 10
-	peerRate      = 60 // per minute
-	peerBurst     = 30
-	authMaxBody   = 64 << 10
-	clientMaxBody = 256 << 10
-	readDeadline  = 30 * time.Second
+	authRate        = 20 // per minute
+	authBurst       = 10
+	peerRate        = 60 // per minute
+	peerBurst       = 30
+	peerKeyRate     = 30 // per minute per verified sender key_id
+	peerKeyBurst    = 15
+	groupEventRate  = 10 // per minute per (group_id, actor_key_id)
+	groupEventBurst = 5
+	authMaxBody     = 64 << 10
+	clientMaxBody   = 256 << 10
+	readDeadline    = 30 * time.Second
 )
 
 func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Handler {
@@ -412,8 +423,10 @@ func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Hand
 			withReadDeadline(auth.CSRFMiddleware(clientHandler)))))
 
 	// NewPeerServiceHandler applies the peerclient.MaxBodyBytes limit.
-	// The rate limit is per client key only. Contacts get no quota: RemoveContact
-	// stops all their traffic.
+	// Requests are rate-limited per client key (60/min, burst 30) at the edge,
+	// per verified sender key_id (30/min, burst 15) across peer/messaging/group
+	// handlers, and per (group_id, actor_key_id) (10/min, burst 5) for group
+	// events. RemoveContact or SetPeerBlocked stops traffic from blocked peers.
 	peerPath, peerHandler := peerclient.NewPeerServiceHandler(&peerServiceAdapter{
 		peer:      app.Peer,
 		messaging: app.Messaging,
@@ -548,6 +561,10 @@ func (c *clientServiceAdapter) ListGroupInvites(ctx context.Context, req *connec
 	return c.group.ListGroupInvites(ctx, req)
 }
 
+func (c *clientServiceAdapter) RevokeGroupInvite(ctx context.Context, req *connect.Request[wicketv1.RevokeGroupInviteRequest]) (*connect.Response[wicketv1.RevokeGroupInviteResponse], error) {
+	return c.group.RevokeGroupInvite(ctx, req)
+}
+
 func (c *clientServiceAdapter) RespondGroupInvite(ctx context.Context, req *connect.Request[wicketv1.RespondGroupInviteRequest]) (*connect.Response[wicketv1.RespondGroupInviteResponse], error) {
 	return c.group.RespondGroupInvite(ctx, req)
 }
@@ -582,6 +599,14 @@ func (c *clientServiceAdapter) ListDMRequests(ctx context.Context, req *connect.
 
 func (c *clientServiceAdapter) RespondDMRequest(ctx context.Context, req *connect.Request[wicketv1.RespondDMRequestRequest]) (*connect.Response[wicketv1.RespondDMRequestResponse], error) {
 	return c.group.RespondDMRequest(ctx, req)
+}
+
+func (c *clientServiceAdapter) CancelDMRequest(ctx context.Context, req *connect.Request[wicketv1.CancelDMRequestRequest]) (*connect.Response[wicketv1.CancelDMRequestResponse], error) {
+	return c.group.CancelDMRequest(ctx, req)
+}
+
+func (c *clientServiceAdapter) SetPeerBlocked(ctx context.Context, req *connect.Request[wicketv1.SetPeerBlockedRequest]) (*connect.Response[wicketv1.SetPeerBlockedResponse], error) {
+	return c.group.SetPeerBlocked(ctx, req)
 }
 
 type peerServiceAdapter struct {

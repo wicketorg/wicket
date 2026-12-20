@@ -15,6 +15,7 @@ import (
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/controloutbox"
+	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -71,6 +72,9 @@ type Config struct {
 	// PeerKeyVerifier verifies and promotes pending group peers on demand.
 	PeerKeyVerifier PeerKeyVerifier
 
+	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
+	PeerKeyLimiter *edge.Limiter
+
 	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
 	IsOwnAudience func(audience string) bool
 
@@ -86,6 +90,7 @@ type Service struct {
 	coder           *peercrypto.EnvelopeCoder
 	waker           OutboxWaker
 	peerKeyVerifier PeerKeyVerifier
+	peerKeyLimiter  *edge.Limiter
 	isOwnAudience   func(string) bool
 	now             func() time.Time
 }
@@ -122,6 +127,7 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		coder:           coder,
 		waker:           cfg.Waker,
 		peerKeyVerifier: cfg.PeerKeyVerifier,
+		peerKeyLimiter:  cfg.PeerKeyLimiter,
 		isOwnAudience:   cfg.IsOwnAudience,
 		now:             nowFn,
 	}, nil
@@ -533,6 +539,12 @@ func (s *Service) DeliverMessage(
 		}
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid message signature"))
 	}
+	if peerKey.IsBlocked != 0 {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+	}
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+	}
 	if peerKey.IsContact == 0 {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
 	}
@@ -571,6 +583,9 @@ func (s *Service) DeliverMessage(
 				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
+		}
+		if activeKey.IsBlocked != 0 {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
 		}
 		if activeKey.IsContact == 0 {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
@@ -689,6 +704,7 @@ func (s *Service) DeliverGroupMessage(
 	var senderSuiteID string
 	var senderPubKey []byte
 	var senderBaseURL string
+	var senderBlocked bool
 
 	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	switch {
@@ -696,6 +712,7 @@ func (s *Service) DeliverGroupMessage(
 		senderSuiteID = peerKey.SuiteID
 		senderPubKey = peerKey.PublicKey
 		senderBaseURL = peerKey.BaseUrl
+		senderBlocked = peerKey.IsBlocked != 0
 
 	case errors.Is(err, sql.ErrNoRows):
 		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
@@ -708,6 +725,7 @@ func (s *Service) DeliverGroupMessage(
 			senderSuiteID = promotedKey.SuiteID
 			senderPubKey = promotedKey.PublicKey
 			senderBaseURL = promotedPeer.BaseUrl
+			senderBlocked = promotedPeer.IsBlocked != 0
 		case errors.Is(pendErr, sql.ErrNoRows):
 			// Re-check peer_keys once in case a concurrent promotion completed
 			// between the two reader queries.
@@ -717,6 +735,7 @@ func (s *Service) DeliverGroupMessage(
 				senderSuiteID = recheckKey.SuiteID
 				senderPubKey = recheckKey.PublicKey
 				senderBaseURL = recheckKey.BaseUrl
+				senderBlocked = recheckKey.IsBlocked != 0
 			case errors.Is(recheckErr, sql.ErrNoRows):
 				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			default:
@@ -746,6 +765,12 @@ func (s *Service) DeliverGroupMessage(
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed group message payload"))
 		}
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid group message signature"))
+	}
+	if senderBlocked {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+	}
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
 	}
 
 	groupID := strings.TrimSpace(deliverReq.GetGroupId())
@@ -784,6 +809,9 @@ func (s *Service) DeliverGroupMessage(
 				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
+		}
+		if activeKey.IsBlocked != 0 {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
 		}
 
 		conv, convErr := q.GetConversationByPublicID(ctx, groupID)

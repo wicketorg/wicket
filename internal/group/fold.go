@@ -7,11 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	"github.com/wicketchat/wicket/internal/nameutil"
 	"github.com/wicketchat/wicket/internal/peercrypto"
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
 )
@@ -20,8 +21,8 @@ const (
 	// MaxGroupMembers is the hard cap on total members (including self) in a group.
 	MaxGroupMembers = 50
 
-	// MaxGroupNameLen is the maximum allowed UTF-8 byte length of a group name.
-	MaxGroupNameLen = 120
+	// MaxGroupNameLen is the maximum allowed length of a group name in runes.
+	MaxGroupNameLen = nameutil.MaxLen
 
 	// CompactionEventThreshold triggers snapshot compaction when post-snapshot
 	// group_events reach this count.
@@ -61,6 +62,7 @@ type FoldedMember struct {
 	BaseURL     string
 	DisplayName string
 	Role        string
+	JoinedAt    int64
 }
 
 // FoldedState is the deterministic result of folding base_snapshot + group_events.
@@ -73,6 +75,7 @@ type FoldedState struct {
 	IncludedEvents  map[string]struct{}
 	ConsumedInvites map[string]struct{}
 	AppliedEvents   map[string]bool
+	latestRemovedAt map[string]int64
 }
 
 // Fold deterministically computes group state from baseSnap and events ordered
@@ -97,11 +100,12 @@ func Fold(
 
 	state := &FoldedState{
 		GroupID:         baseSnap.GetGroupId(),
-		Name:            baseSnap.GetGroupName(),
+		Name:            nameutil.SanitizeTruncate(baseSnap.GetGroupName()),
 		Roster:          make(map[string]*FoldedMember, len(baseSnap.GetRoster())),
 		IncludedEvents:  make(map[string]struct{}, len(baseSnap.GetIncludedEventIds())+len(events)),
 		ConsumedInvites: make(map[string]struct{}, len(baseSnap.GetConsumedInviteIds())),
 		AppliedEvents:   make(map[string]bool, len(events)),
+		latestRemovedAt: make(map[string]int64),
 	}
 
 	for _, m := range baseSnap.GetRoster() {
@@ -118,8 +122,9 @@ func Fold(
 		state.Roster[m.GetKeyId()] = &FoldedMember{
 			KeyID:       m.GetKeyId(),
 			BaseURL:     m.GetBaseUrl(),
-			DisplayName: m.GetDisplayName(),
+			DisplayName: nameutil.SanitizeTruncate(m.GetDisplayName()),
 			Role:        role,
+			JoinedAt:    0,
 		}
 	}
 
@@ -216,6 +221,9 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		if !ok || !isAdminOrOwner(inviter.Role) {
 			return errors.New("inviter is not an owner or admin of this group")
 		}
+		if removedAt := state.latestRemovedAt[evReq.GetActorKeyId()]; removedAt > 0 && proof.GetIssuedAtUnixMs() <= removedAt {
+			return errors.New("invite was issued before the member was removed")
+		}
 		return nil
 
 	case EventMemberRemoved:
@@ -236,20 +244,8 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		return nil
 
 	case EventMemberLeft:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
-		if !ok {
+		if _, ok := state.Roster[evReq.GetActorKeyId()]; !ok {
 			return errors.New("actor is not an active member of this group")
-		}
-		if len(state.Roster) > 1 {
-			if actor.Role == RoleOwner && countOwners(state.Roster) == 1 {
-				if err := validateSuccessor(state.Roster, evReq.GetActorKeyId(), evReq.GetSuccessorKeyId()); err != nil {
-					return err
-				}
-			} else if actor.Role == RoleAdmin && countAdminsOrOwners(state.Roster) == 1 {
-				if err := validateSuccessor(state.Roster, evReq.GetActorKeyId(), evReq.GetSuccessorKeyId()); err != nil {
-					return err
-				}
-			}
 		}
 		return nil
 
@@ -313,16 +309,6 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 	}
 }
 
-func validateSuccessor(roster map[string]*FoldedMember, actorKeyID, successorKeyID string) error {
-	if successorKeyID == "" || successorKeyID == actorKeyID {
-		return errors.New("departing owner or last admin must name a valid successor")
-	}
-	if _, ok := roster[successorKeyID]; !ok {
-		return errors.New("successor is not an active member of this group")
-	}
-	return nil
-}
-
 func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if len(ev.InviteProof) == 0 {
 		return false
@@ -339,6 +325,9 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		return false
 	}
 	if _, used := state.ConsumedInvites[inviteID]; used {
+		return false
+	}
+	if removedAt := state.latestRemovedAt[ev.ActorKeyID]; removedAt > 0 && proof.GetIssuedAtUnixMs() <= removedAt {
 		return false
 	}
 	if proof.GetInviteeKeyId() != ev.ActorKeyID {
@@ -360,8 +349,9 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	state.Roster[ev.ActorKeyID] = &FoldedMember{
 		KeyID:       ev.ActorKeyID,
 		BaseURL:     cmp.Or(proof.GetInviteeBaseUrl(), ev.TargetBaseUrl),
-		DisplayName: ev.TargetDisplayName,
+		DisplayName: nameutil.SanitizeTruncate(ev.TargetDisplayName),
 		Role:        RoleMember,
+		JoinedAt:    ev.TimestampUnixMs,
 	}
 	state.ConsumedInvites[inviteID] = struct{}{}
 	return true
@@ -380,6 +370,9 @@ func applyMemberRemoved(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		return false
 	}
 	delete(state.Roster, ev.TargetKeyID)
+	if ev.TimestampUnixMs > state.latestRemovedAt[ev.TargetKeyID] {
+		state.latestRemovedAt[ev.TargetKeyID] = ev.TimestampUnixMs
+	}
 	return true
 }
 
@@ -388,21 +381,41 @@ func applyMemberLeft(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if !ok {
 		return false
 	}
-	if len(state.Roster) > 1 {
-		if actor.Role == RoleOwner && countOwners(state.Roster) == 1 {
-			if validateSuccessor(state.Roster, ev.ActorKeyID, ev.SuccessorKeyID) != nil {
-				return false
-			}
-			state.Roster[ev.SuccessorKeyID].Role = RoleOwner
-		} else if actor.Role == RoleAdmin && countAdminsOrOwners(state.Roster) == 1 {
-			if validateSuccessor(state.Roster, ev.ActorKeyID, ev.SuccessorKeyID) != nil {
-				return false
-			}
-			state.Roster[ev.SuccessorKeyID].Role = RoleAdmin
+	actorRole := actor.Role
+	delete(state.Roster, ev.ActorKeyID)
+
+	if len(state.Roster) == 0 {
+		return true
+	}
+
+	needOwner := actorRole == RoleOwner && countOwners(state.Roster) == 0
+	needAdmin := !needOwner && actorRole == RoleAdmin && countAdminsOrOwners(state.Roster) == 0
+	if needOwner || needAdmin {
+		promoRole := RoleAdmin
+		if needOwner {
+			promoRole = RoleOwner
+		}
+		succ, succOK := state.Roster[ev.SuccessorKeyID]
+		if !succOK {
+			succ = selectFallbackSuccessor(state.Roster)
+		}
+		if succ != nil {
+			succ.Role = promoRole
 		}
 	}
-	delete(state.Roster, ev.ActorKeyID)
 	return true
+}
+
+func selectFallbackSuccessor(roster map[string]*FoldedMember) *FoldedMember {
+	var best *FoldedMember
+	for _, m := range roster {
+		if best == nil ||
+			m.JoinedAt < best.JoinedAt ||
+			(m.JoinedAt == best.JoinedAt && m.KeyID < best.KeyID) {
+			best = m
+		}
+	}
+	return best
 }
 
 func applyMemberPromoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
@@ -448,8 +461,8 @@ func applyGroupRenamed(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
-	name := strings.TrimSpace(ev.GroupName)
-	if name == "" || len(name) > MaxGroupNameLen || state.Name == name {
+	name := nameutil.Sanitize(ev.GroupName)
+	if name == "" || utf8.RuneCountInString(name) > MaxGroupNameLen || state.Name == name {
 		return false
 	}
 	state.Name = name
@@ -492,12 +505,5 @@ func countAdminsOrOwners(roster map[string]*FoldedMember) int {
 }
 
 func validateGroupName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
-	if name == "" {
-		return "", errors.New("group name is required")
-	}
-	if len(name) > MaxGroupNameLen {
-		return "", fmt.Errorf("group name must be at most %d bytes", MaxGroupNameLen)
-	}
-	return name, nil
+	return nameutil.ValidateRequired(raw, "group name")
 }

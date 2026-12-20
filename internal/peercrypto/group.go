@@ -328,8 +328,14 @@ func validateGroupInviteProofFields(proof *wicketv1.GroupInviteProof) error {
 	if proof.GetInviteeKeyId() == "" {
 		return fmt.Errorf("%w: empty invitee_key_id", ErrInvalidGroupInviteProof)
 	}
+	if proof.GetIssuedAtUnixMs() <= 0 {
+		return fmt.Errorf("%w: non-positive issued_at_unix_ms", ErrInvalidGroupInviteProof)
+	}
 	if proof.GetExpiresAtUnixMs() <= 0 {
 		return fmt.Errorf("%w: non-positive expires_at_unix_ms", ErrInvalidGroupInviteProof)
+	}
+	if proof.GetIssuedAtUnixMs() >= proof.GetExpiresAtUnixMs() {
+		return fmt.Errorf("%w: issued_at_unix_ms must be before expires_at_unix_ms", ErrInvalidGroupInviteProof)
 	}
 	return nil
 }
@@ -447,6 +453,7 @@ func canonicalGroupInviteProofBytes(proof *wicketv1.GroupInviteProof) ([]byte, e
 		}
 	}
 	buf = binary.BigEndian.AppendUint64(buf, uint64(proof.GetExpiresAtUnixMs())) //nolint:gosec // canonical wire encoding of int64 timestamp
+	buf = binary.BigEndian.AppendUint64(buf, uint64(proof.GetIssuedAtUnixMs()))  //nolint:gosec // canonical wire encoding of int64 timestamp
 	return buf, nil
 }
 

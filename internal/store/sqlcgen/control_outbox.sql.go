@@ -31,6 +31,21 @@ func (q *Queries) DeleteControlOutboxByID(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteControlOutboxByRPCTypeAndDedupeKey = `-- name: DeleteControlOutboxByRPCTypeAndDedupeKey :exec
+DELETE FROM control_outbox
+WHERE rpc_type = ? AND dedupe_key = ?
+`
+
+type DeleteControlOutboxByRPCTypeAndDedupeKeyParams struct {
+	RpcType   string
+	DedupeKey string
+}
+
+func (q *Queries) DeleteControlOutboxByRPCTypeAndDedupeKey(ctx context.Context, arg DeleteControlOutboxByRPCTypeAndDedupeKeyParams) error {
+	_, err := q.db.ExecContext(ctx, deleteControlOutboxByRPCTypeAndDedupeKey, arg.RpcType, arg.DedupeKey)
+	return err
+}
+
 const getControlOutboxByID = `-- name: GetControlOutboxByID :one
 SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
 FROM control_outbox

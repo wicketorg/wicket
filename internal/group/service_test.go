@@ -797,6 +797,7 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 		InviterKeyId:    alice.key.KeyID,
 		InviteeBaseUrl:  bob.baseURL,
 		InviteeKeyId:    bob.key.KeyID,
+		IssuedAtUnixMs:  nowMs,
 		ExpiresAtUnixMs: nowMs + int64(time.Hour/time.Millisecond),
 	}, alice.key.PrivateKey)
 	if err != nil {
@@ -1001,6 +1002,7 @@ func TestSnapshotIngestionPreservesContactDisplayNameAndVerifiedKeys(t *testing.
 		InviterKeyId:    alice.key.KeyID,
 		InviteeBaseUrl:  bob.baseURL,
 		InviteeKeyId:    bob.key.KeyID,
+		IssuedAtUnixMs:  nowMs,
 		ExpiresAtUnixMs: nowMs + int64(time.Hour/time.Millisecond),
 	}, alice.key.PrivateKey)
 	if err != nil {
@@ -1108,6 +1110,7 @@ func TestGroup50MemberCapOnSendAndReceive(t *testing.T) {
 		InviterKeyId:    alice.key.KeyID,
 		InviteeBaseUrl:  bob.baseURL,
 		InviteeKeyId:    bob.key.KeyID,
+		IssuedAtUnixMs:  nowMs,
 		ExpiresAtUnixMs: nowMs + int64(time.Hour/time.Millisecond),
 	}, alice.key.PrivateKey)
 	if err != nil {
@@ -1387,6 +1390,7 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 		InviterKeyId:    nodeB.key.KeyID,
 		InviteeBaseUrl:  nodeD.baseURL,
 		InviteeKeyId:    nodeD.key.KeyID,
+		IssuedAtUnixMs:  nowMs,
 		ExpiresAtUnixMs: nowMs + int64(time.Hour/time.Millisecond),
 	}, nodeB.key.PrivateKey)
 	if err != nil {

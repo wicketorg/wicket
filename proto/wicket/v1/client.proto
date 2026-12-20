@@ -27,6 +27,7 @@ service ClientService {
   rpc RenameGroup(RenameGroupRequest) returns (RenameGroupResponse);
   rpc InviteToGroup(InviteToGroupRequest) returns (InviteToGroupResponse);
   rpc ListGroupInvites(ListGroupInvitesRequest) returns (ListGroupInvitesResponse);
+  rpc RevokeGroupInvite(RevokeGroupInviteRequest) returns (RevokeGroupInviteResponse);
   rpc RespondGroupInvite(RespondGroupInviteRequest) returns (RespondGroupInviteResponse);
   rpc PromoteGroupMember(PromoteGroupMemberRequest) returns (PromoteGroupMemberResponse);
   rpc DemoteGroupAdmin(DemoteGroupAdminRequest) returns (DemoteGroupAdminResponse);
@@ -37,6 +38,8 @@ service ClientService {
   rpc SendDMRequest(SendDMRequestRequest) returns (SendDMRequestResponse);
   rpc ListDMRequests(ListDMRequestsRequest) returns (ListDMRequestsResponse);
   rpc RespondDMRequest(RespondDMRequestRequest) returns (RespondDMRequestResponse);
+  rpc CancelDMRequest(CancelDMRequestRequest) returns (CancelDMRequestResponse);
+  rpc SetPeerBlocked(SetPeerBlockedRequest) returns (SetPeerBlockedResponse);
 }
 
 message Passkey {
@@ -117,6 +120,7 @@ message GroupMember {
   bool key_verified = 8;
   int32 consecutive_failures = 9;
   int64 joined_at_unix_ms = 10;
+  bool is_blocked = 11;
 }
 
 message GroupInvite {
@@ -155,6 +159,7 @@ message DMRequest {
   string status = 8;
   int64 created_at_unix_ms = 9;
   int64 updated_at_unix_ms = 10;
+  int64 expires_at_unix_ms = 11;
 }
 
 message GetProfileRequest {}
@@ -394,6 +399,14 @@ message ListGroupInvitesResponse {
   repeated GroupInvite invites = 1;
 }
 
+message RevokeGroupInviteRequest {
+  string invite_id = 1;
+}
+
+message RevokeGroupInviteResponse {
+  GroupInvite invite = 1;
+}
+
 message RespondGroupInviteRequest {
   string invite_id = 1;
   bool accept = 2;
@@ -473,3 +486,18 @@ message RespondDMRequestResponse {
   Contact contact = 2;
   string conversation_id = 3;
 }
+
+message CancelDMRequestRequest {
+  string request_id = 1;
+}
+
+message CancelDMRequestResponse {
+  DMRequest request = 1;
+}
+
+message SetPeerBlockedRequest {
+  string peer_id = 1;
+  bool blocked = 2;
+}
+
+message SetPeerBlockedResponse {}

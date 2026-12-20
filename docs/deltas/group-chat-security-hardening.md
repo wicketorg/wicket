@@ -194,7 +194,7 @@ Edit the unreleased group-chat migration (`00002_group_chat.sql`) in place:
   - Needs: 1
   - Done when: `DeliverGroupEventRequest` carries verified `event_signature` and content-addressed `event_id`; `DiscardUnknown` and UUID/timestamp/freshness bounds reject invalid or replayed events before insert; `owner > admin > member` hierarchy, `ADMIN_DEMOTED`, `DemoteGroupAdmin`, `INVITE_REVOKED`, `CHECK` constraints, snapshot descendant checks, and 200-event compaction pass unit and integration tests (stories 2, 3, 6).
   - Checks: `make gen && make lint && make test`
-- [ ] 3. Name hygiene, invite revocation, rejoin guard, DM expiry, and peer rate limits / blocking (MR)
+- [x] 3. Name hygiene, invite revocation, rejoin guard, DM expiry, and peer rate limits / blocking (MR)
   - Needs: 2
   - Done when: NFC normalization + `Cc`/`Cf` stripping + 120-rune cap and self-asserted name rules hold; `RevokeGroupInvite` and `RemoveGroupMember` revoke pending invites and fold rejects pre-removal invites; rejoin requires a known admin/owner or valid descendant snapshot; `MEMBER_LEFT` uses deterministic fallback promotion; 30-day DM expiry, `CancelDMRequest`, `HasActiveSharedGroup` re-check, per-key-ID and per-(group, actor) limiters with idle eviction, invite cap/pruning, and `SetPeerBlocked` pass tests (stories 2, 3, 5, 6).
   - Checks: `make gen && make lint && make test`

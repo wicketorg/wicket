@@ -18,6 +18,7 @@ import (
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketchat/wicket/internal/controloutbox"
 	"github.com/wicketchat/wicket/internal/events"
+	"github.com/wicketchat/wicket/internal/nameutil"
 	"github.com/wicketchat/wicket/internal/peerclient"
 	"github.com/wicketchat/wicket/internal/peercrypto"
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
@@ -67,6 +68,12 @@ func (s *Service) DeliverGroupInvite(
 		}
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid group invite signature"))
 	}
+	if peerKey.IsBlocked != 0 {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+	}
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+	}
 	if peerKey.IsContact == 0 {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("only 1-on-1 contacts can send group invites"))
 	}
@@ -105,13 +112,20 @@ func (s *Service) DeliverGroupInvite(
 	if normInviteeURL, normErr := peerclient.NormalizeBaseURL(proof.GetInviteeBaseUrl()); normErr != nil || !s.isOwnAudience(normInviteeURL) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("group invite is for another server"))
 	}
+	if proof.GetIssuedAtUnixMs() <= 0 || proof.GetIssuedAtUnixMs() >= proof.GetExpiresAtUnixMs() {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invite proof issued_at_unix_ms must be positive and before expires_at_unix_ms"))
+	}
+	if proof.GetIssuedAtUnixMs() > nowMs+maxFutureSkewMs {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("invite proof issued_at_unix_ms is too far in the future"))
+	}
 	if proof.GetExpiresAtUnixMs() <= nowMs {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite has expired"))
 	}
 	if snap.GetSnapshotAtUnixMs() > nowMs+maxFutureSkewMs {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("group snapshot timestamp is too far in the future"))
 	}
-	if _, nameErr := validateGroupName(snap.GetGroupName()); nameErr != nil {
+	groupName, nameErr := validateGroupName(snap.GetGroupName())
+	if nameErr != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid group name in snapshot: %w", nameErr))
 	}
 	if len(snap.GetRoster()) == 0 || len(snap.GetRoster()) > MaxGroupMembers {
@@ -147,7 +161,7 @@ func (s *Service) DeliverGroupInvite(
 	}
 
 	receivedAtMs := nowMs
-	var brokerEventID int64
+	var brokerEventIDs []int64
 	inserted := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -157,6 +171,9 @@ func (s *Service) DeliverGroupInvite(
 				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
+		}
+		if activeKey.IsBlocked != 0 {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
 		}
 		if activeKey.IsContact == 0 {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a verified 1-on-1 contact"))
@@ -169,6 +186,9 @@ func (s *Service) DeliverGroupInvite(
 				existingInv.GroupID != proof.GetGroupId() {
 				return connect.NewError(connect.CodePermissionDenied, errors.New("invite_id conflicts with an existing invite"))
 			}
+			if existingInv.Status == InviteStatusRevoked {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite has been revoked"))
+			}
 			receivedAtMs = existingInv.CreatedAt
 			return nil
 		}
@@ -176,6 +196,27 @@ func (s *Service) DeliverGroupInvite(
 			return fmt.Errorf("check duplicate group invite: %w", lookupErr)
 		}
 
+		consumed, consErr := q.IsGroupInviteConsumed(ctx, sqlcgen.IsGroupInviteConsumedParams{
+			GroupID:  proof.GetGroupId(),
+			InviteID: proof.GetInviteId(),
+		})
+		if consErr != nil {
+			return fmt.Errorf("check consumed group invite: %w", consErr)
+		}
+		if consumed {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite has been revoked or already used"))
+		}
+
+		if pruneErr := q.DeleteExpiredOrDeclinedIncomingGroupInvites(ctx, nowMs); pruneErr != nil {
+			return fmt.Errorf("prune expired or declined incoming invites: %w", pruneErr)
+		}
+		existingPending, pendErr := q.ListPendingIncomingGroupInvitesByGroupAndInvitee(ctx, sqlcgen.ListPendingIncomingGroupInvitesByGroupAndInviteeParams{
+			GroupID:      proof.GetGroupId(),
+			InviteeKeyID: localKey.KeyID,
+		})
+		if pendErr != nil {
+			return fmt.Errorf("list pending incoming group invites: %w", pendErr)
+		}
 		if existingConv, convErr := q.GetConversationByPublicID(ctx, proof.GetGroupId()); convErr == nil {
 			if existingConv.Kind == "group" && !existingConv.LeftAt.Valid {
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("already a member of this group"))
@@ -183,12 +224,43 @@ func (s *Service) DeliverGroupInvite(
 		} else if !errors.Is(convErr, sql.ErrNoRows) {
 			return fmt.Errorf("check existing group conversation: %w", convErr)
 		}
+		pendingCount, countErr := q.CountPendingIncomingGroupInvitesByInviter(ctx, sqlcgen.CountPendingIncomingGroupInvitesByInviterParams{
+			InviterKeyID: activeKey.KeyID,
+			ExpiresAt:    nowMs,
+		})
+		if countErr != nil {
+			return fmt.Errorf("count pending incoming invites: %w", countErr)
+		}
+		var sameInviterSuperseded int64
+		for _, prev := range existingPending {
+			if prev.InviterKeyID == activeKey.KeyID && prev.ExpiresAt > nowMs {
+				sameInviterSuperseded++
+			}
+		}
+		if pendingCount-sameInviterSuperseded >= MaxPendingGroupInvitesPerInviter {
+			return connect.NewError(connect.CodeResourceExhausted, errors.New("too many pending group invites from this inviter"))
+		}
+		for _, prev := range existingPending {
+			superseded, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
+				Status:    InviteStatusExpired,
+				UpdatedAt: nowMs,
+				InviteID:  prev.InviteID,
+			})
+			if updErr != nil {
+				return fmt.Errorf("supersede pending incoming group invite: %w", updErr)
+			}
+			supEv, supEvErr := events.InsertTx(ctx, q, events.GroupInviteUpdated(groupInviteRowToProto(superseded, nowMs)), nowMs)
+			if supEvErr != nil {
+				return supEvErr
+			}
+			brokerEventIDs = append(brokerEventIDs, supEv.ID)
+		}
 
-		inviterDisplayName := cmp.Or(activeKey.DisplayName, strings.TrimSpace(inviteReq.GetInviterDisplayName()))
+		inviterDisplayName := cmp.Or(nameutil.SanitizeTruncate(activeKey.DisplayName), nameutil.SanitizeTruncate(inviteReq.GetInviterDisplayName()))
 		invRow, insErr := q.InsertGroupInvite(ctx, sqlcgen.InsertGroupInviteParams{
 			InviteID:           proof.GetInviteId(),
 			GroupID:            proof.GetGroupId(),
-			GroupName:          snap.GetGroupName(),
+			GroupName:          groupName,
 			Direction:          inviteDirectionIncoming,
 			InviterBaseUrl:     activeKey.BaseUrl,
 			InviterDisplayName: inviterDisplayName,
@@ -211,7 +283,7 @@ func (s *Service) DeliverGroupInvite(
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		brokerEventIDs = append(brokerEventIDs, ev.ID)
 		inserted = true
 		return nil
 	})
@@ -220,7 +292,7 @@ func (s *Service) DeliverGroupInvite(
 	}
 
 	if inserted {
-		s.store.Broker().Notify(brokerEventID)
+		s.notifyEvents(brokerEventIDs)
 	}
 
 	respMsg := &wicketv1.DeliverGroupInviteResponse{
@@ -269,6 +341,7 @@ func (s *Service) DeliverGroupEvent(
 	var senderBaseURL string
 	var senderSuiteID string
 	var senderPubKey []byte
+	var senderBlocked bool
 	var bootstrapped *bootstrappedJoiner
 
 	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
@@ -292,6 +365,7 @@ func (s *Service) DeliverGroupEvent(
 		senderBaseURL = peerKey.BaseUrl
 		senderSuiteID = peerKey.SuiteID
 		senderPubKey = peerKey.PublicKey
+		senderBlocked = peerKey.IsBlocked != 0
 
 	case errors.Is(err, sql.ErrNoRows):
 		// Check if sender is a pending group peer awaiting key verification.
@@ -320,6 +394,7 @@ func (s *Service) DeliverGroupEvent(
 			senderBaseURL = promotedPeer.BaseUrl
 			senderSuiteID = promotedKey.SuiteID
 			senderPubKey = promotedKey.PublicKey
+			senderBlocked = promotedPeer.IsBlocked != 0
 		case !errors.Is(pendErr, sql.ErrNoRows):
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending peer: %w", pendErr))
 		default:
@@ -346,6 +421,7 @@ func (s *Service) DeliverGroupEvent(
 				senderBaseURL = recheckKey.BaseUrl
 				senderSuiteID = recheckKey.SuiteID
 				senderPubKey = recheckKey.PublicKey
+				senderBlocked = recheckKey.IsBlocked != 0
 			case errors.Is(recheckErr, sql.ErrNoRows):
 				// Unknown key_id: only MEMBER_JOINED can bootstrap trust via invite_proof + GetServerKey.
 				var bootErr error
@@ -365,8 +441,17 @@ func (s *Service) DeliverGroupEvent(
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
 	}
 
+	if senderBlocked {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+	}
 	if env.GetKeyId() != eventReq.GetActorKeyId() {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("envelope key_id must match actor_key_id"))
+	}
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+	}
+	if s.groupEventLimiter != nil && !s.groupEventLimiter.Allow(eventReq.GetGroupId()+"\x00"+eventReq.GetActorKeyId(), s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many group events from this member; wait a minute and try again"))
 	}
 	if valErr := validateDeliverGroupEventRequest(&eventReq); valErr != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, valErr)
@@ -423,6 +508,19 @@ func (s *Service) DeliverGroupEvent(
 	wakeOutbox := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if bootstrapped == nil {
+			activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
+			if keyErr != nil {
+				if errors.Is(keyErr, sql.ErrNoRows) {
+					return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				}
+				return fmt.Errorf("verify sender key in tx: %w", keyErr)
+			}
+			if activeKey.IsBlocked != 0 {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+			}
+		}
+
 		currentConv, convErr := q.GetConversationByID(ctx, conv.ID)
 		if convErr != nil {
 			return fmt.Errorf("reload group conversation: %w", convErr)
@@ -506,6 +604,19 @@ func (s *Service) DeliverGroupEvent(
 			if bootstrapped != nil {
 				if bootPersistErr := persistBootstrappedPeerTx(ctx, q, currentConv.ID, bootstrapped, nowMs); bootPersistErr != nil {
 					return bootPersistErr
+				}
+			} else if selfName := nameutil.Sanitize(eventReq.GetTargetDisplayName()); selfName != "" {
+				activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
+				if keyErr == nil && activeKey.IsContact == 0 {
+					if updErr := q.SetPeerSelfAssertedDisplayName(ctx, sqlcgen.SetPeerSelfAssertedDisplayNameParams{
+						DisplayName: selfName,
+						UpdatedAt:   nowMs,
+						ID:          activeKey.PeerID,
+					}); updErr != nil {
+						return fmt.Errorf("update self-asserted display name: %w", updErr)
+					}
+				} else if keyErr != nil && !errors.Is(keyErr, sql.ErrNoRows) {
+					return fmt.Errorf("lookup sender peer for display name: %w", keyErr)
 				}
 			}
 
@@ -762,7 +873,7 @@ func (s *Service) bootstrapUnknownJoiner(
 
 			bootstrapped = &bootstrappedJoiner{
 				baseURL:     verified.BaseURL,
-				displayName: strings.TrimSpace(dst.GetTargetDisplayName()),
+				displayName: nameutil.Sanitize(dst.GetTargetDisplayName()),
 				suiteID:     verified.SuiteID,
 				keyID:       verified.KeyID,
 				pubKey:      verified.PublicKey,
@@ -801,6 +912,12 @@ func (s *Service) verifyMemberJoinedProof(
 	}
 	if proof.GetInviteId() == "" {
 		return connect.NewError(connect.CodeInvalidArgument, errors.New("invite_proof invite_id is required"))
+	}
+	if proof.GetIssuedAtUnixMs() <= 0 || proof.GetIssuedAtUnixMs() >= proof.GetExpiresAtUnixMs() {
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("invite_proof issued_at_unix_ms must be positive and before expires_at_unix_ms"))
+	}
+	if proof.GetIssuedAtUnixMs() > nowMs+maxFutureSkewMs {
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("invite_proof issued_at_unix_ms is too far in the future"))
 	}
 	if proof.GetExpiresAtUnixMs() <= nowMs {
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("invite_proof has expired"))
@@ -909,6 +1026,15 @@ func persistBootstrappedPeerTx(ctx context.Context, q *sqlcgen.Queries, convID i
 		if existing.BaseUrl != b.baseURL {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("key_id is already pinned to a different base_url"))
 		}
+		if existing.IsContact == 0 && b.displayName != "" {
+			if updErr := q.SetPeerSelfAssertedDisplayName(ctx, sqlcgen.SetPeerSelfAssertedDisplayNameParams{
+				DisplayName: b.displayName,
+				UpdatedAt:   nowMs,
+				ID:          existing.PeerID,
+			}); updErr != nil {
+				return fmt.Errorf("update self-asserted display name for existing peer: %w", updErr)
+			}
+		}
 		return q.DeleteGroupPendingPeer(ctx, sqlcgen.DeleteGroupPendingPeerParams{
 			ConversationID: convID,
 			ExpectedKeyID:  b.keyID,
@@ -923,13 +1049,18 @@ func persistBootstrappedPeerTx(ctx context.Context, q *sqlcgen.Queries, convID i
 		return connect.NewError(connect.CodePermissionDenied, errors.New("base_url is already pinned to a different key"))
 
 	case errors.Is(err, sql.ErrNoRows):
+		var selfAsserted int64
+		if b.displayName != "" {
+			selfAsserted = 1
+		}
 		peerRow, insErr := q.InsertVerifiedGroupPeer(ctx, sqlcgen.InsertVerifiedGroupPeerParams{
-			PublicID:        uuid.NewV7().String(),
-			BaseUrl:         b.baseURL,
-			DisplayName:     b.displayName,
-			SupportedSuites: b.suiteID,
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:                uuid.NewV7().String(),
+			BaseUrl:                 b.baseURL,
+			DisplayName:             b.displayName,
+			SupportedSuites:         b.suiteID,
+			DisplayNameSelfAsserted: selfAsserted,
+			CreatedAt:               nowMs,
+			UpdatedAt:               nowMs,
 		})
 		if insErr != nil {
 			return fmt.Errorf("insert verified group peer: %w", insErr)
@@ -977,6 +1108,9 @@ func validateDeliverGroupEventRequest(req *wicketv1.DeliverGroupEventRequest) er
 		}
 		if _, err := uuid.Parse(proof.GetInviteId()); err != nil {
 			return errors.New("invite_proof invite_id must be a valid UUID")
+		}
+		if _, err := nameutil.Validate(req.GetTargetDisplayName(), "target_display_name"); err != nil {
+			return err
 		}
 		return nil
 	case EventInviteRevoked:
@@ -1376,7 +1510,7 @@ func remoteEventSystemMessage(
 	case EventMemberJoined:
 		name := cmp.Or(
 			findMemberLabel(afterMembers, ev.GetActorKeyId()),
-			strings.TrimSpace(ev.GetTargetDisplayName()),
+			nameutil.Sanitize(ev.GetTargetDisplayName()),
 			findMemberLabel(beforeMembers, ev.GetActorKeyId()),
 			strings.TrimSpace(ev.GetTargetBaseUrl()),
 			"A member",
@@ -1402,7 +1536,7 @@ func remoteEventSystemMessage(
 	case EventAdminSteppedDown:
 		return fmt.Sprintf("%s stepped down as admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"))
 	case EventGroupRenamed:
-		name := strings.TrimSpace(ev.GetGroupName())
+		name := nameutil.Sanitize(ev.GetGroupName())
 		if name == "" {
 			return ""
 		}

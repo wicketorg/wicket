@@ -709,6 +709,7 @@ type GroupInviteProof struct {
 	InviteeKeyId    string                 `protobuf:"bytes,6,opt,name=invitee_key_id,json=inviteeKeyId,proto3" json:"invitee_key_id,omitempty"`
 	ExpiresAtUnixMs int64                  `protobuf:"varint,7,opt,name=expires_at_unix_ms,json=expiresAtUnixMs,proto3" json:"expires_at_unix_ms,omitempty"`
 	Signature       []byte                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"` // domain-separated admin signature over canonical proof fields
+	IssuedAtUnixMs  int64                  `protobuf:"varint,9,opt,name=issued_at_unix_ms,json=issuedAtUnixMs,proto3" json:"issued_at_unix_ms,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -797,6 +798,13 @@ func (x *GroupInviteProof) GetSignature() []byte {
 		return x.Signature
 	}
 	return nil
+}
+
+func (x *GroupInviteProof) GetIssuedAtUnixMs() int64 {
+	if x != nil {
+		return x.IssuedAtUnixMs
+	}
+	return 0
 }
 
 type DeliverGroupInviteRequest struct {
@@ -1520,7 +1528,7 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\tsignature\x18\t \x01(\fR\tsignature\x12,\n" +
 	"\x12prev_snapshot_hash\x18\n" +
 	" \x01(\tR\x10prevSnapshotHash\x12#\n" +
-	"\rsnapshot_hash\x18\v \x01(\tR\fsnapshotHash\"\xa6\x02\n" +
+	"\rsnapshot_hash\x18\v \x01(\tR\fsnapshotHash\"\xd1\x02\n" +
 	"\x10GroupInviteProof\x12\x1b\n" +
 	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12\x19\n" +
 	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12\x19\n" +
@@ -1529,7 +1537,8 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\x10invitee_base_url\x18\x05 \x01(\tR\x0einviteeBaseUrl\x12$\n" +
 	"\x0einvitee_key_id\x18\x06 \x01(\tR\finviteeKeyId\x12+\n" +
 	"\x12expires_at_unix_ms\x18\a \x01(\x03R\x0fexpiresAtUnixMs\x12\x1c\n" +
-	"\tsignature\x18\b \x01(\fR\tsignature\"\xe0\x01\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature\x12)\n" +
+	"\x11issued_at_unix_ms\x18\t \x01(\x03R\x0eissuedAtUnixMs\"\xe0\x01\n" +
 	"\x19DeliverGroupInviteRequest\x121\n" +
 	"\x05proof\x18\x01 \x01(\v2\x1b.wicket.v1.GroupInviteProofR\x05proof\x12(\n" +
 	"\x10inviter_base_url\x18\x02 \x01(\tR\x0einviterBaseUrl\x120\n" +

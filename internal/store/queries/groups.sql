@@ -33,6 +33,7 @@ SELECT
     p.base_url,
     p.display_name,
     p.is_contact,
+    p.is_blocked,
     p.consecutive_failures,
     CAST(COALESCE((
         SELECT pk.key_id
@@ -167,6 +168,36 @@ UPDATE group_invites
 SET status = ?, updated_at = ?
 WHERE invite_id = ?
 RETURNING id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at;
+
+-- name: ListPendingGroupInvitesByGroupAndInvitee :many
+SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+FROM group_invites
+WHERE group_id = ? AND invitee_key_id = ? AND direction = 'outgoing' AND status = 'pending'
+ORDER BY created_at ASC, id ASC;
+
+-- name: ListPendingIncomingGroupInvitesByGroupAndInvitee :many
+SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+FROM group_invites
+WHERE group_id = ? AND invitee_key_id = ? AND direction = 'incoming' AND status = 'pending'
+ORDER BY created_at ASC, id ASC;
+
+-- name: ExpireStalePendingGroupInvites :exec
+UPDATE group_invites
+SET status = 'expired', updated_at = ?
+WHERE status = 'pending' AND expires_at <= ?;
+
+-- name: DeleteExpiredOrDeclinedIncomingGroupInvites :exec
+DELETE FROM group_invites
+WHERE direction = 'incoming'
+  AND (status IN ('expired', 'declined') OR (status = 'pending' AND expires_at <= ?));
+
+-- name: CountPendingIncomingGroupInvitesByInviter :one
+SELECT COUNT(*) AS count
+FROM group_invites
+WHERE direction = 'incoming'
+  AND inviter_key_id = ?
+  AND status = 'pending'
+  AND expires_at > ?;
 
 -- name: UpsertGroupPendingPeer :one
 INSERT INTO group_pending_peers (

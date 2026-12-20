@@ -113,7 +113,7 @@ func NewLimiter(perMinute, burst int) *Limiter {
 func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	errWriter := connect.NewErrorWriter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !l.allow(ClientKey(r.Context()), time.Now()) {
+		if !l.Allow(ClientKey(r.Context()), time.Now()) {
 			_ = errWriter.Write(w, r, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests; wait a minute and try again")))
 			return
 		}
@@ -121,11 +121,15 @@ func (l *Limiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-func (l *Limiter) allow(key string, now time.Time) bool {
+// Allow reports whether key may perform one request at now, evicting idle
+// entries after limiterIdle has elapsed.
+func (l *Limiter) Allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if now.Sub(l.lastPrune) >= limiterIdle {
+	if l.lastPrune.IsZero() {
+		l.lastPrune = now
+	} else if now.Sub(l.lastPrune) >= limiterIdle {
 		maps.DeleteFunc(l.clients, func(_ string, c *clientLimiter) bool {
 			return now.Sub(c.lastSeen) >= limiterIdle
 		})

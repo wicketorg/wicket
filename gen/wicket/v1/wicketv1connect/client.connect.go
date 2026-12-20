@@ -102,6 +102,9 @@ const (
 	// ClientServiceListGroupInvitesProcedure is the fully-qualified name of the ClientService's
 	// ListGroupInvites RPC.
 	ClientServiceListGroupInvitesProcedure = "/wicket.v1.ClientService/ListGroupInvites"
+	// ClientServiceRevokeGroupInviteProcedure is the fully-qualified name of the ClientService's
+	// RevokeGroupInvite RPC.
+	ClientServiceRevokeGroupInviteProcedure = "/wicket.v1.ClientService/RevokeGroupInvite"
 	// ClientServiceRespondGroupInviteProcedure is the fully-qualified name of the ClientService's
 	// RespondGroupInvite RPC.
 	ClientServiceRespondGroupInviteProcedure = "/wicket.v1.ClientService/RespondGroupInvite"
@@ -132,6 +135,12 @@ const (
 	// ClientServiceRespondDMRequestProcedure is the fully-qualified name of the ClientService's
 	// RespondDMRequest RPC.
 	ClientServiceRespondDMRequestProcedure = "/wicket.v1.ClientService/RespondDMRequest"
+	// ClientServiceCancelDMRequestProcedure is the fully-qualified name of the ClientService's
+	// CancelDMRequest RPC.
+	ClientServiceCancelDMRequestProcedure = "/wicket.v1.ClientService/CancelDMRequest"
+	// ClientServiceSetPeerBlockedProcedure is the fully-qualified name of the ClientService's
+	// SetPeerBlocked RPC.
+	ClientServiceSetPeerBlockedProcedure = "/wicket.v1.ClientService/SetPeerBlocked"
 )
 
 // ClientServiceClient is a client for the wicket.v1.ClientService service.
@@ -160,6 +169,7 @@ type ClientServiceClient interface {
 	RenameGroup(context.Context, *connect.Request[v1.RenameGroupRequest]) (*connect.Response[v1.RenameGroupResponse], error)
 	InviteToGroup(context.Context, *connect.Request[v1.InviteToGroupRequest]) (*connect.Response[v1.InviteToGroupResponse], error)
 	ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error)
+	RevokeGroupInvite(context.Context, *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error)
 	RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error)
 	PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error)
 	DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error)
@@ -170,6 +180,8 @@ type ClientServiceClient interface {
 	SendDMRequest(context.Context, *connect.Request[v1.SendDMRequestRequest]) (*connect.Response[v1.SendDMRequestResponse], error)
 	ListDMRequests(context.Context, *connect.Request[v1.ListDMRequestsRequest]) (*connect.Response[v1.ListDMRequestsResponse], error)
 	RespondDMRequest(context.Context, *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error)
+	CancelDMRequest(context.Context, *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error)
+	SetPeerBlocked(context.Context, *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error)
 }
 
 // NewClientServiceClient constructs a client for the wicket.v1.ClientService service. By default,
@@ -321,6 +333,12 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("ListGroupInvites")),
 			connect.WithClientOptions(opts...),
 		),
+		revokeGroupInvite: connect.NewClient[v1.RevokeGroupInviteRequest, v1.RevokeGroupInviteResponse](
+			httpClient,
+			baseURL+ClientServiceRevokeGroupInviteProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("RevokeGroupInvite")),
+			connect.WithClientOptions(opts...),
+		),
 		respondGroupInvite: connect.NewClient[v1.RespondGroupInviteRequest, v1.RespondGroupInviteResponse](
 			httpClient,
 			baseURL+ClientServiceRespondGroupInviteProcedure,
@@ -381,6 +399,18 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("RespondDMRequest")),
 			connect.WithClientOptions(opts...),
 		),
+		cancelDMRequest: connect.NewClient[v1.CancelDMRequestRequest, v1.CancelDMRequestResponse](
+			httpClient,
+			baseURL+ClientServiceCancelDMRequestProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("CancelDMRequest")),
+			connect.WithClientOptions(opts...),
+		),
+		setPeerBlocked: connect.NewClient[v1.SetPeerBlockedRequest, v1.SetPeerBlockedResponse](
+			httpClient,
+			baseURL+ClientServiceSetPeerBlockedProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("SetPeerBlocked")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -409,6 +439,7 @@ type clientServiceClient struct {
 	renameGroup          *connect.Client[v1.RenameGroupRequest, v1.RenameGroupResponse]
 	inviteToGroup        *connect.Client[v1.InviteToGroupRequest, v1.InviteToGroupResponse]
 	listGroupInvites     *connect.Client[v1.ListGroupInvitesRequest, v1.ListGroupInvitesResponse]
+	revokeGroupInvite    *connect.Client[v1.RevokeGroupInviteRequest, v1.RevokeGroupInviteResponse]
 	respondGroupInvite   *connect.Client[v1.RespondGroupInviteRequest, v1.RespondGroupInviteResponse]
 	promoteGroupMember   *connect.Client[v1.PromoteGroupMemberRequest, v1.PromoteGroupMemberResponse]
 	demoteGroupAdmin     *connect.Client[v1.DemoteGroupAdminRequest, v1.DemoteGroupAdminResponse]
@@ -419,6 +450,8 @@ type clientServiceClient struct {
 	sendDMRequest        *connect.Client[v1.SendDMRequestRequest, v1.SendDMRequestResponse]
 	listDMRequests       *connect.Client[v1.ListDMRequestsRequest, v1.ListDMRequestsResponse]
 	respondDMRequest     *connect.Client[v1.RespondDMRequestRequest, v1.RespondDMRequestResponse]
+	cancelDMRequest      *connect.Client[v1.CancelDMRequestRequest, v1.CancelDMRequestResponse]
+	setPeerBlocked       *connect.Client[v1.SetPeerBlockedRequest, v1.SetPeerBlockedResponse]
 }
 
 // GetProfile calls wicket.v1.ClientService.GetProfile.
@@ -536,6 +569,11 @@ func (c *clientServiceClient) ListGroupInvites(ctx context.Context, req *connect
 	return c.listGroupInvites.CallUnary(ctx, req)
 }
 
+// RevokeGroupInvite calls wicket.v1.ClientService.RevokeGroupInvite.
+func (c *clientServiceClient) RevokeGroupInvite(ctx context.Context, req *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error) {
+	return c.revokeGroupInvite.CallUnary(ctx, req)
+}
+
 // RespondGroupInvite calls wicket.v1.ClientService.RespondGroupInvite.
 func (c *clientServiceClient) RespondGroupInvite(ctx context.Context, req *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error) {
 	return c.respondGroupInvite.CallUnary(ctx, req)
@@ -586,6 +624,16 @@ func (c *clientServiceClient) RespondDMRequest(ctx context.Context, req *connect
 	return c.respondDMRequest.CallUnary(ctx, req)
 }
 
+// CancelDMRequest calls wicket.v1.ClientService.CancelDMRequest.
+func (c *clientServiceClient) CancelDMRequest(ctx context.Context, req *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error) {
+	return c.cancelDMRequest.CallUnary(ctx, req)
+}
+
+// SetPeerBlocked calls wicket.v1.ClientService.SetPeerBlocked.
+func (c *clientServiceClient) SetPeerBlocked(ctx context.Context, req *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error) {
+	return c.setPeerBlocked.CallUnary(ctx, req)
+}
+
 // ClientServiceHandler is an implementation of the wicket.v1.ClientService service.
 type ClientServiceHandler interface {
 	GetProfile(context.Context, *connect.Request[v1.GetProfileRequest]) (*connect.Response[v1.GetProfileResponse], error)
@@ -612,6 +660,7 @@ type ClientServiceHandler interface {
 	RenameGroup(context.Context, *connect.Request[v1.RenameGroupRequest]) (*connect.Response[v1.RenameGroupResponse], error)
 	InviteToGroup(context.Context, *connect.Request[v1.InviteToGroupRequest]) (*connect.Response[v1.InviteToGroupResponse], error)
 	ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error)
+	RevokeGroupInvite(context.Context, *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error)
 	RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error)
 	PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error)
 	DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error)
@@ -622,6 +671,8 @@ type ClientServiceHandler interface {
 	SendDMRequest(context.Context, *connect.Request[v1.SendDMRequestRequest]) (*connect.Response[v1.SendDMRequestResponse], error)
 	ListDMRequests(context.Context, *connect.Request[v1.ListDMRequestsRequest]) (*connect.Response[v1.ListDMRequestsResponse], error)
 	RespondDMRequest(context.Context, *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error)
+	CancelDMRequest(context.Context, *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error)
+	SetPeerBlocked(context.Context, *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error)
 }
 
 // NewClientServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -769,6 +820,12 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("ListGroupInvites")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServiceRevokeGroupInviteHandler := connect.NewUnaryHandler(
+		ClientServiceRevokeGroupInviteProcedure,
+		svc.RevokeGroupInvite,
+		connect.WithSchema(clientServiceMethods.ByName("RevokeGroupInvite")),
+		connect.WithHandlerOptions(opts...),
+	)
 	clientServiceRespondGroupInviteHandler := connect.NewUnaryHandler(
 		ClientServiceRespondGroupInviteProcedure,
 		svc.RespondGroupInvite,
@@ -829,6 +886,18 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("RespondDMRequest")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServiceCancelDMRequestHandler := connect.NewUnaryHandler(
+		ClientServiceCancelDMRequestProcedure,
+		svc.CancelDMRequest,
+		connect.WithSchema(clientServiceMethods.ByName("CancelDMRequest")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceSetPeerBlockedHandler := connect.NewUnaryHandler(
+		ClientServiceSetPeerBlockedProcedure,
+		svc.SetPeerBlocked,
+		connect.WithSchema(clientServiceMethods.ByName("SetPeerBlocked")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/wicket.v1.ClientService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ClientServiceGetProfileProcedure:
@@ -877,6 +946,8 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceInviteToGroupHandler.ServeHTTP(w, r)
 		case ClientServiceListGroupInvitesProcedure:
 			clientServiceListGroupInvitesHandler.ServeHTTP(w, r)
+		case ClientServiceRevokeGroupInviteProcedure:
+			clientServiceRevokeGroupInviteHandler.ServeHTTP(w, r)
 		case ClientServiceRespondGroupInviteProcedure:
 			clientServiceRespondGroupInviteHandler.ServeHTTP(w, r)
 		case ClientServicePromoteGroupMemberProcedure:
@@ -897,6 +968,10 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceListDMRequestsHandler.ServeHTTP(w, r)
 		case ClientServiceRespondDMRequestProcedure:
 			clientServiceRespondDMRequestHandler.ServeHTTP(w, r)
+		case ClientServiceCancelDMRequestProcedure:
+			clientServiceCancelDMRequestHandler.ServeHTTP(w, r)
+		case ClientServiceSetPeerBlockedProcedure:
+			clientServiceSetPeerBlockedHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -998,6 +1073,10 @@ func (UnimplementedClientServiceHandler) ListGroupInvites(context.Context, *conn
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.ListGroupInvites is not implemented"))
 }
 
+func (UnimplementedClientServiceHandler) RevokeGroupInvite(context.Context, *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RevokeGroupInvite is not implemented"))
+}
+
 func (UnimplementedClientServiceHandler) RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RespondGroupInvite is not implemented"))
 }
@@ -1036,4 +1115,12 @@ func (UnimplementedClientServiceHandler) ListDMRequests(context.Context, *connec
 
 func (UnimplementedClientServiceHandler) RespondDMRequest(context.Context, *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RespondDMRequest is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) CancelDMRequest(context.Context, *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.CancelDMRequest is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) SetPeerBlocked(context.Context, *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.SetPeerBlocked is not implemented"))
 }

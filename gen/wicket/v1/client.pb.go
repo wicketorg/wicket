@@ -621,6 +621,7 @@ type GroupMember struct {
 	KeyVerified         bool                   `protobuf:"varint,8,opt,name=key_verified,json=keyVerified,proto3" json:"key_verified,omitempty"`
 	ConsecutiveFailures int32                  `protobuf:"varint,9,opt,name=consecutive_failures,json=consecutiveFailures,proto3" json:"consecutive_failures,omitempty"`
 	JoinedAtUnixMs      int64                  `protobuf:"varint,10,opt,name=joined_at_unix_ms,json=joinedAtUnixMs,proto3" json:"joined_at_unix_ms,omitempty"`
+	IsBlocked           bool                   `protobuf:"varint,11,opt,name=is_blocked,json=isBlocked,proto3" json:"is_blocked,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -723,6 +724,13 @@ func (x *GroupMember) GetJoinedAtUnixMs() int64 {
 		return x.JoinedAtUnixMs
 	}
 	return 0
+}
+
+func (x *GroupMember) GetIsBlocked() bool {
+	if x != nil {
+		return x.IsBlocked
+	}
+	return false
 }
 
 type GroupInvite struct {
@@ -961,6 +969,7 @@ type DMRequest struct {
 	Status           string                 `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
 	CreatedAtUnixMs  int64                  `protobuf:"varint,9,opt,name=created_at_unix_ms,json=createdAtUnixMs,proto3" json:"created_at_unix_ms,omitempty"`
 	UpdatedAtUnixMs  int64                  `protobuf:"varint,10,opt,name=updated_at_unix_ms,json=updatedAtUnixMs,proto3" json:"updated_at_unix_ms,omitempty"`
+	ExpiresAtUnixMs  int64                  `protobuf:"varint,11,opt,name=expires_at_unix_ms,json=expiresAtUnixMs,proto3" json:"expires_at_unix_ms,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1061,6 +1070,13 @@ func (x *DMRequest) GetCreatedAtUnixMs() int64 {
 func (x *DMRequest) GetUpdatedAtUnixMs() int64 {
 	if x != nil {
 		return x.UpdatedAtUnixMs
+	}
+	return 0
+}
+
+func (x *DMRequest) GetExpiresAtUnixMs() int64 {
+	if x != nil {
+		return x.ExpiresAtUnixMs
 	}
 	return 0
 }
@@ -3807,6 +3823,94 @@ func (x *ListGroupInvitesResponse) GetInvites() []*GroupInvite {
 	return nil
 }
 
+type RevokeGroupInviteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InviteId      string                 `protobuf:"bytes,1,opt,name=invite_id,json=inviteId,proto3" json:"invite_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeGroupInviteRequest) Reset() {
+	*x = RevokeGroupInviteRequest{}
+	mi := &file_wicket_v1_client_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeGroupInviteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeGroupInviteRequest) ProtoMessage() {}
+
+func (x *RevokeGroupInviteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_client_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeGroupInviteRequest.ProtoReflect.Descriptor instead.
+func (*RevokeGroupInviteRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *RevokeGroupInviteRequest) GetInviteId() string {
+	if x != nil {
+		return x.InviteId
+	}
+	return ""
+}
+
+type RevokeGroupInviteResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Invite        *GroupInvite           `protobuf:"bytes,1,opt,name=invite,proto3" json:"invite,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeGroupInviteResponse) Reset() {
+	*x = RevokeGroupInviteResponse{}
+	mi := &file_wicket_v1_client_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeGroupInviteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeGroupInviteResponse) ProtoMessage() {}
+
+func (x *RevokeGroupInviteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_client_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeGroupInviteResponse.ProtoReflect.Descriptor instead.
+func (*RevokeGroupInviteResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *RevokeGroupInviteResponse) GetInvite() *GroupInvite {
+	if x != nil {
+		return x.Invite
+	}
+	return nil
+}
+
 type RespondGroupInviteRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InviteId      string                 `protobuf:"bytes,1,opt,name=invite_id,json=inviteId,proto3" json:"invite_id,omitempty"`
@@ -3817,7 +3921,7 @@ type RespondGroupInviteRequest struct {
 
 func (x *RespondGroupInviteRequest) Reset() {
 	*x = RespondGroupInviteRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[65]
+	mi := &file_wicket_v1_client_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3829,7 +3933,7 @@ func (x *RespondGroupInviteRequest) String() string {
 func (*RespondGroupInviteRequest) ProtoMessage() {}
 
 func (x *RespondGroupInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[65]
+	mi := &file_wicket_v1_client_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3842,7 +3946,7 @@ func (x *RespondGroupInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondGroupInviteRequest.ProtoReflect.Descriptor instead.
 func (*RespondGroupInviteRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{65}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *RespondGroupInviteRequest) GetInviteId() string {
@@ -3869,7 +3973,7 @@ type RespondGroupInviteResponse struct {
 
 func (x *RespondGroupInviteResponse) Reset() {
 	*x = RespondGroupInviteResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[66]
+	mi := &file_wicket_v1_client_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3881,7 +3985,7 @@ func (x *RespondGroupInviteResponse) String() string {
 func (*RespondGroupInviteResponse) ProtoMessage() {}
 
 func (x *RespondGroupInviteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[66]
+	mi := &file_wicket_v1_client_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3894,7 +3998,7 @@ func (x *RespondGroupInviteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondGroupInviteResponse.ProtoReflect.Descriptor instead.
 func (*RespondGroupInviteResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{66}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *RespondGroupInviteResponse) GetInvite() *GroupInvite {
@@ -3921,7 +4025,7 @@ type PromoteGroupMemberRequest struct {
 
 func (x *PromoteGroupMemberRequest) Reset() {
 	*x = PromoteGroupMemberRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[67]
+	mi := &file_wicket_v1_client_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3933,7 +4037,7 @@ func (x *PromoteGroupMemberRequest) String() string {
 func (*PromoteGroupMemberRequest) ProtoMessage() {}
 
 func (x *PromoteGroupMemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[67]
+	mi := &file_wicket_v1_client_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3946,7 +4050,7 @@ func (x *PromoteGroupMemberRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteGroupMemberRequest.ProtoReflect.Descriptor instead.
 func (*PromoteGroupMemberRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{67}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *PromoteGroupMemberRequest) GetConversationId() string {
@@ -3971,7 +4075,7 @@ type PromoteGroupMemberResponse struct {
 
 func (x *PromoteGroupMemberResponse) Reset() {
 	*x = PromoteGroupMemberResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[68]
+	mi := &file_wicket_v1_client_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3983,7 +4087,7 @@ func (x *PromoteGroupMemberResponse) String() string {
 func (*PromoteGroupMemberResponse) ProtoMessage() {}
 
 func (x *PromoteGroupMemberResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[68]
+	mi := &file_wicket_v1_client_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3996,7 +4100,7 @@ func (x *PromoteGroupMemberResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PromoteGroupMemberResponse.ProtoReflect.Descriptor instead.
 func (*PromoteGroupMemberResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{68}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{70}
 }
 
 type DemoteGroupAdminRequest struct {
@@ -4009,7 +4113,7 @@ type DemoteGroupAdminRequest struct {
 
 func (x *DemoteGroupAdminRequest) Reset() {
 	*x = DemoteGroupAdminRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[69]
+	mi := &file_wicket_v1_client_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4021,7 +4125,7 @@ func (x *DemoteGroupAdminRequest) String() string {
 func (*DemoteGroupAdminRequest) ProtoMessage() {}
 
 func (x *DemoteGroupAdminRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[69]
+	mi := &file_wicket_v1_client_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4034,7 +4138,7 @@ func (x *DemoteGroupAdminRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DemoteGroupAdminRequest.ProtoReflect.Descriptor instead.
 func (*DemoteGroupAdminRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{69}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DemoteGroupAdminRequest) GetConversationId() string {
@@ -4059,7 +4163,7 @@ type DemoteGroupAdminResponse struct {
 
 func (x *DemoteGroupAdminResponse) Reset() {
 	*x = DemoteGroupAdminResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[70]
+	mi := &file_wicket_v1_client_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4071,7 +4175,7 @@ func (x *DemoteGroupAdminResponse) String() string {
 func (*DemoteGroupAdminResponse) ProtoMessage() {}
 
 func (x *DemoteGroupAdminResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[70]
+	mi := &file_wicket_v1_client_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4084,7 +4188,7 @@ func (x *DemoteGroupAdminResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DemoteGroupAdminResponse.ProtoReflect.Descriptor instead.
 func (*DemoteGroupAdminResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{70}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{72}
 }
 
 type StepDownGroupAdminRequest struct {
@@ -4096,7 +4200,7 @@ type StepDownGroupAdminRequest struct {
 
 func (x *StepDownGroupAdminRequest) Reset() {
 	*x = StepDownGroupAdminRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[71]
+	mi := &file_wicket_v1_client_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4108,7 +4212,7 @@ func (x *StepDownGroupAdminRequest) String() string {
 func (*StepDownGroupAdminRequest) ProtoMessage() {}
 
 func (x *StepDownGroupAdminRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[71]
+	mi := &file_wicket_v1_client_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4121,7 +4225,7 @@ func (x *StepDownGroupAdminRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepDownGroupAdminRequest.ProtoReflect.Descriptor instead.
 func (*StepDownGroupAdminRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{71}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *StepDownGroupAdminRequest) GetConversationId() string {
@@ -4139,7 +4243,7 @@ type StepDownGroupAdminResponse struct {
 
 func (x *StepDownGroupAdminResponse) Reset() {
 	*x = StepDownGroupAdminResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[72]
+	mi := &file_wicket_v1_client_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4151,7 +4255,7 @@ func (x *StepDownGroupAdminResponse) String() string {
 func (*StepDownGroupAdminResponse) ProtoMessage() {}
 
 func (x *StepDownGroupAdminResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[72]
+	mi := &file_wicket_v1_client_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4164,7 +4268,7 @@ func (x *StepDownGroupAdminResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StepDownGroupAdminResponse.ProtoReflect.Descriptor instead.
 func (*StepDownGroupAdminResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{72}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{74}
 }
 
 type RemoveGroupMemberRequest struct {
@@ -4177,7 +4281,7 @@ type RemoveGroupMemberRequest struct {
 
 func (x *RemoveGroupMemberRequest) Reset() {
 	*x = RemoveGroupMemberRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[73]
+	mi := &file_wicket_v1_client_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4189,7 +4293,7 @@ func (x *RemoveGroupMemberRequest) String() string {
 func (*RemoveGroupMemberRequest) ProtoMessage() {}
 
 func (x *RemoveGroupMemberRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[73]
+	mi := &file_wicket_v1_client_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4202,7 +4306,7 @@ func (x *RemoveGroupMemberRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveGroupMemberRequest.ProtoReflect.Descriptor instead.
 func (*RemoveGroupMemberRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{73}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *RemoveGroupMemberRequest) GetConversationId() string {
@@ -4227,7 +4331,7 @@ type RemoveGroupMemberResponse struct {
 
 func (x *RemoveGroupMemberResponse) Reset() {
 	*x = RemoveGroupMemberResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[74]
+	mi := &file_wicket_v1_client_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4239,7 +4343,7 @@ func (x *RemoveGroupMemberResponse) String() string {
 func (*RemoveGroupMemberResponse) ProtoMessage() {}
 
 func (x *RemoveGroupMemberResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[74]
+	mi := &file_wicket_v1_client_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4252,7 +4356,7 @@ func (x *RemoveGroupMemberResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveGroupMemberResponse.ProtoReflect.Descriptor instead.
 func (*RemoveGroupMemberResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{74}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{76}
 }
 
 type LeaveGroupRequest struct {
@@ -4265,7 +4369,7 @@ type LeaveGroupRequest struct {
 
 func (x *LeaveGroupRequest) Reset() {
 	*x = LeaveGroupRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[75]
+	mi := &file_wicket_v1_client_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4277,7 +4381,7 @@ func (x *LeaveGroupRequest) String() string {
 func (*LeaveGroupRequest) ProtoMessage() {}
 
 func (x *LeaveGroupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[75]
+	mi := &file_wicket_v1_client_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4290,7 +4394,7 @@ func (x *LeaveGroupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveGroupRequest.ProtoReflect.Descriptor instead.
 func (*LeaveGroupRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{75}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *LeaveGroupRequest) GetConversationId() string {
@@ -4315,7 +4419,7 @@ type LeaveGroupResponse struct {
 
 func (x *LeaveGroupResponse) Reset() {
 	*x = LeaveGroupResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[76]
+	mi := &file_wicket_v1_client_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4327,7 +4431,7 @@ func (x *LeaveGroupResponse) String() string {
 func (*LeaveGroupResponse) ProtoMessage() {}
 
 func (x *LeaveGroupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[76]
+	mi := &file_wicket_v1_client_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4340,7 +4444,7 @@ func (x *LeaveGroupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveGroupResponse.ProtoReflect.Descriptor instead.
 func (*LeaveGroupResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{76}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{78}
 }
 
 type GetMessageDeliveriesRequest struct {
@@ -4352,7 +4456,7 @@ type GetMessageDeliveriesRequest struct {
 
 func (x *GetMessageDeliveriesRequest) Reset() {
 	*x = GetMessageDeliveriesRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[77]
+	mi := &file_wicket_v1_client_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4364,7 +4468,7 @@ func (x *GetMessageDeliveriesRequest) String() string {
 func (*GetMessageDeliveriesRequest) ProtoMessage() {}
 
 func (x *GetMessageDeliveriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[77]
+	mi := &file_wicket_v1_client_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4377,7 +4481,7 @@ func (x *GetMessageDeliveriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMessageDeliveriesRequest.ProtoReflect.Descriptor instead.
 func (*GetMessageDeliveriesRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{77}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *GetMessageDeliveriesRequest) GetMessageId() string {
@@ -4396,7 +4500,7 @@ type GetMessageDeliveriesResponse struct {
 
 func (x *GetMessageDeliveriesResponse) Reset() {
 	*x = GetMessageDeliveriesResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[78]
+	mi := &file_wicket_v1_client_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4408,7 +4512,7 @@ func (x *GetMessageDeliveriesResponse) String() string {
 func (*GetMessageDeliveriesResponse) ProtoMessage() {}
 
 func (x *GetMessageDeliveriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[78]
+	mi := &file_wicket_v1_client_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4421,7 +4525,7 @@ func (x *GetMessageDeliveriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMessageDeliveriesResponse.ProtoReflect.Descriptor instead.
 func (*GetMessageDeliveriesResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{78}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *GetMessageDeliveriesResponse) GetDeliveries() []*MessageDelivery {
@@ -4441,7 +4545,7 @@ type SendDMRequestRequest struct {
 
 func (x *SendDMRequestRequest) Reset() {
 	*x = SendDMRequestRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[79]
+	mi := &file_wicket_v1_client_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4453,7 +4557,7 @@ func (x *SendDMRequestRequest) String() string {
 func (*SendDMRequestRequest) ProtoMessage() {}
 
 func (x *SendDMRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[79]
+	mi := &file_wicket_v1_client_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4466,7 +4570,7 @@ func (x *SendDMRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendDMRequestRequest.ProtoReflect.Descriptor instead.
 func (*SendDMRequestRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{79}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *SendDMRequestRequest) GetPeerId() string {
@@ -4494,7 +4598,7 @@ type SendDMRequestResponse struct {
 
 func (x *SendDMRequestResponse) Reset() {
 	*x = SendDMRequestResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[80]
+	mi := &file_wicket_v1_client_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4506,7 +4610,7 @@ func (x *SendDMRequestResponse) String() string {
 func (*SendDMRequestResponse) ProtoMessage() {}
 
 func (x *SendDMRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[80]
+	mi := &file_wicket_v1_client_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4519,7 +4623,7 @@ func (x *SendDMRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendDMRequestResponse.ProtoReflect.Descriptor instead.
 func (*SendDMRequestResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{80}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *SendDMRequestResponse) GetRequest() *DMRequest {
@@ -4551,7 +4655,7 @@ type ListDMRequestsRequest struct {
 
 func (x *ListDMRequestsRequest) Reset() {
 	*x = ListDMRequestsRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[81]
+	mi := &file_wicket_v1_client_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4563,7 +4667,7 @@ func (x *ListDMRequestsRequest) String() string {
 func (*ListDMRequestsRequest) ProtoMessage() {}
 
 func (x *ListDMRequestsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[81]
+	mi := &file_wicket_v1_client_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4576,7 +4680,7 @@ func (x *ListDMRequestsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDMRequestsRequest.ProtoReflect.Descriptor instead.
 func (*ListDMRequestsRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{81}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{83}
 }
 
 type ListDMRequestsResponse struct {
@@ -4588,7 +4692,7 @@ type ListDMRequestsResponse struct {
 
 func (x *ListDMRequestsResponse) Reset() {
 	*x = ListDMRequestsResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[82]
+	mi := &file_wicket_v1_client_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4600,7 +4704,7 @@ func (x *ListDMRequestsResponse) String() string {
 func (*ListDMRequestsResponse) ProtoMessage() {}
 
 func (x *ListDMRequestsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[82]
+	mi := &file_wicket_v1_client_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4613,7 +4717,7 @@ func (x *ListDMRequestsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDMRequestsResponse.ProtoReflect.Descriptor instead.
 func (*ListDMRequestsResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{82}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListDMRequestsResponse) GetRequests() []*DMRequest {
@@ -4633,7 +4737,7 @@ type RespondDMRequestRequest struct {
 
 func (x *RespondDMRequestRequest) Reset() {
 	*x = RespondDMRequestRequest{}
-	mi := &file_wicket_v1_client_proto_msgTypes[83]
+	mi := &file_wicket_v1_client_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4645,7 +4749,7 @@ func (x *RespondDMRequestRequest) String() string {
 func (*RespondDMRequestRequest) ProtoMessage() {}
 
 func (x *RespondDMRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[83]
+	mi := &file_wicket_v1_client_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4658,7 +4762,7 @@ func (x *RespondDMRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondDMRequestRequest.ProtoReflect.Descriptor instead.
 func (*RespondDMRequestRequest) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{83}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *RespondDMRequestRequest) GetRequestId() string {
@@ -4686,7 +4790,7 @@ type RespondDMRequestResponse struct {
 
 func (x *RespondDMRequestResponse) Reset() {
 	*x = RespondDMRequestResponse{}
-	mi := &file_wicket_v1_client_proto_msgTypes[84]
+	mi := &file_wicket_v1_client_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4698,7 +4802,7 @@ func (x *RespondDMRequestResponse) String() string {
 func (*RespondDMRequestResponse) ProtoMessage() {}
 
 func (x *RespondDMRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wicket_v1_client_proto_msgTypes[84]
+	mi := &file_wicket_v1_client_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4711,7 +4815,7 @@ func (x *RespondDMRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondDMRequestResponse.ProtoReflect.Descriptor instead.
 func (*RespondDMRequestResponse) Descriptor() ([]byte, []int) {
-	return file_wicket_v1_client_proto_rawDescGZIP(), []int{84}
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *RespondDMRequestResponse) GetRequest() *DMRequest {
@@ -4733,6 +4837,182 @@ func (x *RespondDMRequestResponse) GetConversationId() string {
 		return x.ConversationId
 	}
 	return ""
+}
+
+type CancelDMRequestRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelDMRequestRequest) Reset() {
+	*x = CancelDMRequestRequest{}
+	mi := &file_wicket_v1_client_proto_msgTypes[87]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelDMRequestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelDMRequestRequest) ProtoMessage() {}
+
+func (x *CancelDMRequestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_client_proto_msgTypes[87]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelDMRequestRequest.ProtoReflect.Descriptor instead.
+func (*CancelDMRequestRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{87}
+}
+
+func (x *CancelDMRequestRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type CancelDMRequestResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Request       *DMRequest             `protobuf:"bytes,1,opt,name=request,proto3" json:"request,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelDMRequestResponse) Reset() {
+	*x = CancelDMRequestResponse{}
+	mi := &file_wicket_v1_client_proto_msgTypes[88]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelDMRequestResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelDMRequestResponse) ProtoMessage() {}
+
+func (x *CancelDMRequestResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_client_proto_msgTypes[88]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelDMRequestResponse.ProtoReflect.Descriptor instead.
+func (*CancelDMRequestResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{88}
+}
+
+func (x *CancelDMRequestResponse) GetRequest() *DMRequest {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+type SetPeerBlockedRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PeerId        string                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Blocked       bool                   `protobuf:"varint,2,opt,name=blocked,proto3" json:"blocked,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPeerBlockedRequest) Reset() {
+	*x = SetPeerBlockedRequest{}
+	mi := &file_wicket_v1_client_proto_msgTypes[89]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPeerBlockedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPeerBlockedRequest) ProtoMessage() {}
+
+func (x *SetPeerBlockedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_client_proto_msgTypes[89]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPeerBlockedRequest.ProtoReflect.Descriptor instead.
+func (*SetPeerBlockedRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{89}
+}
+
+func (x *SetPeerBlockedRequest) GetPeerId() string {
+	if x != nil {
+		return x.PeerId
+	}
+	return ""
+}
+
+func (x *SetPeerBlockedRequest) GetBlocked() bool {
+	if x != nil {
+		return x.Blocked
+	}
+	return false
+}
+
+type SetPeerBlockedResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPeerBlockedResponse) Reset() {
+	*x = SetPeerBlockedResponse{}
+	mi := &file_wicket_v1_client_proto_msgTypes[90]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPeerBlockedResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPeerBlockedResponse) ProtoMessage() {}
+
+func (x *SetPeerBlockedResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_client_proto_msgTypes[90]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPeerBlockedResponse.ProtoReflect.Descriptor instead.
+func (*SetPeerBlockedResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_client_proto_rawDescGZIP(), []int{90}
 }
 
 var File_wicket_v1_client_proto protoreflect.FileDescriptor
@@ -4783,7 +5063,7 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x04name\x18\x06 \x01(\tR\x04name\x12\x19\n" +
 	"\bown_role\x18\a \x01(\tR\aownRole\x12!\n" +
 	"\fmember_count\x18\b \x01(\x05R\vmemberCount\x12%\n" +
-	"\x0fleft_at_unix_ms\x18\t \x01(\x03R\fleftAtUnixMs\"\xc8\x02\n" +
+	"\x0fleft_at_unix_ms\x18\t \x01(\x03R\fleftAtUnixMs\"\xe7\x02\n" +
 	"\vGroupMember\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x19\n" +
@@ -4796,7 +5076,9 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\fkey_verified\x18\b \x01(\bR\vkeyVerified\x121\n" +
 	"\x14consecutive_failures\x18\t \x01(\x05R\x13consecutiveFailures\x12)\n" +
 	"\x11joined_at_unix_ms\x18\n" +
-	" \x01(\x03R\x0ejoinedAtUnixMs\"\xff\x03\n" +
+	" \x01(\x03R\x0ejoinedAtUnixMs\x12\x1d\n" +
+	"\n" +
+	"is_blocked\x18\v \x01(\bR\tisBlocked\"\xff\x03\n" +
 	"\vGroupInvite\x12\x1b\n" +
 	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12\x19\n" +
 	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12\x1d\n" +
@@ -4819,7 +5101,7 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\bbase_url\x18\x03 \x01(\tR\abaseUrl\x120\n" +
 	"\x06status\x18\x04 \x01(\x0e2\x18.wicket.v1.MessageStatusR\x06status\x12#\n" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x12+\n" +
-	"\x12updated_at_unix_ms\x18\x06 \x01(\x03R\x0fupdatedAtUnixMs\"\xf9\x02\n" +
+	"\x12updated_at_unix_ms\x18\x06 \x01(\x03R\x0fupdatedAtUnixMs\"\xa6\x03\n" +
 	"\tDMRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
@@ -4832,7 +5114,8 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x06status\x18\b \x01(\tR\x06status\x12+\n" +
 	"\x12created_at_unix_ms\x18\t \x01(\x03R\x0fcreatedAtUnixMs\x12+\n" +
 	"\x12updated_at_unix_ms\x18\n" +
-	" \x01(\x03R\x0fupdatedAtUnixMs\"\x13\n" +
+	" \x01(\x03R\x0fupdatedAtUnixMs\x12+\n" +
+	"\x12expires_at_unix_ms\x18\v \x01(\x03R\x0fexpiresAtUnixMs\"\x13\n" +
 	"\x11GetProfileRequest\"m\n" +
 	"\x12GetProfileResponse\x12!\n" +
 	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\x12\x1d\n" +
@@ -4978,7 +5261,11 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x06invite\x18\x01 \x01(\v2\x16.wicket.v1.GroupInviteR\x06invite\"\x19\n" +
 	"\x17ListGroupInvitesRequest\"L\n" +
 	"\x18ListGroupInvitesResponse\x120\n" +
-	"\ainvites\x18\x01 \x03(\v2\x16.wicket.v1.GroupInviteR\ainvites\"P\n" +
+	"\ainvites\x18\x01 \x03(\v2\x16.wicket.v1.GroupInviteR\ainvites\"7\n" +
+	"\x18RevokeGroupInviteRequest\x12\x1b\n" +
+	"\tinvite_id\x18\x01 \x01(\tR\binviteId\"K\n" +
+	"\x19RevokeGroupInviteResponse\x12.\n" +
+	"\x06invite\x18\x01 \x01(\v2\x16.wicket.v1.GroupInviteR\x06invite\"P\n" +
 	"\x19RespondGroupInviteRequest\x12\x1b\n" +
 	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12\x16\n" +
 	"\x06accept\x18\x02 \x01(\bR\x06accept\"\x89\x01\n" +
@@ -5028,7 +5315,16 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x18RespondDMRequestResponse\x12.\n" +
 	"\arequest\x18\x01 \x01(\v2\x14.wicket.v1.DMRequestR\arequest\x12,\n" +
 	"\acontact\x18\x02 \x01(\v2\x12.wicket.v1.ContactR\acontact\x12'\n" +
-	"\x0fconversation_id\x18\x03 \x01(\tR\x0econversationId*u\n" +
+	"\x0fconversation_id\x18\x03 \x01(\tR\x0econversationId\"7\n" +
+	"\x16CancelDMRequestRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"I\n" +
+	"\x17CancelDMRequestResponse\x12.\n" +
+	"\arequest\x18\x01 \x01(\v2\x14.wicket.v1.DMRequestR\arequest\"J\n" +
+	"\x15SetPeerBlockedRequest\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12\x18\n" +
+	"\ablocked\x18\x02 \x01(\bR\ablocked\"\x18\n" +
+	"\x16SetPeerBlockedResponse*u\n" +
 	"\x10MessageDirection\x12!\n" +
 	"\x1dMESSAGE_DIRECTION_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aMESSAGE_DIRECTION_OUTGOING\x10\x01\x12\x1e\n" +
@@ -5038,7 +5334,7 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x16MESSAGE_STATUS_PENDING\x10\x01\x12\x17\n" +
 	"\x13MESSAGE_STATUS_SENT\x10\x02\x12\x19\n" +
 	"\x15MESSAGE_STATUS_FAILED\x10\x03\x12\x1b\n" +
-	"\x17MESSAGE_STATUS_RECEIVED\x10\x042\xd4\x16\n" +
+	"\x17MESSAGE_STATUS_RECEIVED\x10\x042\xe5\x18\n" +
 	"\rClientService\x12I\n" +
 	"\n" +
 	"GetProfile\x12\x1c.wicket.v1.GetProfileRequest\x1a\x1d.wicket.v1.GetProfileResponse\x12^\n" +
@@ -5063,7 +5359,8 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x10ListGroupMembers\x12\".wicket.v1.ListGroupMembersRequest\x1a#.wicket.v1.ListGroupMembersResponse\x12L\n" +
 	"\vRenameGroup\x12\x1d.wicket.v1.RenameGroupRequest\x1a\x1e.wicket.v1.RenameGroupResponse\x12R\n" +
 	"\rInviteToGroup\x12\x1f.wicket.v1.InviteToGroupRequest\x1a .wicket.v1.InviteToGroupResponse\x12[\n" +
-	"\x10ListGroupInvites\x12\".wicket.v1.ListGroupInvitesRequest\x1a#.wicket.v1.ListGroupInvitesResponse\x12a\n" +
+	"\x10ListGroupInvites\x12\".wicket.v1.ListGroupInvitesRequest\x1a#.wicket.v1.ListGroupInvitesResponse\x12^\n" +
+	"\x11RevokeGroupInvite\x12#.wicket.v1.RevokeGroupInviteRequest\x1a$.wicket.v1.RevokeGroupInviteResponse\x12a\n" +
 	"\x12RespondGroupInvite\x12$.wicket.v1.RespondGroupInviteRequest\x1a%.wicket.v1.RespondGroupInviteResponse\x12a\n" +
 	"\x12PromoteGroupMember\x12$.wicket.v1.PromoteGroupMemberRequest\x1a%.wicket.v1.PromoteGroupMemberResponse\x12[\n" +
 	"\x10DemoteGroupAdmin\x12\".wicket.v1.DemoteGroupAdminRequest\x1a#.wicket.v1.DemoteGroupAdminResponse\x12a\n" +
@@ -5074,7 +5371,9 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x14GetMessageDeliveries\x12&.wicket.v1.GetMessageDeliveriesRequest\x1a'.wicket.v1.GetMessageDeliveriesResponse\x12R\n" +
 	"\rSendDMRequest\x12\x1f.wicket.v1.SendDMRequestRequest\x1a .wicket.v1.SendDMRequestResponse\x12U\n" +
 	"\x0eListDMRequests\x12 .wicket.v1.ListDMRequestsRequest\x1a!.wicket.v1.ListDMRequestsResponse\x12[\n" +
-	"\x10RespondDMRequest\x12\".wicket.v1.RespondDMRequestRequest\x1a#.wicket.v1.RespondDMRequestResponseB\x95\x01\n" +
+	"\x10RespondDMRequest\x12\".wicket.v1.RespondDMRequestRequest\x1a#.wicket.v1.RespondDMRequestResponse\x12X\n" +
+	"\x0fCancelDMRequest\x12!.wicket.v1.CancelDMRequestRequest\x1a\".wicket.v1.CancelDMRequestResponse\x12U\n" +
+	"\x0eSetPeerBlocked\x12 .wicket.v1.SetPeerBlockedRequest\x1a!.wicket.v1.SetPeerBlockedResponseB\x95\x01\n" +
 	"\rcom.wicket.v1B\vClientProtoP\x01Z2github.com/wicketorg/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
 	"Wicket::V1b\x06proto3"
 
@@ -5091,7 +5390,7 @@ func file_wicket_v1_client_proto_rawDescGZIP() []byte {
 }
 
 var file_wicket_v1_client_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_wicket_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 85)
+var file_wicket_v1_client_proto_msgTypes = make([]protoimpl.MessageInfo, 91)
 var file_wicket_v1_client_proto_goTypes = []any{
 	(MessageDirection)(0),                // 0: wicket.v1.MessageDirection
 	(MessageStatus)(0),                   // 1: wicket.v1.MessageStatus
@@ -5160,26 +5459,32 @@ var file_wicket_v1_client_proto_goTypes = []any{
 	(*InviteToGroupResponse)(nil),        // 64: wicket.v1.InviteToGroupResponse
 	(*ListGroupInvitesRequest)(nil),      // 65: wicket.v1.ListGroupInvitesRequest
 	(*ListGroupInvitesResponse)(nil),     // 66: wicket.v1.ListGroupInvitesResponse
-	(*RespondGroupInviteRequest)(nil),    // 67: wicket.v1.RespondGroupInviteRequest
-	(*RespondGroupInviteResponse)(nil),   // 68: wicket.v1.RespondGroupInviteResponse
-	(*PromoteGroupMemberRequest)(nil),    // 69: wicket.v1.PromoteGroupMemberRequest
-	(*PromoteGroupMemberResponse)(nil),   // 70: wicket.v1.PromoteGroupMemberResponse
-	(*DemoteGroupAdminRequest)(nil),      // 71: wicket.v1.DemoteGroupAdminRequest
-	(*DemoteGroupAdminResponse)(nil),     // 72: wicket.v1.DemoteGroupAdminResponse
-	(*StepDownGroupAdminRequest)(nil),    // 73: wicket.v1.StepDownGroupAdminRequest
-	(*StepDownGroupAdminResponse)(nil),   // 74: wicket.v1.StepDownGroupAdminResponse
-	(*RemoveGroupMemberRequest)(nil),     // 75: wicket.v1.RemoveGroupMemberRequest
-	(*RemoveGroupMemberResponse)(nil),    // 76: wicket.v1.RemoveGroupMemberResponse
-	(*LeaveGroupRequest)(nil),            // 77: wicket.v1.LeaveGroupRequest
-	(*LeaveGroupResponse)(nil),           // 78: wicket.v1.LeaveGroupResponse
-	(*GetMessageDeliveriesRequest)(nil),  // 79: wicket.v1.GetMessageDeliveriesRequest
-	(*GetMessageDeliveriesResponse)(nil), // 80: wicket.v1.GetMessageDeliveriesResponse
-	(*SendDMRequestRequest)(nil),         // 81: wicket.v1.SendDMRequestRequest
-	(*SendDMRequestResponse)(nil),        // 82: wicket.v1.SendDMRequestResponse
-	(*ListDMRequestsRequest)(nil),        // 83: wicket.v1.ListDMRequestsRequest
-	(*ListDMRequestsResponse)(nil),       // 84: wicket.v1.ListDMRequestsResponse
-	(*RespondDMRequestRequest)(nil),      // 85: wicket.v1.RespondDMRequestRequest
-	(*RespondDMRequestResponse)(nil),     // 86: wicket.v1.RespondDMRequestResponse
+	(*RevokeGroupInviteRequest)(nil),     // 67: wicket.v1.RevokeGroupInviteRequest
+	(*RevokeGroupInviteResponse)(nil),    // 68: wicket.v1.RevokeGroupInviteResponse
+	(*RespondGroupInviteRequest)(nil),    // 69: wicket.v1.RespondGroupInviteRequest
+	(*RespondGroupInviteResponse)(nil),   // 70: wicket.v1.RespondGroupInviteResponse
+	(*PromoteGroupMemberRequest)(nil),    // 71: wicket.v1.PromoteGroupMemberRequest
+	(*PromoteGroupMemberResponse)(nil),   // 72: wicket.v1.PromoteGroupMemberResponse
+	(*DemoteGroupAdminRequest)(nil),      // 73: wicket.v1.DemoteGroupAdminRequest
+	(*DemoteGroupAdminResponse)(nil),     // 74: wicket.v1.DemoteGroupAdminResponse
+	(*StepDownGroupAdminRequest)(nil),    // 75: wicket.v1.StepDownGroupAdminRequest
+	(*StepDownGroupAdminResponse)(nil),   // 76: wicket.v1.StepDownGroupAdminResponse
+	(*RemoveGroupMemberRequest)(nil),     // 77: wicket.v1.RemoveGroupMemberRequest
+	(*RemoveGroupMemberResponse)(nil),    // 78: wicket.v1.RemoveGroupMemberResponse
+	(*LeaveGroupRequest)(nil),            // 79: wicket.v1.LeaveGroupRequest
+	(*LeaveGroupResponse)(nil),           // 80: wicket.v1.LeaveGroupResponse
+	(*GetMessageDeliveriesRequest)(nil),  // 81: wicket.v1.GetMessageDeliveriesRequest
+	(*GetMessageDeliveriesResponse)(nil), // 82: wicket.v1.GetMessageDeliveriesResponse
+	(*SendDMRequestRequest)(nil),         // 83: wicket.v1.SendDMRequestRequest
+	(*SendDMRequestResponse)(nil),        // 84: wicket.v1.SendDMRequestResponse
+	(*ListDMRequestsRequest)(nil),        // 85: wicket.v1.ListDMRequestsRequest
+	(*ListDMRequestsResponse)(nil),       // 86: wicket.v1.ListDMRequestsResponse
+	(*RespondDMRequestRequest)(nil),      // 87: wicket.v1.RespondDMRequestRequest
+	(*RespondDMRequestResponse)(nil),     // 88: wicket.v1.RespondDMRequestResponse
+	(*CancelDMRequestRequest)(nil),       // 89: wicket.v1.CancelDMRequestRequest
+	(*CancelDMRequestResponse)(nil),      // 90: wicket.v1.CancelDMRequestResponse
+	(*SetPeerBlockedRequest)(nil),        // 91: wicket.v1.SetPeerBlockedRequest
+	(*SetPeerBlockedResponse)(nil),       // 92: wicket.v1.SetPeerBlockedResponse
 }
 var file_wicket_v1_client_proto_depIdxs = []int32{
 	0,  // 0: wicket.v1.Message.direction:type_name -> wicket.v1.MessageDirection
@@ -5222,85 +5527,93 @@ var file_wicket_v1_client_proto_depIdxs = []int32{
 	6,  // 37: wicket.v1.RenameGroupResponse.conversation:type_name -> wicket.v1.Conversation
 	8,  // 38: wicket.v1.InviteToGroupResponse.invite:type_name -> wicket.v1.GroupInvite
 	8,  // 39: wicket.v1.ListGroupInvitesResponse.invites:type_name -> wicket.v1.GroupInvite
-	8,  // 40: wicket.v1.RespondGroupInviteResponse.invite:type_name -> wicket.v1.GroupInvite
-	6,  // 41: wicket.v1.RespondGroupInviteResponse.conversation:type_name -> wicket.v1.Conversation
-	9,  // 42: wicket.v1.GetMessageDeliveriesResponse.deliveries:type_name -> wicket.v1.MessageDelivery
-	10, // 43: wicket.v1.SendDMRequestResponse.request:type_name -> wicket.v1.DMRequest
-	4,  // 44: wicket.v1.SendDMRequestResponse.contact:type_name -> wicket.v1.Contact
-	10, // 45: wicket.v1.ListDMRequestsResponse.requests:type_name -> wicket.v1.DMRequest
-	10, // 46: wicket.v1.RespondDMRequestResponse.request:type_name -> wicket.v1.DMRequest
-	4,  // 47: wicket.v1.RespondDMRequestResponse.contact:type_name -> wicket.v1.Contact
-	11, // 48: wicket.v1.ClientService.GetProfile:input_type -> wicket.v1.GetProfileRequest
-	13, // 49: wicket.v1.ClientService.UpdateDisplayName:input_type -> wicket.v1.UpdateDisplayNameRequest
-	15, // 50: wicket.v1.ClientService.ListPasskeys:input_type -> wicket.v1.ListPasskeysRequest
-	17, // 51: wicket.v1.ClientService.BeginAddPasskey:input_type -> wicket.v1.BeginAddPasskeyRequest
-	19, // 52: wicket.v1.ClientService.FinishAddPasskey:input_type -> wicket.v1.FinishAddPasskeyRequest
-	21, // 53: wicket.v1.ClientService.DeletePasskey:input_type -> wicket.v1.DeletePasskeyRequest
-	23, // 54: wicket.v1.ClientService.SignOutEverywhere:input_type -> wicket.v1.SignOutEverywhereRequest
-	25, // 55: wicket.v1.ClientService.CreateInvite:input_type -> wicket.v1.CreateInviteRequest
-	27, // 56: wicket.v1.ClientService.ListInvites:input_type -> wicket.v1.ListInvitesRequest
-	29, // 57: wicket.v1.ClientService.RevokeInvite:input_type -> wicket.v1.RevokeInviteRequest
-	31, // 58: wicket.v1.ClientService.RedeemInvite:input_type -> wicket.v1.RedeemInviteRequest
-	33, // 59: wicket.v1.ClientService.ListContacts:input_type -> wicket.v1.ListContactsRequest
-	35, // 60: wicket.v1.ClientService.RemoveContact:input_type -> wicket.v1.RemoveContactRequest
-	37, // 61: wicket.v1.ClientService.ListConversations:input_type -> wicket.v1.ListConversationsRequest
-	39, // 62: wicket.v1.ClientService.ListMessages:input_type -> wicket.v1.ListMessagesRequest
-	41, // 63: wicket.v1.ClientService.SendMessage:input_type -> wicket.v1.SendMessageRequest
-	43, // 64: wicket.v1.ClientService.RetryMessage:input_type -> wicket.v1.RetryMessageRequest
-	45, // 65: wicket.v1.ClientService.SubscribeEvents:input_type -> wicket.v1.SubscribeEventsRequest
-	57, // 66: wicket.v1.ClientService.CreateGroup:input_type -> wicket.v1.CreateGroupRequest
-	59, // 67: wicket.v1.ClientService.ListGroupMembers:input_type -> wicket.v1.ListGroupMembersRequest
-	61, // 68: wicket.v1.ClientService.RenameGroup:input_type -> wicket.v1.RenameGroupRequest
-	63, // 69: wicket.v1.ClientService.InviteToGroup:input_type -> wicket.v1.InviteToGroupRequest
-	65, // 70: wicket.v1.ClientService.ListGroupInvites:input_type -> wicket.v1.ListGroupInvitesRequest
-	67, // 71: wicket.v1.ClientService.RespondGroupInvite:input_type -> wicket.v1.RespondGroupInviteRequest
-	69, // 72: wicket.v1.ClientService.PromoteGroupMember:input_type -> wicket.v1.PromoteGroupMemberRequest
-	71, // 73: wicket.v1.ClientService.DemoteGroupAdmin:input_type -> wicket.v1.DemoteGroupAdminRequest
-	73, // 74: wicket.v1.ClientService.StepDownGroupAdmin:input_type -> wicket.v1.StepDownGroupAdminRequest
-	75, // 75: wicket.v1.ClientService.RemoveGroupMember:input_type -> wicket.v1.RemoveGroupMemberRequest
-	77, // 76: wicket.v1.ClientService.LeaveGroup:input_type -> wicket.v1.LeaveGroupRequest
-	79, // 77: wicket.v1.ClientService.GetMessageDeliveries:input_type -> wicket.v1.GetMessageDeliveriesRequest
-	81, // 78: wicket.v1.ClientService.SendDMRequest:input_type -> wicket.v1.SendDMRequestRequest
-	83, // 79: wicket.v1.ClientService.ListDMRequests:input_type -> wicket.v1.ListDMRequestsRequest
-	85, // 80: wicket.v1.ClientService.RespondDMRequest:input_type -> wicket.v1.RespondDMRequestRequest
-	12, // 81: wicket.v1.ClientService.GetProfile:output_type -> wicket.v1.GetProfileResponse
-	14, // 82: wicket.v1.ClientService.UpdateDisplayName:output_type -> wicket.v1.UpdateDisplayNameResponse
-	16, // 83: wicket.v1.ClientService.ListPasskeys:output_type -> wicket.v1.ListPasskeysResponse
-	18, // 84: wicket.v1.ClientService.BeginAddPasskey:output_type -> wicket.v1.BeginAddPasskeyResponse
-	20, // 85: wicket.v1.ClientService.FinishAddPasskey:output_type -> wicket.v1.FinishAddPasskeyResponse
-	22, // 86: wicket.v1.ClientService.DeletePasskey:output_type -> wicket.v1.DeletePasskeyResponse
-	24, // 87: wicket.v1.ClientService.SignOutEverywhere:output_type -> wicket.v1.SignOutEverywhereResponse
-	26, // 88: wicket.v1.ClientService.CreateInvite:output_type -> wicket.v1.CreateInviteResponse
-	28, // 89: wicket.v1.ClientService.ListInvites:output_type -> wicket.v1.ListInvitesResponse
-	30, // 90: wicket.v1.ClientService.RevokeInvite:output_type -> wicket.v1.RevokeInviteResponse
-	32, // 91: wicket.v1.ClientService.RedeemInvite:output_type -> wicket.v1.RedeemInviteResponse
-	34, // 92: wicket.v1.ClientService.ListContacts:output_type -> wicket.v1.ListContactsResponse
-	36, // 93: wicket.v1.ClientService.RemoveContact:output_type -> wicket.v1.RemoveContactResponse
-	38, // 94: wicket.v1.ClientService.ListConversations:output_type -> wicket.v1.ListConversationsResponse
-	40, // 95: wicket.v1.ClientService.ListMessages:output_type -> wicket.v1.ListMessagesResponse
-	42, // 96: wicket.v1.ClientService.SendMessage:output_type -> wicket.v1.SendMessageResponse
-	44, // 97: wicket.v1.ClientService.RetryMessage:output_type -> wicket.v1.RetryMessageResponse
-	46, // 98: wicket.v1.ClientService.SubscribeEvents:output_type -> wicket.v1.SubscribeEventsResponse
-	58, // 99: wicket.v1.ClientService.CreateGroup:output_type -> wicket.v1.CreateGroupResponse
-	60, // 100: wicket.v1.ClientService.ListGroupMembers:output_type -> wicket.v1.ListGroupMembersResponse
-	62, // 101: wicket.v1.ClientService.RenameGroup:output_type -> wicket.v1.RenameGroupResponse
-	64, // 102: wicket.v1.ClientService.InviteToGroup:output_type -> wicket.v1.InviteToGroupResponse
-	66, // 103: wicket.v1.ClientService.ListGroupInvites:output_type -> wicket.v1.ListGroupInvitesResponse
-	68, // 104: wicket.v1.ClientService.RespondGroupInvite:output_type -> wicket.v1.RespondGroupInviteResponse
-	70, // 105: wicket.v1.ClientService.PromoteGroupMember:output_type -> wicket.v1.PromoteGroupMemberResponse
-	72, // 106: wicket.v1.ClientService.DemoteGroupAdmin:output_type -> wicket.v1.DemoteGroupAdminResponse
-	74, // 107: wicket.v1.ClientService.StepDownGroupAdmin:output_type -> wicket.v1.StepDownGroupAdminResponse
-	76, // 108: wicket.v1.ClientService.RemoveGroupMember:output_type -> wicket.v1.RemoveGroupMemberResponse
-	78, // 109: wicket.v1.ClientService.LeaveGroup:output_type -> wicket.v1.LeaveGroupResponse
-	80, // 110: wicket.v1.ClientService.GetMessageDeliveries:output_type -> wicket.v1.GetMessageDeliveriesResponse
-	82, // 111: wicket.v1.ClientService.SendDMRequest:output_type -> wicket.v1.SendDMRequestResponse
-	84, // 112: wicket.v1.ClientService.ListDMRequests:output_type -> wicket.v1.ListDMRequestsResponse
-	86, // 113: wicket.v1.ClientService.RespondDMRequest:output_type -> wicket.v1.RespondDMRequestResponse
-	81, // [81:114] is the sub-list for method output_type
-	48, // [48:81] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	8,  // 40: wicket.v1.RevokeGroupInviteResponse.invite:type_name -> wicket.v1.GroupInvite
+	8,  // 41: wicket.v1.RespondGroupInviteResponse.invite:type_name -> wicket.v1.GroupInvite
+	6,  // 42: wicket.v1.RespondGroupInviteResponse.conversation:type_name -> wicket.v1.Conversation
+	9,  // 43: wicket.v1.GetMessageDeliveriesResponse.deliveries:type_name -> wicket.v1.MessageDelivery
+	10, // 44: wicket.v1.SendDMRequestResponse.request:type_name -> wicket.v1.DMRequest
+	4,  // 45: wicket.v1.SendDMRequestResponse.contact:type_name -> wicket.v1.Contact
+	10, // 46: wicket.v1.ListDMRequestsResponse.requests:type_name -> wicket.v1.DMRequest
+	10, // 47: wicket.v1.RespondDMRequestResponse.request:type_name -> wicket.v1.DMRequest
+	4,  // 48: wicket.v1.RespondDMRequestResponse.contact:type_name -> wicket.v1.Contact
+	10, // 49: wicket.v1.CancelDMRequestResponse.request:type_name -> wicket.v1.DMRequest
+	11, // 50: wicket.v1.ClientService.GetProfile:input_type -> wicket.v1.GetProfileRequest
+	13, // 51: wicket.v1.ClientService.UpdateDisplayName:input_type -> wicket.v1.UpdateDisplayNameRequest
+	15, // 52: wicket.v1.ClientService.ListPasskeys:input_type -> wicket.v1.ListPasskeysRequest
+	17, // 53: wicket.v1.ClientService.BeginAddPasskey:input_type -> wicket.v1.BeginAddPasskeyRequest
+	19, // 54: wicket.v1.ClientService.FinishAddPasskey:input_type -> wicket.v1.FinishAddPasskeyRequest
+	21, // 55: wicket.v1.ClientService.DeletePasskey:input_type -> wicket.v1.DeletePasskeyRequest
+	23, // 56: wicket.v1.ClientService.SignOutEverywhere:input_type -> wicket.v1.SignOutEverywhereRequest
+	25, // 57: wicket.v1.ClientService.CreateInvite:input_type -> wicket.v1.CreateInviteRequest
+	27, // 58: wicket.v1.ClientService.ListInvites:input_type -> wicket.v1.ListInvitesRequest
+	29, // 59: wicket.v1.ClientService.RevokeInvite:input_type -> wicket.v1.RevokeInviteRequest
+	31, // 60: wicket.v1.ClientService.RedeemInvite:input_type -> wicket.v1.RedeemInviteRequest
+	33, // 61: wicket.v1.ClientService.ListContacts:input_type -> wicket.v1.ListContactsRequest
+	35, // 62: wicket.v1.ClientService.RemoveContact:input_type -> wicket.v1.RemoveContactRequest
+	37, // 63: wicket.v1.ClientService.ListConversations:input_type -> wicket.v1.ListConversationsRequest
+	39, // 64: wicket.v1.ClientService.ListMessages:input_type -> wicket.v1.ListMessagesRequest
+	41, // 65: wicket.v1.ClientService.SendMessage:input_type -> wicket.v1.SendMessageRequest
+	43, // 66: wicket.v1.ClientService.RetryMessage:input_type -> wicket.v1.RetryMessageRequest
+	45, // 67: wicket.v1.ClientService.SubscribeEvents:input_type -> wicket.v1.SubscribeEventsRequest
+	57, // 68: wicket.v1.ClientService.CreateGroup:input_type -> wicket.v1.CreateGroupRequest
+	59, // 69: wicket.v1.ClientService.ListGroupMembers:input_type -> wicket.v1.ListGroupMembersRequest
+	61, // 70: wicket.v1.ClientService.RenameGroup:input_type -> wicket.v1.RenameGroupRequest
+	63, // 71: wicket.v1.ClientService.InviteToGroup:input_type -> wicket.v1.InviteToGroupRequest
+	65, // 72: wicket.v1.ClientService.ListGroupInvites:input_type -> wicket.v1.ListGroupInvitesRequest
+	67, // 73: wicket.v1.ClientService.RevokeGroupInvite:input_type -> wicket.v1.RevokeGroupInviteRequest
+	69, // 74: wicket.v1.ClientService.RespondGroupInvite:input_type -> wicket.v1.RespondGroupInviteRequest
+	71, // 75: wicket.v1.ClientService.PromoteGroupMember:input_type -> wicket.v1.PromoteGroupMemberRequest
+	73, // 76: wicket.v1.ClientService.DemoteGroupAdmin:input_type -> wicket.v1.DemoteGroupAdminRequest
+	75, // 77: wicket.v1.ClientService.StepDownGroupAdmin:input_type -> wicket.v1.StepDownGroupAdminRequest
+	77, // 78: wicket.v1.ClientService.RemoveGroupMember:input_type -> wicket.v1.RemoveGroupMemberRequest
+	79, // 79: wicket.v1.ClientService.LeaveGroup:input_type -> wicket.v1.LeaveGroupRequest
+	81, // 80: wicket.v1.ClientService.GetMessageDeliveries:input_type -> wicket.v1.GetMessageDeliveriesRequest
+	83, // 81: wicket.v1.ClientService.SendDMRequest:input_type -> wicket.v1.SendDMRequestRequest
+	85, // 82: wicket.v1.ClientService.ListDMRequests:input_type -> wicket.v1.ListDMRequestsRequest
+	87, // 83: wicket.v1.ClientService.RespondDMRequest:input_type -> wicket.v1.RespondDMRequestRequest
+	89, // 84: wicket.v1.ClientService.CancelDMRequest:input_type -> wicket.v1.CancelDMRequestRequest
+	91, // 85: wicket.v1.ClientService.SetPeerBlocked:input_type -> wicket.v1.SetPeerBlockedRequest
+	12, // 86: wicket.v1.ClientService.GetProfile:output_type -> wicket.v1.GetProfileResponse
+	14, // 87: wicket.v1.ClientService.UpdateDisplayName:output_type -> wicket.v1.UpdateDisplayNameResponse
+	16, // 88: wicket.v1.ClientService.ListPasskeys:output_type -> wicket.v1.ListPasskeysResponse
+	18, // 89: wicket.v1.ClientService.BeginAddPasskey:output_type -> wicket.v1.BeginAddPasskeyResponse
+	20, // 90: wicket.v1.ClientService.FinishAddPasskey:output_type -> wicket.v1.FinishAddPasskeyResponse
+	22, // 91: wicket.v1.ClientService.DeletePasskey:output_type -> wicket.v1.DeletePasskeyResponse
+	24, // 92: wicket.v1.ClientService.SignOutEverywhere:output_type -> wicket.v1.SignOutEverywhereResponse
+	26, // 93: wicket.v1.ClientService.CreateInvite:output_type -> wicket.v1.CreateInviteResponse
+	28, // 94: wicket.v1.ClientService.ListInvites:output_type -> wicket.v1.ListInvitesResponse
+	30, // 95: wicket.v1.ClientService.RevokeInvite:output_type -> wicket.v1.RevokeInviteResponse
+	32, // 96: wicket.v1.ClientService.RedeemInvite:output_type -> wicket.v1.RedeemInviteResponse
+	34, // 97: wicket.v1.ClientService.ListContacts:output_type -> wicket.v1.ListContactsResponse
+	36, // 98: wicket.v1.ClientService.RemoveContact:output_type -> wicket.v1.RemoveContactResponse
+	38, // 99: wicket.v1.ClientService.ListConversations:output_type -> wicket.v1.ListConversationsResponse
+	40, // 100: wicket.v1.ClientService.ListMessages:output_type -> wicket.v1.ListMessagesResponse
+	42, // 101: wicket.v1.ClientService.SendMessage:output_type -> wicket.v1.SendMessageResponse
+	44, // 102: wicket.v1.ClientService.RetryMessage:output_type -> wicket.v1.RetryMessageResponse
+	46, // 103: wicket.v1.ClientService.SubscribeEvents:output_type -> wicket.v1.SubscribeEventsResponse
+	58, // 104: wicket.v1.ClientService.CreateGroup:output_type -> wicket.v1.CreateGroupResponse
+	60, // 105: wicket.v1.ClientService.ListGroupMembers:output_type -> wicket.v1.ListGroupMembersResponse
+	62, // 106: wicket.v1.ClientService.RenameGroup:output_type -> wicket.v1.RenameGroupResponse
+	64, // 107: wicket.v1.ClientService.InviteToGroup:output_type -> wicket.v1.InviteToGroupResponse
+	66, // 108: wicket.v1.ClientService.ListGroupInvites:output_type -> wicket.v1.ListGroupInvitesResponse
+	68, // 109: wicket.v1.ClientService.RevokeGroupInvite:output_type -> wicket.v1.RevokeGroupInviteResponse
+	70, // 110: wicket.v1.ClientService.RespondGroupInvite:output_type -> wicket.v1.RespondGroupInviteResponse
+	72, // 111: wicket.v1.ClientService.PromoteGroupMember:output_type -> wicket.v1.PromoteGroupMemberResponse
+	74, // 112: wicket.v1.ClientService.DemoteGroupAdmin:output_type -> wicket.v1.DemoteGroupAdminResponse
+	76, // 113: wicket.v1.ClientService.StepDownGroupAdmin:output_type -> wicket.v1.StepDownGroupAdminResponse
+	78, // 114: wicket.v1.ClientService.RemoveGroupMember:output_type -> wicket.v1.RemoveGroupMemberResponse
+	80, // 115: wicket.v1.ClientService.LeaveGroup:output_type -> wicket.v1.LeaveGroupResponse
+	82, // 116: wicket.v1.ClientService.GetMessageDeliveries:output_type -> wicket.v1.GetMessageDeliveriesResponse
+	84, // 117: wicket.v1.ClientService.SendDMRequest:output_type -> wicket.v1.SendDMRequestResponse
+	86, // 118: wicket.v1.ClientService.ListDMRequests:output_type -> wicket.v1.ListDMRequestsResponse
+	88, // 119: wicket.v1.ClientService.RespondDMRequest:output_type -> wicket.v1.RespondDMRequestResponse
+	90, // 120: wicket.v1.ClientService.CancelDMRequest:output_type -> wicket.v1.CancelDMRequestResponse
+	92, // 121: wicket.v1.ClientService.SetPeerBlocked:output_type -> wicket.v1.SetPeerBlockedResponse
+	86, // [86:122] is the sub-list for method output_type
+	50, // [50:86] is the sub-list for method input_type
+	50, // [50:50] is the sub-list for extension type_name
+	50, // [50:50] is the sub-list for extension extendee
+	0,  // [0:50] is the sub-list for field type_name
 }
 
 func init() { file_wicket_v1_client_proto_init() }
@@ -5326,7 +5639,7 @@ func file_wicket_v1_client_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wicket_v1_client_proto_rawDesc), len(file_wicket_v1_client_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   85,
+			NumMessages:   91,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

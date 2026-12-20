@@ -2,6 +2,8 @@
 
 ALTER TABLE peers ADD COLUMN is_contact INTEGER NOT NULL DEFAULT 1 CHECK (is_contact IN (0, 1));
 ALTER TABLE peers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE peers ADD COLUMN display_name_self_asserted INTEGER NOT NULL DEFAULT 0 CHECK (display_name_self_asserted IN (0, 1));
+ALTER TABLE peers ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0 CHECK (is_blocked IN (0, 1));
 
 ALTER TABLE conversations ADD COLUMN name TEXT NOT NULL DEFAULT '';
 ALTER TABLE conversations ADD COLUMN own_role TEXT NOT NULL DEFAULT '' CHECK (own_role IN ('', 'owner', 'admin', 'member'));
@@ -35,6 +37,7 @@ CREATE TABLE group_invites (
 
 CREATE INDEX idx_group_invites_group_id ON group_invites (group_id);
 CREATE INDEX idx_group_invites_direction_status ON group_invites (direction, status, created_at DESC);
+CREATE UNIQUE INDEX idx_group_invites_pending_unique ON group_invites (group_id, invitee_key_id) WHERE status = 'pending';
 
 CREATE TABLE group_events (
     id INTEGER PRIMARY KEY,
@@ -82,6 +85,7 @@ CREATE TABLE dm_requests (
     shared_group_id TEXT NOT NULL,
     direction TEXT NOT NULL CHECK (direction IN ('incoming', 'outgoing')),
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled', 'expired')),
+    expires_at INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -159,5 +163,7 @@ ALTER TABLE conversations DROP COLUMN base_snapshot_hash;
 ALTER TABLE conversations DROP COLUMN base_snapshot;
 ALTER TABLE conversations DROP COLUMN own_role;
 ALTER TABLE conversations DROP COLUMN name;
+ALTER TABLE peers DROP COLUMN is_blocked;
+ALTER TABLE peers DROP COLUMN display_name_self_asserted;
 ALTER TABLE peers DROP COLUMN consecutive_failures;
 ALTER TABLE peers DROP COLUMN is_contact;

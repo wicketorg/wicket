@@ -23,6 +23,7 @@ import (
 
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketchat/wicket/internal/nameutil"
 	"github.com/wicketchat/wicket/internal/peerclient"
 	"github.com/wicketchat/wicket/internal/peercrypto"
 	"github.com/wicketchat/wicket/internal/store"
@@ -661,10 +662,10 @@ func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPen
 				return urlErr
 			}
 
-			displayName := strings.TrimSpace(row.DisplayName)
+			displayName := nameutil.SanitizeTruncate(row.DisplayName)
 			if displayName == "" {
 				for _, pRow := range matching {
-					if name := strings.TrimSpace(pRow.DisplayName); name != "" {
+					if name := nameutil.SanitizeTruncate(pRow.DisplayName); name != "" {
 						displayName = name
 						break
 					}
@@ -672,12 +673,13 @@ func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPen
 			}
 
 			createdPeer, insErr := q.InsertVerifiedGroupPeer(dbCtx, sqlcgen.InsertVerifiedGroupPeerParams{
-				PublicID:        uuid.NewV7().String(),
-				BaseUrl:         verified.BaseURL,
-				DisplayName:     cmp.Or(displayName, verified.BaseURL),
-				SupportedSuites: verified.SuiteID,
-				CreatedAt:       nowMs,
-				UpdatedAt:       nowMs,
+				PublicID:                uuid.NewV7().String(),
+				BaseUrl:                 verified.BaseURL,
+				DisplayName:             cmp.Or(displayName, verified.BaseURL),
+				SupportedSuites:         verified.SuiteID,
+				DisplayNameSelfAsserted: 0,
+				CreatedAt:               nowMs,
+				UpdatedAt:               nowMs,
 			})
 			if insErr != nil {
 				return fmt.Errorf("insert verified group peer: %w", insErr)

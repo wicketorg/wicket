@@ -36,6 +36,7 @@ func TestGroupInviteProofSignAndVerify(t *testing.T) {
 		InviterKeyId:    peercrypto.KeyID(suite.ID(), pub),
 		InviteeBaseUrl:  "https://bob.example.com",
 		InviteeKeyId:    peercrypto.KeyID(suite.ID(), otherPub),
+		IssuedAtUnixMs:  1699999000000,
 		ExpiresAtUnixMs: 1700000000000,
 	}
 
@@ -67,6 +68,18 @@ func TestGroupInviteProofSignAndVerify(t *testing.T) {
 	tamperedExpiry.ExpiresAtUnixMs++
 	if err := peercrypto.VerifyGroupInviteProof(reg, tamperedExpiry, pub); !errors.Is(err, peercrypto.ErrInvalidSignature) {
 		t.Fatalf("tampered expiry err = %v, want ErrInvalidSignature", err)
+	}
+
+	tamperedIssued := proto.CloneOf(signed)
+	tamperedIssued.IssuedAtUnixMs--
+	if err := peercrypto.VerifyGroupInviteProof(reg, tamperedIssued, pub); !errors.Is(err, peercrypto.ErrInvalidSignature) {
+		t.Fatalf("tampered issued_at err = %v, want ErrInvalidSignature", err)
+	}
+
+	invalidWindow := proto.CloneOf(proof)
+	invalidWindow.IssuedAtUnixMs = invalidWindow.ExpiresAtUnixMs
+	if _, err := peercrypto.SignGroupInviteProof(reg, invalidWindow, priv); !errors.Is(err, peercrypto.ErrInvalidGroupInviteProof) {
+		t.Fatalf("issued_at == expires_at err = %v, want ErrInvalidGroupInviteProof", err)
 	}
 }
 
