@@ -29,6 +29,7 @@ service ClientService {
   rpc ListGroupInvites(ListGroupInvitesRequest) returns (ListGroupInvitesResponse);
   rpc RespondGroupInvite(RespondGroupInviteRequest) returns (RespondGroupInviteResponse);
   rpc PromoteGroupMember(PromoteGroupMemberRequest) returns (PromoteGroupMemberResponse);
+  rpc DemoteGroupAdmin(DemoteGroupAdminRequest) returns (DemoteGroupAdminResponse);
   rpc StepDownGroupAdmin(StepDownGroupAdminRequest) returns (StepDownGroupAdminResponse);
   rpc RemoveGroupMember(RemoveGroupMemberRequest) returns (RemoveGroupMemberResponse);
   rpc LeaveGroup(LeaveGroupRequest) returns (LeaveGroupResponse);
@@ -409,6 +410,13 @@ message PromoteGroupMemberRequest {
 }
 
 message PromoteGroupMemberResponse {}
+
+message DemoteGroupAdminRequest {
+  string conversation_id = 1;
+  string peer_id = 2;
+}
+
+message DemoteGroupAdminResponse {}
 
 message StepDownGroupAdminRequest {
   string conversation_id = 1;

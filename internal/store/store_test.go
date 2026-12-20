@@ -898,6 +898,7 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 		{"conversations", "name"},
 		{"conversations", "own_role"},
 		{"conversations", "base_snapshot"},
+		{"conversations", "base_snapshot_hash"},
 		{"conversations", "left_at"},
 		{"conversation_members", "role"},
 		{"messages", "is_system"},
@@ -1033,4 +1034,171 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	}
 	assertColumnExists("peers", "key_verified", false)
 	assertColumnExists("peers", "expected_key_id", false)
+}
+
+func TestGroupChatCheckConstraints(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "wicket.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	now := time.Now().UnixMilli()
+	p, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+		PublicID:        uuid.NewV7().String(),
+		BaseUrl:         "https://peer.example.com",
+		DisplayName:     "Peer",
+		SupportedSuites: "mldsa65-ed25519-v1",
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPeer: %v", err)
+	}
+
+	// conversations.own_role CHECK
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO conversations (public_id, kind, own_role, created_at, updated_at) VALUES (?, 'group', 'superadmin', ?, ?)`,
+		uuid.NewV7().String(), now, now,
+	); err == nil {
+		t.Fatal("expected CHECK failure for invalid conversations.own_role")
+	}
+
+	conv, err := st.Writer().InsertGroupConversation(ctx, sqlcgen.InsertGroupConversationParams{
+		PublicID:  uuid.NewV7().String(),
+		Name:      "Test",
+		OwnRole:   "owner",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("InsertGroupConversation(owner): %v", err)
+	}
+
+	// conversation_members.role CHECK
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO conversation_members (conversation_id, peer_id, role, created_at) VALUES (?, ?, 'boss', ?)`,
+		conv.ID, p.ID, now,
+	); err == nil {
+		t.Fatal("expected CHECK failure for invalid conversation_members.role")
+	}
+	if err = st.Writer().UpsertConversationMemberRole(ctx, sqlcgen.UpsertConversationMemberRoleParams{
+		ConversationID: conv.ID,
+		PeerID:         p.ID,
+		Role:           "owner",
+		CreatedAt:      now,
+	}); err != nil {
+		t.Fatalf("UpsertConversationMemberRole(owner): %v", err)
+	}
+
+	// group_invites.status CHECK
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO group_invites (invite_id, group_id, direction, inviter_base_url, inviter_key_id, invitee_base_url, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at)
+		 VALUES (?, ?, 'incoming', 'https://a.example.com', 'k1', 'https://b.example.com', 'k2', X'01', X'02', 'bogus', ?, ?, ?)`,
+		uuid.NewV7().String(), conv.PublicID, now+1000, now, now,
+	); err == nil {
+		t.Fatal("expected CHECK failure for invalid group_invites.status")
+	}
+	if _, err = st.Writer().InsertGroupInvite(ctx, sqlcgen.InsertGroupInviteParams{
+		InviteID:       uuid.NewV7().String(),
+		GroupID:        conv.PublicID,
+		Direction:      "incoming",
+		InviterBaseUrl: "https://a.example.com",
+		InviterKeyID:   "k1",
+		InviteeBaseUrl: "https://b.example.com",
+		InviteeKeyID:   "k2",
+		Proof:          []byte{1},
+		Snapshot:       []byte{2},
+		Status:         "revoked",
+		ExpiresAt:      now + 1000,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}); err != nil {
+		t.Fatalf("InsertGroupInvite(revoked): %v", err)
+	}
+
+	// group_events.event_type CHECK and event_signature NOT NULL
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO group_events (event_id, group_id, event_type, actor_key_id, event_signature, timestamp_unix_ms, received_at)
+		 VALUES ('e-bad-type', ?, 'UNKNOWN', 'k1', X'01', ?, ?)`,
+		conv.PublicID, now, now,
+	); err == nil {
+		t.Fatal("expected CHECK failure for invalid group_events.event_type")
+	}
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO group_events (event_id, group_id, event_type, actor_key_id, timestamp_unix_ms, received_at)
+		 VALUES ('e-no-sig', ?, 'ADMIN_DEMOTED', 'k1', ?, ?)`,
+		conv.PublicID, now, now,
+	); err == nil {
+		t.Fatal("expected NOT NULL failure for missing group_events.event_signature")
+	}
+
+	sharedInviteID := uuid.NewV7().String()
+	for _, ev := range []struct {
+		id, typ string
+	}{
+		{"e-join-1", "MEMBER_JOINED"},
+		{"e-revoke-1", "INVITE_REVOKED"},
+		{"e-demote-1", "ADMIN_DEMOTED"},
+	} {
+		invID := ""
+		if ev.typ != "ADMIN_DEMOTED" {
+			invID = sharedInviteID
+		}
+		if _, err = st.Writer().InsertGroupEvent(ctx, sqlcgen.InsertGroupEventParams{
+			EventID:         ev.id,
+			GroupID:         conv.PublicID,
+			EventType:       ev.typ,
+			ActorKeyID:      "k1",
+			InviteID:        invID,
+			EventSignature:  []byte{1},
+			TimestampUnixMs: now,
+			ReceivedAt:      now,
+		}); err != nil {
+			t.Fatalf("InsertGroupEvent(%s): %v", ev.typ, err)
+		}
+	}
+	// Duplicate MEMBER_JOINED with the same invite_id must fail unique partial index.
+	if _, err = st.Writer().InsertGroupEvent(ctx, sqlcgen.InsertGroupEventParams{
+		EventID:         "e-join-dup",
+		GroupID:         conv.PublicID,
+		EventType:       "MEMBER_JOINED",
+		ActorKeyID:      "k2",
+		InviteID:        sharedInviteID,
+		EventSignature:  []byte{1},
+		TimestampUnixMs: now,
+		ReceivedAt:      now,
+	}); err == nil {
+		t.Fatal("expected UNIQUE failure for duplicate MEMBER_JOINED invite_id")
+	}
+
+	// dm_requests.status CHECK
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO dm_requests (request_id, peer_id, shared_group_id, direction, status, created_at, updated_at)
+		 VALUES (?, ?, ?, 'outgoing', 'bogus', ?, ?)`,
+		uuid.NewV7().String(), p.ID, conv.PublicID, now, now,
+	); err == nil {
+		t.Fatal("expected CHECK failure for invalid dm_requests.status")
+	}
+	for _, stVal := range []string{"cancelled", "expired"} {
+		if _, err = st.writer.ExecContext(ctx,
+			`INSERT INTO dm_requests (request_id, peer_id, shared_group_id, direction, status, created_at, updated_at)
+			 VALUES (?, ?, ?, 'outgoing', ?, ?, ?)`,
+			uuid.NewV7().String(), p.ID, conv.PublicID, stVal, now, now,
+		); err != nil {
+			t.Fatalf("dm_requests status %q rejected: %v", stVal, err)
+		}
+	}
+
+	// control_outbox.rpc_type CHECK
+	if _, err = st.writer.ExecContext(ctx,
+		`INSERT INTO control_outbox (rpc_type, peer_id, dedupe_key, payload, next_attempt_at, max_retry_until, created_at, updated_at)
+		 VALUES ('unknown_rpc', ?, 'd1', X'01', ?, ?, ?, ?)`,
+		p.ID, now, now+1000, now, now,
+	); err == nil {
+		t.Fatal("expected CHECK failure for invalid control_outbox.rpc_type")
+	}
 }

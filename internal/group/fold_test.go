@@ -49,7 +49,7 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 	})
 
 	// Deliberately provide events out of timestamp order, including an event with
-	// a timestamp earlier than snapshot_at_unix_ms (clock skew, no cutoff) and
+	// a timestamp earlier than snapshot_at_unix_ms (must be skipped) and
 	// a duplicate of ev-already-in-snap that must be skipped.
 	evs := []sqlcgen.GroupEvent{
 		{
@@ -69,11 +69,11 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 			TimestampUnixMs: 9999,
 		},
 		{
-			EventID:         "ev-rename-skewed-early",
+			EventID:         "ev-rename-before-snap",
 			GroupID:         "grp-1",
 			EventType:       group.EventGroupRenamed,
 			ActorKeyID:      "alice-key",
-			GroupName:       "Early Name",
+			GroupName:       "Pre-Snapshot Name",
 			TimestampUnixMs: 500, // earlier than snapshot_at_unix_ms=1000
 		},
 		{
@@ -93,6 +93,9 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 	got, err := group.Fold(snap, evs, "alice-key", 0)
 	if err != nil {
 		t.Fatalf("Fold: %v", err)
+	}
+	if got.AppliedEvents["ev-rename-before-snap"] {
+		t.Fatal("event before snapshot_at_unix_ms must not be applied")
 	}
 	if got.Name != "Final Name" {
 		t.Fatalf("Name = %q, want %q", got.Name, "Final Name")
@@ -328,5 +331,72 @@ func TestFold50MemberCap(t *testing.T) {
 	}
 	if _, added := got.Roster["key-51"]; added {
 		t.Fatal("51st member should not have been added")
+	}
+}
+
+func TestFoldOwnerAdminMemberHierarchyDemoteAndInviteRevoked(t *testing.T) {
+	t.Parallel()
+
+	snap := baseSnap("grp-hier", "Hierarchy", []*wicketv1.GroupMemberRef{
+		{BaseUrl: "https://owner.example.com", DisplayName: "Owner", KeyId: "owner-key", Role: group.RoleOwner},
+		{BaseUrl: "https://admin1.example.com", DisplayName: "Admin1", KeyId: "admin1-key", Role: group.RoleAdmin},
+		{BaseUrl: "https://admin2.example.com", DisplayName: "Admin2", KeyId: "admin2-key", Role: group.RoleAdmin},
+		{BaseUrl: "https://member.example.com", DisplayName: "Member", KeyId: "member-key", Role: group.RoleMember},
+	}, nil, nil)
+
+	revokedProof := mustMarshalProof(t, &wicketv1.GroupInviteProof{
+		InviteId:       "inv-revoked",
+		GroupId:        "grp-hier",
+		InviterKeyId:   "owner-key",
+		InviteeBaseUrl: "https://new.example.com",
+		InviteeKeyId:   "new-key",
+	})
+
+	evs := []sqlcgen.GroupEvent{
+		// Admin cannot remove owner.
+		{EventID: "ev-1", GroupID: "grp-hier", EventType: group.EventMemberRemoved, ActorKeyID: "admin1-key", TargetKeyID: "owner-key", TimestampUnixMs: 1001},
+		// Admin cannot remove another admin.
+		{EventID: "ev-2", GroupID: "grp-hier", EventType: group.EventMemberRemoved, ActorKeyID: "admin1-key", TargetKeyID: "admin2-key", TimestampUnixMs: 1002},
+		// Admin cannot demote owner or another admin.
+		{EventID: "ev-3", GroupID: "grp-hier", EventType: group.EventAdminDemoted, ActorKeyID: "admin1-key", TargetKeyID: "owner-key", TimestampUnixMs: 1003},
+		{EventID: "ev-4", GroupID: "grp-hier", EventType: group.EventAdminDemoted, ActorKeyID: "admin1-key", TargetKeyID: "admin2-key", TimestampUnixMs: 1004},
+		// Owner cannot step down via ADMIN_STEPPED_DOWN.
+		{EventID: "ev-5", GroupID: "grp-hier", EventType: group.EventAdminSteppedDown, ActorKeyID: "owner-key", TimestampUnixMs: 1005},
+		// Owner demotes admin2 -> member.
+		{EventID: "ev-6", GroupID: "grp-hier", EventType: group.EventAdminDemoted, ActorKeyID: "owner-key", TargetKeyID: "admin2-key", TimestampUnixMs: 1006},
+		// Owner removes admin1 directly (owner > admin).
+		{EventID: "ev-7", GroupID: "grp-hier", EventType: group.EventMemberRemoved, ActorKeyID: "owner-key", TargetKeyID: "admin1-key", TimestampUnixMs: 1007},
+		// Owner revokes invite; subsequent MEMBER_JOINED using that invite is rejected.
+		{EventID: "ev-8", GroupID: "grp-hier", EventType: group.EventInviteRevoked, ActorKeyID: "owner-key", InviteID: "inv-revoked", TimestampUnixMs: 1008},
+		{EventID: "ev-9", GroupID: "grp-hier", EventType: group.EventMemberJoined, ActorKeyID: "new-key", TargetKeyID: "new-key", TargetBaseUrl: "https://new.example.com", InviteID: "inv-revoked", InviteProof: revokedProof, TimestampUnixMs: 1009},
+		// Owner leaves nominating member-key as successor -> member-key becomes owner.
+		{EventID: "ev-10", GroupID: "grp-hier", EventType: group.EventMemberLeft, ActorKeyID: "owner-key", SuccessorKeyID: "member-key", TimestampUnixMs: 1010},
+	}
+
+	got, err := group.Fold(snap, evs, "member-key", 0)
+	if err != nil {
+		t.Fatalf("Fold: %v", err)
+	}
+	for _, rejected := range []string{"ev-1", "ev-2", "ev-3", "ev-4", "ev-5", "ev-9"} {
+		if got.AppliedEvents[rejected] {
+			t.Fatalf("expected %s to be rejected, but it was applied", rejected)
+		}
+	}
+	for _, accepted := range []string{"ev-6", "ev-7", "ev-8", "ev-10"} {
+		if !got.AppliedEvents[accepted] {
+			t.Fatalf("expected %s to be applied, but it was rejected", accepted)
+		}
+	}
+	if got.OwnRole != group.RoleOwner {
+		t.Fatalf("member-key OwnRole = %q, want owner", got.OwnRole)
+	}
+	if got.Roster["admin2-key"] == nil || got.Roster["admin2-key"].Role != group.RoleMember {
+		t.Fatalf("admin2 = %+v, want member", got.Roster["admin2-key"])
+	}
+	if _, exists := got.Roster["admin1-key"]; exists {
+		t.Fatal("admin1 should have been removed by owner")
+	}
+	if _, exists := got.Roster["new-key"]; exists {
+		t.Fatal("new-key should not have joined with revoked invite")
 	}
 }

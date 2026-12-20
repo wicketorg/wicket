@@ -37,7 +37,7 @@ func (q *Queries) DeleteConversationByID(ctx context.Context, id int64) (int64, 
 }
 
 const getConversationByID = `-- name: GetConversationByID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 FROM conversations
 WHERE id = ?
 `
@@ -54,13 +54,14 @@ func (q *Queries) GetConversationByID(ctx context.Context, id int64) (Conversati
 		&i.Name,
 		&i.OwnRole,
 		&i.BaseSnapshot,
+		&i.BaseSnapshotHash,
 		&i.LeftAt,
 	)
 	return i, err
 }
 
 const getConversationByPublicID = `-- name: GetConversationByPublicID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 FROM conversations
 WHERE public_id = ?
 `
@@ -77,13 +78,14 @@ func (q *Queries) GetConversationByPublicID(ctx context.Context, publicID string
 		&i.Name,
 		&i.OwnRole,
 		&i.BaseSnapshot,
+		&i.BaseSnapshotHash,
 		&i.LeftAt,
 	)
 	return i, err
 }
 
 const getDMConversationByPeerID = `-- name: GetDMConversationByPeerID :one
-SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.left_at
+SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.base_snapshot_hash, c.left_at
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'dm' AND cm.peer_id = ?
@@ -102,6 +104,7 @@ func (q *Queries) GetDMConversationByPeerID(ctx context.Context, peerID int64) (
 		&i.Name,
 		&i.OwnRole,
 		&i.BaseSnapshot,
+		&i.BaseSnapshotHash,
 		&i.LeftAt,
 	)
 	return i, err
@@ -254,7 +257,7 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 const insertConversation = `-- name: InsertConversation :one
 INSERT INTO conversations (public_id, kind, created_at, updated_at)
 VALUES (?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 `
 
 type InsertConversationParams struct {
@@ -281,6 +284,7 @@ func (q *Queries) InsertConversation(ctx context.Context, arg InsertConversation
 		&i.Name,
 		&i.OwnRole,
 		&i.BaseSnapshot,
+		&i.BaseSnapshotHash,
 		&i.LeftAt,
 	)
 	return i, err
@@ -466,7 +470,7 @@ func (q *Queries) ListConversationMemberPeerIDs(ctx context.Context, conversatio
 }
 
 const listConversations = `-- name: ListConversations :many
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 FROM conversations
 ORDER BY updated_at DESC, id DESC
 `
@@ -489,6 +493,7 @@ func (q *Queries) ListConversations(ctx context.Context) ([]Conversation, error)
 			&i.Name,
 			&i.OwnRole,
 			&i.BaseSnapshot,
+			&i.BaseSnapshotHash,
 			&i.LeftAt,
 		); err != nil {
 			return nil, err

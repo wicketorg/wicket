@@ -117,11 +117,22 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 		t.Fatalf("VerifyGroupSnapshot reordered: %v", verifyErr)
 	}
 
-	// Tampering with any field fails verification.
+	// Tampering with any field fails snapshot_hash check.
 	tampered := proto.CloneOf(signed)
 	tampered.GroupName = "Tampered"
-	if verifyErr := peercrypto.VerifyGroupSnapshot(reg, tampered, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidSignature) {
-		t.Fatalf("tampered name err = %v, want ErrInvalidSignature", verifyErr)
+	if verifyErr := peercrypto.VerifyGroupSnapshot(reg, tampered, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidGroupSnapshot) {
+		t.Fatalf("tampered name err = %v, want ErrInvalidGroupSnapshot", verifyErr)
+	}
+
+	// Updating snapshot_hash to match tampered content still fails signature check.
+	tamperedRehashed := proto.CloneOf(tampered)
+	newHash, hashErr := peercrypto.SnapshotHash(tamperedRehashed)
+	if hashErr != nil {
+		t.Fatalf("SnapshotHash: %v", hashErr)
+	}
+	tamperedRehashed.SnapshotHash = newHash
+	if verifyErr := peercrypto.VerifyGroupSnapshot(reg, tamperedRehashed, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidSignature) {
+		t.Fatalf("tampered rehashed err = %v, want ErrInvalidSignature", verifyErr)
 	}
 
 	// 50-member snapshot serializes well under peerclient.MaxBodyBytes (~10 KB).
@@ -163,5 +174,128 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 	}
 	if len(raw) > 20*1024 {
 		t.Fatalf("50-member snapshot size %d unexpectedly large (expected ~10 KB)", len(raw))
+	}
+}
+
+func TestGroupEventSignVerifyAndContentAddressedID(t *testing.T) {
+	t.Parallel()
+
+	reg := peercrypto.DefaultRegistry()
+	suite, err := reg.Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
+	if err != nil {
+		t.Fatalf("get suite: %v", err)
+	}
+	pub, priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	otherPub, _, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate other key: %v", err)
+	}
+
+	raw := &wicketv1.DeliverGroupEventRequest{
+		GroupId:         "0195a3d4-0000-7000-8000-000000000010",
+		EventType:       "GROUP_RENAMED",
+		ActorKeyId:      peercrypto.KeyID(suite.ID(), pub),
+		GroupName:       "Alpha",
+		TimestampUnixMs: 1700000000000,
+	}
+	signed, err := peercrypto.SignGroupEvent(reg, suite.ID(), priv, raw)
+	if err != nil {
+		t.Fatalf("SignGroupEvent: %v", err)
+	}
+	if signed.GetEventId() == "" || len(signed.GetEventSignature()) == 0 {
+		t.Fatal("SignGroupEvent did not populate event_id and event_signature")
+	}
+	if raw.GetEventId() != "" || len(raw.GetEventSignature()) != 0 {
+		t.Fatal("SignGroupEvent mutated input event")
+	}
+	if verifyErr := peercrypto.VerifyGroupEvent(reg, suite.ID(), signed, pub); verifyErr != nil {
+		t.Fatalf("VerifyGroupEvent: %v", verifyErr)
+	}
+
+	// Wrong public key -> ErrKeyIDMismatch.
+	if verifyErr := peercrypto.VerifyGroupEvent(reg, suite.ID(), signed, otherPub); !errors.Is(verifyErr, peercrypto.ErrKeyIDMismatch) {
+		t.Fatalf("wrong key err = %v, want ErrKeyIDMismatch", verifyErr)
+	}
+
+	// Mismatched event_id -> ErrInvalidGroupEvent.
+	badID := proto.CloneOf(signed)
+	badID.EventId = "not-the-content-hash"
+	if verifyErr := peercrypto.VerifyGroupEvent(reg, suite.ID(), badID, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidGroupEvent) {
+		t.Fatalf("bad event_id err = %v, want ErrInvalidGroupEvent", verifyErr)
+	}
+
+	// Tampered field with recomputed event_id -> ErrInvalidSignature.
+	tampered := proto.CloneOf(signed)
+	tampered.GroupName = "Tampered"
+	rehashedID, hashErr := peercrypto.GroupEventID(tampered)
+	if hashErr != nil {
+		t.Fatalf("GroupEventID(tampered): %v", hashErr)
+	}
+	tampered.EventId = rehashedID
+	if verifyErr := peercrypto.VerifyGroupEvent(reg, suite.ID(), tampered, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidSignature) {
+		t.Fatalf("tampered rehashed event err = %v, want ErrInvalidSignature", verifyErr)
+	}
+
+	// Empty signature -> ErrInvalidGroupEvent.
+	unsigned := proto.CloneOf(signed)
+	unsigned.EventSignature = nil
+	if verifyErr := peercrypto.VerifyGroupEvent(reg, suite.ID(), unsigned, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidGroupEvent) {
+		t.Fatalf("unsigned event err = %v, want ErrInvalidGroupEvent", verifyErr)
+	}
+}
+
+func TestGroupSnapshotPrevHashOwnerRoleAndIncludedEventCap(t *testing.T) {
+	t.Parallel()
+
+	reg := peercrypto.DefaultRegistry()
+	suite, err := reg.Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
+	if err != nil {
+		t.Fatalf("get suite: %v", err)
+	}
+	pub, priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+
+	ownerKeyID := peercrypto.KeyID(suite.ID(), pub)
+	snap := &wicketv1.GroupSnapshot{
+		GroupId:          "0195a3d4-0000-7000-8000-000000000020",
+		GroupName:        "Owners",
+		SnapshotAtUnixMs: 1700000000000,
+		SuiteId:          suite.ID(),
+		SignerKeyId:      ownerKeyID,
+		PrevSnapshotHash: "prev-hash-abc",
+		Roster: []*wicketv1.GroupMemberRef{
+			{BaseUrl: "https://owner.example.com", DisplayName: "Owner", KeyId: ownerKeyID, Role: "owner"},
+			{BaseUrl: "https://admin.example.com", DisplayName: "Admin", KeyId: "admin-key", Role: "admin"},
+			{BaseUrl: "https://member.example.com", DisplayName: "Member", KeyId: "member-key", Role: "member"},
+		},
+	}
+	signed, err := peercrypto.SignGroupSnapshot(reg, snap, priv)
+	if err != nil {
+		t.Fatalf("SignGroupSnapshot(owner): %v", err)
+	}
+	if err = peercrypto.VerifyGroupSnapshot(reg, signed, pub); err != nil {
+		t.Fatalf("VerifyGroupSnapshot(owner): %v", err)
+	}
+
+	// Mutating prev_snapshot_hash invalidates snapshot_hash.
+	tamperedPrev := proto.CloneOf(signed)
+	tamperedPrev.PrevSnapshotHash = "different-prev"
+	if err = peercrypto.VerifyGroupSnapshot(reg, tamperedPrev, pub); !errors.Is(err, peercrypto.ErrInvalidGroupSnapshot) {
+		t.Fatalf("tampered prev_snapshot_hash err = %v, want ErrInvalidGroupSnapshot", err)
+	}
+
+	// >200 included_event_ids rejected.
+	tooMany := make([]string, peercrypto.MaxSnapshotIncludedEventIDs+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("ev-%03d", i)
+	}
+	snap.IncludedEventIds = tooMany
+	if _, err = peercrypto.SignGroupSnapshot(reg, snap, priv); !errors.Is(err, peercrypto.ErrInvalidGroupSnapshot) {
+		t.Fatalf("SignGroupSnapshot(>200 events) err = %v, want ErrInvalidGroupSnapshot", err)
 	}
 }

@@ -108,6 +108,9 @@ const (
 	// ClientServicePromoteGroupMemberProcedure is the fully-qualified name of the ClientService's
 	// PromoteGroupMember RPC.
 	ClientServicePromoteGroupMemberProcedure = "/wicket.v1.ClientService/PromoteGroupMember"
+	// ClientServiceDemoteGroupAdminProcedure is the fully-qualified name of the ClientService's
+	// DemoteGroupAdmin RPC.
+	ClientServiceDemoteGroupAdminProcedure = "/wicket.v1.ClientService/DemoteGroupAdmin"
 	// ClientServiceStepDownGroupAdminProcedure is the fully-qualified name of the ClientService's
 	// StepDownGroupAdmin RPC.
 	ClientServiceStepDownGroupAdminProcedure = "/wicket.v1.ClientService/StepDownGroupAdmin"
@@ -159,6 +162,7 @@ type ClientServiceClient interface {
 	ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error)
 	RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error)
 	PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error)
+	DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error)
 	StepDownGroupAdmin(context.Context, *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error)
 	RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.RemoveGroupMemberResponse], error)
 	LeaveGroup(context.Context, *connect.Request[v1.LeaveGroupRequest]) (*connect.Response[v1.LeaveGroupResponse], error)
@@ -329,6 +333,12 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("PromoteGroupMember")),
 			connect.WithClientOptions(opts...),
 		),
+		demoteGroupAdmin: connect.NewClient[v1.DemoteGroupAdminRequest, v1.DemoteGroupAdminResponse](
+			httpClient,
+			baseURL+ClientServiceDemoteGroupAdminProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("DemoteGroupAdmin")),
+			connect.WithClientOptions(opts...),
+		),
 		stepDownGroupAdmin: connect.NewClient[v1.StepDownGroupAdminRequest, v1.StepDownGroupAdminResponse](
 			httpClient,
 			baseURL+ClientServiceStepDownGroupAdminProcedure,
@@ -401,6 +411,7 @@ type clientServiceClient struct {
 	listGroupInvites     *connect.Client[v1.ListGroupInvitesRequest, v1.ListGroupInvitesResponse]
 	respondGroupInvite   *connect.Client[v1.RespondGroupInviteRequest, v1.RespondGroupInviteResponse]
 	promoteGroupMember   *connect.Client[v1.PromoteGroupMemberRequest, v1.PromoteGroupMemberResponse]
+	demoteGroupAdmin     *connect.Client[v1.DemoteGroupAdminRequest, v1.DemoteGroupAdminResponse]
 	stepDownGroupAdmin   *connect.Client[v1.StepDownGroupAdminRequest, v1.StepDownGroupAdminResponse]
 	removeGroupMember    *connect.Client[v1.RemoveGroupMemberRequest, v1.RemoveGroupMemberResponse]
 	leaveGroup           *connect.Client[v1.LeaveGroupRequest, v1.LeaveGroupResponse]
@@ -535,6 +546,11 @@ func (c *clientServiceClient) PromoteGroupMember(ctx context.Context, req *conne
 	return c.promoteGroupMember.CallUnary(ctx, req)
 }
 
+// DemoteGroupAdmin calls wicket.v1.ClientService.DemoteGroupAdmin.
+func (c *clientServiceClient) DemoteGroupAdmin(ctx context.Context, req *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error) {
+	return c.demoteGroupAdmin.CallUnary(ctx, req)
+}
+
 // StepDownGroupAdmin calls wicket.v1.ClientService.StepDownGroupAdmin.
 func (c *clientServiceClient) StepDownGroupAdmin(ctx context.Context, req *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error) {
 	return c.stepDownGroupAdmin.CallUnary(ctx, req)
@@ -598,6 +614,7 @@ type ClientServiceHandler interface {
 	ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error)
 	RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error)
 	PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error)
+	DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error)
 	StepDownGroupAdmin(context.Context, *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error)
 	RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.RemoveGroupMemberResponse], error)
 	LeaveGroup(context.Context, *connect.Request[v1.LeaveGroupRequest]) (*connect.Response[v1.LeaveGroupResponse], error)
@@ -764,6 +781,12 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("PromoteGroupMember")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServiceDemoteGroupAdminHandler := connect.NewUnaryHandler(
+		ClientServiceDemoteGroupAdminProcedure,
+		svc.DemoteGroupAdmin,
+		connect.WithSchema(clientServiceMethods.ByName("DemoteGroupAdmin")),
+		connect.WithHandlerOptions(opts...),
+	)
 	clientServiceStepDownGroupAdminHandler := connect.NewUnaryHandler(
 		ClientServiceStepDownGroupAdminProcedure,
 		svc.StepDownGroupAdmin,
@@ -858,6 +881,8 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceRespondGroupInviteHandler.ServeHTTP(w, r)
 		case ClientServicePromoteGroupMemberProcedure:
 			clientServicePromoteGroupMemberHandler.ServeHTTP(w, r)
+		case ClientServiceDemoteGroupAdminProcedure:
+			clientServiceDemoteGroupAdminHandler.ServeHTTP(w, r)
 		case ClientServiceStepDownGroupAdminProcedure:
 			clientServiceStepDownGroupAdminHandler.ServeHTTP(w, r)
 		case ClientServiceRemoveGroupMemberProcedure:
@@ -979,6 +1004,10 @@ func (UnimplementedClientServiceHandler) RespondGroupInvite(context.Context, *co
 
 func (UnimplementedClientServiceHandler) PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.PromoteGroupMember is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.DemoteGroupAdmin is not implemented"))
 }
 
 func (UnimplementedClientServiceHandler) StepDownGroupAdmin(context.Context, *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error) {

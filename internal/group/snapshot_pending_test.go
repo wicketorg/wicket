@@ -143,6 +143,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 			EventType:       EventMemberLeft,
 			ActorKeyId:      pendingKeyID,
 			SuccessorKeyId:  localKey.KeyID,
+			EventSignature:  []byte("test-sig"),
 			TimestampUnixMs: nowMs + 10,
 		}, nowMs+10); insErr != nil {
 			return insErr
@@ -204,6 +205,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 			EventType:       EventMemberLeft,
 			ActorKeyId:      localKey.KeyID,
 			SuccessorKeyId:  bobKeyID,
+			EventSignature:  []byte("test-sig"),
 			TimestampUnixMs: nowMs + 20,
 		}, nowMs+20); insEvErr != nil {
 			return insEvErr

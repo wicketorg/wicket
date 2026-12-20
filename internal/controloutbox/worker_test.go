@@ -150,7 +150,7 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 
 	var attempts atomic.Int32
 	var permFailed atomic.Bool
-	w.Register("test_rpc", controloutbox.Handler{
+	w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
 		RequiresPeerKey: true,
 		Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
 			attempts.Add(1)
@@ -161,7 +161,7 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 		},
 	})
 
-	row, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), "test_rpc", p.ID, "dedupe-1", []byte("hi"), start.UnixMilli(), controloutbox.DefaultMaxRetryWindow)
+	row, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, "dedupe-1", []byte("hi"), start.UnixMilli(), controloutbox.DefaultMaxRetryWindow)
 	if err != nil {
 		t.Fatalf("EnqueueTx: %v", err)
 	}
@@ -218,13 +218,13 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 	}
 
 	// A subsequent successful delivery resets consecutive_failures to 0.
-	w.Register("test_ok", controloutbox.Handler{
+	w.Register(controloutbox.RPCTypeDeliverGroupInvite, controloutbox.Handler{
 		RequiresPeerKey: true,
 		Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
 			return nil
 		},
 	})
-	if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), "test_ok", p.ID, "dedupe-ok", nil, currentMs.Load(), controloutbox.DefaultMaxRetryWindow); err != nil {
+	if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupInvite, p.ID, "dedupe-ok", nil, currentMs.Load(), controloutbox.DefaultMaxRetryWindow); err != nil {
 		t.Fatalf("EnqueueTx ok: %v", err)
 	}
 	w.Wake()
@@ -255,7 +255,7 @@ func TestControlOutboxBoundedWorkerPool(t *testing.T) {
 	var completed atomic.Int32
 	release := make(chan struct{})
 
-	w.Register("pool_test", controloutbox.Handler{
+	w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
 		RequiresPeerKey: false,
 		Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
 			cur := active.Add(1)
@@ -275,7 +275,7 @@ func TestControlOutboxBoundedWorkerPool(t *testing.T) {
 	p := insertVerifiedPeer(t, st, "https://pool.example.com")
 	nowMs := nowFn().UnixMilli()
 	for i := range 16 {
-		if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), "pool_test", p.ID, fmt.Sprintf("k-%d", i), nil, nowMs, time.Hour); err != nil {
+		if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, fmt.Sprintf("k-%d", i), nil, nowMs, time.Hour); err != nil {
 			t.Fatalf("EnqueueTx %d: %v", i, err)
 		}
 	}
@@ -331,20 +331,24 @@ func TestControlOutboxPermanentErrorsFailImmediately(t *testing.T) {
 
 	var attempts atomic.Int32
 	var failedCount atomic.Int32
+	w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
+		RequiresPeerKey: true,
+		Deliver: func(_ context.Context, dc controloutbox.DeliveryContext) error {
+			attempts.Add(1)
+			var code connect.Code
+			if _, scanErr := fmt.Sscanf(dc.Row.DedupeKey, "perm_%d", &code); scanErr != nil {
+				return scanErr
+			}
+			return connect.NewError(code, errors.New("permanent"))
+		},
+		OnPermanentFailure: func(_ context.Context, _ sqlcgen.ControlOutbox, _ string) {
+			failedCount.Add(1)
+		},
+	})
 	for _, code := range codes {
-		rpcType := fmt.Sprintf("perm_%d", code)
-		w.Register(rpcType, controloutbox.Handler{
-			RequiresPeerKey: true,
-			Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
-				attempts.Add(1)
-				return connect.NewError(code, errors.New("permanent"))
-			},
-			OnPermanentFailure: func(_ context.Context, _ sqlcgen.ControlOutbox, _ string) {
-				failedCount.Add(1)
-			},
-		})
-		if _, enqErr := controloutbox.EnqueueTx(t.Context(), st.Writer(), rpcType, p.ID, "d1", nil, nowFn().UnixMilli(), time.Hour); enqErr != nil {
-			t.Fatalf("EnqueueTx %s: %v", rpcType, enqErr)
+		dedupeKey := fmt.Sprintf("perm_%d", code)
+		if _, enqErr := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, dedupeKey, nil, nowFn().UnixMilli(), time.Hour); enqErr != nil {
+			t.Fatalf("EnqueueTx %s: %v", dedupeKey, enqErr)
 		}
 	}
 

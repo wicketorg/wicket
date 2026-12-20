@@ -208,7 +208,7 @@ func (s *Service) CreateGroup(
 				BaseUrl:     s.publicURL,
 				DisplayName: localDisplayName,
 				KeyId:       localKey.KeyID,
-				Role:        RoleAdmin,
+				Role:        RoleOwner,
 			},
 		},
 	}, localKey.PrivateKey)
@@ -252,13 +252,14 @@ func (s *Service) CreateGroup(
 		}
 
 		conv, insErr := q.InsertGroupConversation(ctx, sqlcgen.InsertGroupConversationParams{
-			PublicID:     groupID,
-			Name:         name,
-			OwnRole:      RoleAdmin,
-			BaseSnapshot: snapBytes,
-			LeftAt:       sql.NullInt64{},
-			CreatedAt:    nowMs,
-			UpdatedAt:    nowMs,
+			PublicID:         groupID,
+			Name:             name,
+			OwnRole:          RoleOwner,
+			BaseSnapshot:     snapBytes,
+			BaseSnapshotHash: initialSnap.GetSnapshotHash(),
+			LeftAt:           sql.NullInt64{},
+			CreatedAt:        nowMs,
+			UpdatedAt:        nowMs,
 		})
 		if insErr != nil {
 			return fmt.Errorf("insert group conversation: %w", insErr)
@@ -394,25 +395,30 @@ func (s *Service) RenameGroup(
 	}
 
 	nowMs := s.now().UnixMilli()
-	eventID := uuid.NewV7().String()
 
 	var convProto *wicketv1.Conversation
 	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		conv, checkErr := requireActiveGroupAdminTx(ctx, q, convID)
+		conv, checkErr := requireActiveGroupAdminOrOwnerTx(ctx, q, convID)
 		if checkErr != nil {
 			return checkErr
 		}
 
-		evReq := &wicketv1.DeliverGroupEventRequest{
-			EventId:         eventID,
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		evReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
 			GroupId:         conv.PublicID,
 			EventType:       EventGroupRenamed,
 			ActorKeyId:      localKey.KeyID,
 			GroupName:       name,
-			TimestampUnixMs: nowMs,
+			TimestampUnixMs: evTs,
+		})
+		if signErr != nil {
+			return signErr
 		}
 		if insErr := insertGroupEventFromReqTx(ctx, q, evReq, nowMs); insErr != nil {
 			return insErr
@@ -429,6 +435,10 @@ func (s *Service) RenameGroup(
 			enqueued = true
 		}
 
+		if compactErr := s.compactGroupSnapshotIfNeededTx(ctx, q, conv.ID, localKey, nowMs); compactErr != nil {
+			return compactErr
+		}
+
 		recipients, recErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
 		if recErr != nil {
 			return fmt.Errorf("list group recipients: %w", recErr)
@@ -440,7 +450,7 @@ func (s *Service) RenameGroup(
 			enqueued = true
 		}
 
-		if folded.AppliedEvents[eventID] {
+		if folded.AppliedEvents[evReq.GetEventId()] {
 			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("You renamed the group to %s", name), nowMs)
 			if sysErr != nil {
 				return sysErr
@@ -495,7 +505,7 @@ func (s *Service) InviteToGroup(
 	var brokerEventID int64
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		conv, checkErr := requireActiveGroupAdminTx(ctx, q, convID)
+		conv, checkErr := requireActiveGroupAdminOrOwnerTx(ctx, q, convID)
 		if checkErr != nil {
 			return checkErr
 		}
@@ -671,11 +681,11 @@ func (s *Service) RespondGroupInvite(
 		}
 
 		var proof wicketv1.GroupInviteProof
-		if unmErr := proto.Unmarshal(inv.Proof, &proof); unmErr != nil {
+		if unmErr := unmarshalDiscardUnknown(inv.Proof, &proof); unmErr != nil {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stored invite proof is invalid"))
 		}
 		var snap wicketv1.GroupSnapshot
-		if unmErr := proto.Unmarshal(inv.Snapshot, &snap); unmErr != nil {
+		if unmErr := unmarshalDiscardUnknown(inv.Snapshot, &snap); unmErr != nil {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stored group snapshot is invalid"))
 		}
 
@@ -714,22 +724,24 @@ func (s *Service) RespondGroupInvite(
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("already an active member of this group"))
 			}
 			if updSnapErr := q.UpdateGroupBaseSnapshot(ctx, sqlcgen.UpdateGroupBaseSnapshotParams{
-				BaseSnapshot: inv.Snapshot,
-				UpdatedAt:    nowMs,
-				ID:           existingConv.ID,
+				BaseSnapshot:     inv.Snapshot,
+				BaseSnapshotHash: snap.GetSnapshotHash(),
+				UpdatedAt:        nowMs,
+				ID:               existingConv.ID,
 			}); updSnapErr != nil {
 				return fmt.Errorf("update base snapshot on rejoin: %w", updSnapErr)
 			}
 			convID = existingConv.ID
 		case errors.Is(convErr, sql.ErrNoRows):
 			created, insErr := q.InsertGroupConversation(ctx, sqlcgen.InsertGroupConversationParams{
-				PublicID:     inv.GroupID,
-				Name:         snap.GetGroupName(),
-				OwnRole:      RoleMember,
-				BaseSnapshot: inv.Snapshot,
-				LeftAt:       sql.NullInt64{},
-				CreatedAt:    nowMs,
-				UpdatedAt:    nowMs,
+				PublicID:         inv.GroupID,
+				Name:             snap.GetGroupName(),
+				OwnRole:          RoleMember,
+				BaseSnapshot:     inv.Snapshot,
+				BaseSnapshotHash: snap.GetSnapshotHash(),
+				LeftAt:           sql.NullInt64{},
+				CreatedAt:        nowMs,
+				UpdatedAt:        nowMs,
 			})
 			if insErr != nil {
 				return fmt.Errorf("create group conversation: %w", insErr)
@@ -761,9 +773,15 @@ func (s *Service) RespondGroupInvite(
 			return fmt.Errorf("record consumed invite: %w", consErr)
 		}
 
-		joinEventID := uuid.NewV7().String()
-		joinReq := &wicketv1.DeliverGroupEventRequest{
-			EventId:           joinEventID,
+		reloadedConv, relErr := q.GetConversationByID(ctx, convID)
+		if relErr != nil {
+			return fmt.Errorf("reload group conversation for join event: %w", relErr)
+		}
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, reloadedConv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		joinReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
 			GroupId:           inv.GroupID,
 			EventType:         EventMemberJoined,
 			ActorKeyId:        localKey.KeyID,
@@ -771,7 +789,10 @@ func (s *Service) RespondGroupInvite(
 			TargetBaseUrl:     s.publicURL,
 			TargetDisplayName: localDisplayName,
 			InviteProof:       &proof,
-			TimestampUnixMs:   nowMs,
+			TimestampUnixMs:   evTs,
+		})
+		if signErr != nil {
+			return signErr
 		}
 		if insEvErr := insertGroupEventFromReqTx(ctx, q, joinReq, nowMs); insEvErr != nil {
 			return insEvErr
@@ -812,7 +833,7 @@ func (s *Service) RespondGroupInvite(
 			enqueued = true
 		}
 
-		if folded.AppliedEvents[joinEventID] {
+		if folded.AppliedEvents[joinReq.GetEventId()] {
 			sysEvID, sysErr := insertSystemMessageTx(ctx, q, convID, inv.GroupID, "You joined", nowMs)
 			if sysErr != nil {
 				return sysErr
@@ -866,12 +887,11 @@ func (s *Service) PromoteGroupMember(
 	}
 
 	nowMs := s.now().UnixMilli()
-	eventID := uuid.NewV7().String()
 	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		conv, checkErr := requireActiveGroupAdminTx(ctx, q, convID)
+		conv, checkErr := requireActiveGroupAdminOrOwnerTx(ctx, q, convID)
 		if checkErr != nil {
 			return checkErr
 		}
@@ -884,18 +904,27 @@ func (s *Service) PromoteGroupMember(
 		if !found {
 			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
 		}
+		if target.Role != RoleMember {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member is already an owner or admin"))
+		}
 		targetKeyID := target.KeyID
 		if targetKeyID == "" {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
 		}
 
-		evReq := &wicketv1.DeliverGroupEventRequest{
-			EventId:         eventID,
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		evReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
 			GroupId:         conv.PublicID,
 			EventType:       EventMemberPromoted,
 			ActorKeyId:      localKey.KeyID,
 			TargetKeyId:     targetKeyID,
-			TimestampUnixMs: nowMs,
+			TimestampUnixMs: evTs,
+		})
+		if signErr != nil {
+			return signErr
 		}
 		if insErr := insertGroupEventFromReqTx(ctx, q, evReq, nowMs); insErr != nil {
 			return insErr
@@ -909,6 +938,10 @@ func (s *Service) PromoteGroupMember(
 			enqueued = true
 		}
 
+		if compactErr := s.compactGroupSnapshotIfNeededTx(ctx, q, conv.ID, localKey, nowMs); compactErr != nil {
+			return compactErr
+		}
+
 		recipients := memberPeerIDs(members)
 		if fanErr := s.enqueueGroupEventFanoutTx(ctx, q, evReq, recipients, nowMs); fanErr != nil {
 			return fanErr
@@ -917,7 +950,7 @@ func (s *Service) PromoteGroupMember(
 			enqueued = true
 		}
 
-		if folded.AppliedEvents[eventID] {
+		if folded.AppliedEvents[evReq.GetEventId()] {
 			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
 			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is now an admin", label), nowMs)
 			if sysErr != nil {
@@ -945,8 +978,117 @@ func (s *Service) PromoteGroupMember(
 	return connect.NewResponse(&wicketv1.PromoteGroupMemberResponse{}), nil
 }
 
-// StepDownGroupAdmin demotes the local owner from admin to member if at least
-// one other admin remains, and fans out ADMIN_STEPPED_DOWN.
+// DemoteGroupAdmin demotes an active admin to member (owner-only) and fans out
+// ADMIN_DEMOTED.
+func (s *Service) DemoteGroupAdmin(
+	ctx context.Context,
+	req *connect.Request[wicketv1.DemoteGroupAdminRequest],
+) (*connect.Response[wicketv1.DemoteGroupAdminResponse], error) {
+	convID := strings.TrimSpace(req.Msg.GetConversationId())
+	peerPublicID := strings.TrimSpace(req.Msg.GetPeerId())
+	if convID == "" || peerPublicID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id and peer_id are required"))
+	}
+
+	localKey, err := s.loadActiveServerKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	nowMs := s.now().UnixMilli()
+	var eventIDs []int64
+	enqueued := false
+
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		conv, checkErr := requireActiveGroupOwnerTx(ctx, q, convID)
+		if checkErr != nil {
+			return checkErr
+		}
+
+		members, memErr := q.ListGroupMembersWithDetails(ctx, conv.ID)
+		if memErr != nil {
+			return fmt.Errorf("list group members: %w", memErr)
+		}
+		target, found := findMemberByPeerPublicID(members, peerPublicID)
+		if !found {
+			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
+		}
+		if target.Role != RoleAdmin {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only admins can be demoted"))
+		}
+		targetKeyID := target.KeyID
+		if targetKeyID == "" {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
+		}
+
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		evReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
+			GroupId:         conv.PublicID,
+			EventType:       EventAdminDemoted,
+			ActorKeyId:      localKey.KeyID,
+			TargetKeyId:     targetKeyID,
+			TimestampUnixMs: evTs,
+		})
+		if signErr != nil {
+			return signErr
+		}
+		if insErr := insertGroupEventFromReqTx(ctx, q, evReq, nowMs); insErr != nil {
+			return insErr
+		}
+
+		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		if foldErr != nil {
+			return foldErr
+		}
+		if woke {
+			enqueued = true
+		}
+
+		if compactErr := s.compactGroupSnapshotIfNeededTx(ctx, q, conv.ID, localKey, nowMs); compactErr != nil {
+			return compactErr
+		}
+
+		recipients := memberPeerIDs(members)
+		if fanErr := s.enqueueGroupEventFanoutTx(ctx, q, evReq, recipients, nowMs); fanErr != nil {
+			return fanErr
+		}
+		if len(recipients) > 0 {
+			enqueued = true
+		}
+
+		if folded.AppliedEvents[evReq.GetEventId()] {
+			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is no longer an admin", label), nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
+		}
+
+		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
+		if evErr != nil {
+			return evErr
+		}
+		eventIDs = append(eventIDs, ev.ID)
+		return nil
+	})
+	if err != nil {
+		return nil, toConnectError(err)
+	}
+
+	s.notifyEvents(eventIDs)
+	if enqueued {
+		s.wakeControlOutbox()
+	}
+
+	return connect.NewResponse(&wicketv1.DemoteGroupAdminResponse{}), nil
+}
+
+// StepDownGroupAdmin demotes the local server from admin to member if at least
+// one other owner or admin remains, and fans out ADMIN_STEPPED_DOWN.
 func (s *Service) StepDownGroupAdmin(
 	ctx context.Context,
 	req *connect.Request[wicketv1.StepDownGroupAdminRequest],
@@ -962,36 +1104,47 @@ func (s *Service) StepDownGroupAdmin(
 	}
 
 	nowMs := s.now().UnixMilli()
-	eventID := uuid.NewV7().String()
 	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		conv, checkErr := requireActiveGroupAdminTx(ctx, q, convID)
+		conv, checkErr := requireActiveGroupMemberTx(ctx, q, convID)
 		if checkErr != nil {
 			return checkErr
+		}
+		if conv.OwnRole != RoleAdmin {
+			if conv.OwnRole == RoleOwner {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("group owner cannot step down as admin"))
+			}
+			return connect.NewError(connect.CodePermissionDenied, errors.New("only group admins can step down"))
 		}
 
 		members, memErr := q.ListGroupMembersWithDetails(ctx, conv.ID)
 		if memErr != nil {
 			return fmt.Errorf("list group members: %w", memErr)
 		}
-		otherAdmins := 0
+		otherAdminsOrOwners := 0
 		for _, m := range members {
-			if m.Role == RoleAdmin {
-				otherAdmins++
+			if isAdminOrOwner(m.Role) {
+				otherAdminsOrOwners++
 			}
 		}
-		if otherAdmins == 0 {
+		if otherAdminsOrOwners == 0 {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot step down as the last admin"))
 		}
 
-		evReq := &wicketv1.DeliverGroupEventRequest{
-			EventId:         eventID,
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		evReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
 			GroupId:         conv.PublicID,
 			EventType:       EventAdminSteppedDown,
 			ActorKeyId:      localKey.KeyID,
-			TimestampUnixMs: nowMs,
+			TimestampUnixMs: evTs,
+		})
+		if signErr != nil {
+			return signErr
 		}
 		if insErr := insertGroupEventFromReqTx(ctx, q, evReq, nowMs); insErr != nil {
 			return insErr
@@ -1005,6 +1158,10 @@ func (s *Service) StepDownGroupAdmin(
 			enqueued = true
 		}
 
+		if compactErr := s.compactGroupSnapshotIfNeededTx(ctx, q, conv.ID, localKey, nowMs); compactErr != nil {
+			return compactErr
+		}
+
 		recipients := memberPeerIDs(members)
 		if fanErr := s.enqueueGroupEventFanoutTx(ctx, q, evReq, recipients, nowMs); fanErr != nil {
 			return fanErr
@@ -1013,7 +1170,7 @@ func (s *Service) StepDownGroupAdmin(
 			enqueued = true
 		}
 
-		if folded.AppliedEvents[eventID] {
+		if folded.AppliedEvents[evReq.GetEventId()] {
 			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You stepped down as admin", nowMs)
 			if sysErr != nil {
 				return sysErr
@@ -1040,8 +1197,9 @@ func (s *Service) StepDownGroupAdmin(
 	return connect.NewResponse(&wicketv1.StepDownGroupAdminResponse{}), nil
 }
 
-// RemoveGroupMember removes an active non-admin member and fans out MEMBER_REMOVED
-// to all previously active members (including the removed member).
+// RemoveGroupMember removes an active member (only owner can remove admins;
+// nobody can remove the owner) and fans out MEMBER_REMOVED to all previously
+// active members (including the removed member).
 func (s *Service) RemoveGroupMember(
 	ctx context.Context,
 	req *connect.Request[wicketv1.RemoveGroupMemberRequest],
@@ -1058,12 +1216,11 @@ func (s *Service) RemoveGroupMember(
 	}
 
 	nowMs := s.now().UnixMilli()
-	eventID := uuid.NewV7().String()
 	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		conv, checkErr := requireActiveGroupAdminTx(ctx, q, convID)
+		conv, checkErr := requireActiveGroupAdminOrOwnerTx(ctx, q, convID)
 		if checkErr != nil {
 			return checkErr
 		}
@@ -1076,8 +1233,11 @@ func (s *Service) RemoveGroupMember(
 		if !found {
 			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
 		}
-		if target.Role == RoleAdmin {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("admins cannot be removed"))
+		if target.Role == RoleOwner {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("group owner cannot be removed"))
+		}
+		if target.Role == RoleAdmin && conv.OwnRole != RoleOwner {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("only the group owner can remove an admin"))
 		}
 		targetKeyID := target.KeyID
 		if targetKeyID == "" {
@@ -1087,13 +1247,19 @@ func (s *Service) RemoveGroupMember(
 		// Capture all active members BEFORE fold so the removed peer also receives MEMBER_REMOVED.
 		recipients := memberPeerIDs(members)
 
-		evReq := &wicketv1.DeliverGroupEventRequest{
-			EventId:         eventID,
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		evReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
 			GroupId:         conv.PublicID,
 			EventType:       EventMemberRemoved,
 			ActorKeyId:      localKey.KeyID,
 			TargetKeyId:     targetKeyID,
-			TimestampUnixMs: nowMs,
+			TimestampUnixMs: evTs,
+		})
+		if signErr != nil {
+			return signErr
 		}
 		if insErr := insertGroupEventFromReqTx(ctx, q, evReq, nowMs); insErr != nil {
 			return insErr
@@ -1107,6 +1273,10 @@ func (s *Service) RemoveGroupMember(
 			enqueued = true
 		}
 
+		if compactErr := s.compactGroupSnapshotIfNeededTx(ctx, q, conv.ID, localKey, nowMs); compactErr != nil {
+			return compactErr
+		}
+
 		if fanErr := s.enqueueGroupEventFanoutTx(ctx, q, evReq, recipients, nowMs); fanErr != nil {
 			return fanErr
 		}
@@ -1114,7 +1284,7 @@ func (s *Service) RemoveGroupMember(
 			enqueued = true
 		}
 
-		if folded.AppliedEvents[eventID] {
+		if folded.AppliedEvents[evReq.GetEventId()] {
 			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
 			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s was removed", label), nowMs)
 			if sysErr != nil {
@@ -1142,8 +1312,9 @@ func (s *Service) RemoveGroupMember(
 	return connect.NewResponse(&wicketv1.RemoveGroupMemberResponse{}), nil
 }
 
-// LeaveGroup removes the local owner from a group (requiring a successor when
-// leaving as the last admin with remaining members) and fans out MEMBER_LEFT.
+// LeaveGroup removes the local server from a group (requiring a successor when
+// leaving as the sole owner or last admin with remaining members) and fans out
+// MEMBER_LEFT.
 func (s *Service) LeaveGroup(
 	ctx context.Context,
 	req *connect.Request[wicketv1.LeaveGroupRequest],
@@ -1160,7 +1331,6 @@ func (s *Service) LeaveGroup(
 	}
 
 	nowMs := s.now().UnixMilli()
-	eventID := uuid.NewV7().String()
 	var eventIDs []int64
 	enqueued := false
 
@@ -1175,17 +1345,25 @@ func (s *Service) LeaveGroup(
 			return fmt.Errorf("list group members: %w", memErr)
 		}
 
-		otherAdmins := 0
+		otherOwners := 0
+		otherAdminsOrOwners := 0
 		for _, m := range members {
-			if m.Role == RoleAdmin {
-				otherAdmins++
+			if m.Role == RoleOwner {
+				otherOwners++
+			}
+			if isAdminOrOwner(m.Role) {
+				otherAdminsOrOwners++
 			}
 		}
 
+		needSuccessor := len(members) > 0 &&
+			((conv.OwnRole == RoleOwner && otherOwners == 0) ||
+				(conv.OwnRole == RoleAdmin && otherAdminsOrOwners == 0))
+
 		var successorKeyID string
-		if conv.OwnRole == RoleAdmin && otherAdmins == 0 && len(members) > 0 {
+		if needSuccessor {
 			if successorPeerID == "" {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("last admin must nominate a successor before leaving"))
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("departing owner or last admin must nominate a successor before leaving"))
 			}
 			succ, found := findMemberByPeerPublicID(members, successorPeerID)
 			if !found {
@@ -1205,13 +1383,19 @@ func (s *Service) LeaveGroup(
 
 		recipients := memberPeerIDs(members)
 
-		evReq := &wicketv1.DeliverGroupEventRequest{
-			EventId:         eventID,
+		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if tsErr != nil {
+			return tsErr
+		}
+		evReq, signErr := s.signLocalGroupEvent(localKey, &wicketv1.DeliverGroupEventRequest{
 			GroupId:         conv.PublicID,
 			EventType:       EventMemberLeft,
 			ActorKeyId:      localKey.KeyID,
 			SuccessorKeyId:  successorKeyID,
-			TimestampUnixMs: nowMs,
+			TimestampUnixMs: evTs,
+		})
+		if signErr != nil {
+			return signErr
 		}
 		if insErr := insertGroupEventFromReqTx(ctx, q, evReq, nowMs); insErr != nil {
 			return insErr
@@ -1232,7 +1416,7 @@ func (s *Service) LeaveGroup(
 			enqueued = true
 		}
 
-		if folded.AppliedEvents[eventID] {
+		if folded.AppliedEvents[evReq.GetEventId()] {
 			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You left", nowMs)
 			if sysErr != nil {
 				return sysErr
@@ -1352,7 +1536,7 @@ func foldConversationTx(
 	}
 
 	var baseSnap wicketv1.GroupSnapshot
-	if unmErr := proto.Unmarshal(conv.BaseSnapshot, &baseSnap); unmErr != nil {
+	if unmErr := unmarshalDiscardUnknown(conv.BaseSnapshot, &baseSnap); unmErr != nil {
 		return nil, fmt.Errorf("unmarshal base_snapshot: %w", unmErr)
 	}
 
@@ -1741,7 +1925,7 @@ func (s *Service) enqueueOwnJoinEventIfActiveTx(
 		return false, nil
 	}
 	var proof wicketv1.GroupInviteProof
-	if unmErr := proto.Unmarshal(latestJoin.InviteProof, &proof); unmErr != nil || proof.GetExpiresAtUnixMs() <= nowMs {
+	if unmErr := unmarshalDiscardUnknown(latestJoin.InviteProof, &proof); unmErr != nil || proof.GetExpiresAtUnixMs() <= nowMs {
 		return false, nil //nolint:nilerr // malformed or expired stored invite proof simply skips re-fanout
 	}
 	joinReq := &wicketv1.DeliverGroupEventRequest{
@@ -1756,6 +1940,11 @@ func (s *Service) enqueueOwnJoinEventIfActiveTx(
 		SuccessorKeyId:    latestJoin.SuccessorKeyID,
 		InviteProof:       &proof,
 		TimestampUnixMs:   latestJoin.TimestampUnixMs,
+		EventSignature:    latestJoin.EventSignature,
+		InviteId:          latestJoin.InviteID,
+	}
+	if latestJoin.EventType == EventMemberJoined {
+		joinReq.InviteId = ""
 	}
 	if err := s.enqueueGroupEventFanoutTx(ctx, q, joinReq, []int64{peerID}, nowMs); err != nil {
 		return false, err
@@ -1782,14 +1971,23 @@ func (s *Service) buildSignedSnapshotTx(
 		}
 	}
 
+	groupName := conv.Name
 	var roster []*wicketv1.GroupMemberRef
-	var included []string
+	var prevSnapshotHash string
+	var baseIncluded []string
 
 	if len(conv.BaseSnapshot) > 0 {
+		var curSnap wicketv1.GroupSnapshot
+		if unmErr := unmarshalDiscardUnknown(conv.BaseSnapshot, &curSnap); unmErr == nil {
+			prevSnapshotHash = cmp.Or(conv.BaseSnapshotHash, curSnap.GetSnapshotHash())
+			baseIncluded = curSnap.GetIncludedEventIds()
+		}
+
 		folded, foldErr := foldConversationTx(ctx, q, conv, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return nil, foldErr
 		}
+		groupName = folded.Name
 
 		ownRole := conv.OwnRole
 		if self, ok := folded.Roster[localKey.KeyID]; ok {
@@ -1827,14 +2025,6 @@ func (s *Service) buildSignedSnapshotTx(
 				Role:        m.Role,
 			})
 		}
-
-		included = make([]string, 0, len(folded.IncludedEvents))
-		for id := range folded.IncludedEvents {
-			if id != "" {
-				included = append(included, id)
-			}
-		}
-		slices.Sort(included)
 	} else {
 		roster = make([]*wicketv1.GroupMemberRef, 0, len(members)+1)
 		roster = append(roster, &wicketv1.GroupMemberRef{
@@ -1854,19 +2044,46 @@ func (s *Service) buildSignedSnapshotTx(
 				Role:        m.Role,
 			})
 		}
+	}
 
-		eventIDs, evErr := q.ListGroupEventIDsByGroupID(ctx, conv.PublicID)
-		if evErr != nil {
-			return nil, fmt.Errorf("list group event IDs: %w", evErr)
+	recentIDs, evErr := q.ListRecentGroupEventIDsByGroupID(ctx, sqlcgen.ListRecentGroupEventIDsByGroupIDParams{
+		GroupID: conv.PublicID,
+		Limit:   peercrypto.MaxSnapshotIncludedEventIDs,
+	})
+	if evErr != nil {
+		return nil, fmt.Errorf("list recent group event IDs: %w", evErr)
+	}
+	included := make([]string, 0, peercrypto.MaxSnapshotIncludedEventIDs)
+	seenIncluded := make(map[string]struct{}, peercrypto.MaxSnapshotIncludedEventIDs)
+	for _, id := range recentIDs {
+		if id == "" {
+			continue
 		}
-		included = make([]string, 0, len(eventIDs))
-		for _, id := range eventIDs {
-			if id != "" {
-				included = append(included, id)
+		if _, dup := seenIncluded[id]; dup {
+			continue
+		}
+		seenIncluded[id] = struct{}{}
+		included = append(included, id)
+		if len(included) >= peercrypto.MaxSnapshotIncludedEventIDs {
+			break
+		}
+	}
+	if len(included) < peercrypto.MaxSnapshotIncludedEventIDs && len(baseIncluded) > 0 {
+		for _, id := range baseIncluded {
+			if id == "" {
+				continue
+			}
+			if _, dup := seenIncluded[id]; dup {
+				continue
+			}
+			seenIncluded[id] = struct{}{}
+			included = append(included, id)
+			if len(included) >= peercrypto.MaxSnapshotIncludedEventIDs {
+				break
 			}
 		}
-		slices.Sort(included)
 	}
+	slices.Sort(included)
 
 	consumed, err := q.ListUnexpiredConsumedInviteIDs(ctx, sqlcgen.ListUnexpiredConsumedInviteIDsParams{
 		GroupID:   conv.PublicID,
@@ -1878,14 +2095,122 @@ func (s *Service) buildSignedSnapshotTx(
 
 	return peercrypto.SignGroupSnapshot(s.registry, &wicketv1.GroupSnapshot{
 		GroupId:           conv.PublicID,
-		GroupName:         conv.Name,
+		GroupName:         groupName,
 		SnapshotAtUnixMs:  nowMs,
 		SuiteId:           localKey.SuiteID,
 		SignerKeyId:       localKey.KeyID,
 		Roster:            roster,
 		IncludedEventIds:  included,
 		ConsumedInviteIds: consumed,
+		PrevSnapshotHash:  prevSnapshotHash,
 	}, localKey.PrivateKey)
+}
+
+func (s *Service) compactGroupSnapshotIfNeededTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	convID int64,
+	localKey sqlcgen.ServerKey,
+	nowMs int64,
+) error {
+	conv, err := q.GetConversationByID(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("reload group conversation for compaction: %w", err)
+	}
+	if conv.LeftAt.Valid || !isAdminOrOwner(conv.OwnRole) {
+		return nil
+	}
+	count, err := q.CountGroupEventsByGroupID(ctx, conv.PublicID)
+	if err != nil {
+		return fmt.Errorf("count group events: %w", err)
+	}
+	if count < CompactionEventThreshold {
+		return nil
+	}
+
+	maxTs, err := q.GetMaxGroupEventTimestampByGroupID(ctx, conv.PublicID)
+	if err != nil {
+		return fmt.Errorf("get max group event timestamp: %w", err)
+	}
+	snapAt := max(nowMs, maxTs)
+
+	var localDisplayName string
+	if ident, idErr := q.GetServerIdentity(ctx); idErr == nil {
+		localDisplayName = ident.DisplayName
+	} else if !errors.Is(idErr, sql.ErrNoRows) {
+		return fmt.Errorf("load server identity for compaction: %w", idErr)
+	}
+
+	snap, err := s.buildSignedSnapshotTx(ctx, q, conv, localKey, localDisplayName, snapAt)
+	if err != nil {
+		return fmt.Errorf("build compacted snapshot: %w", err)
+	}
+	snapBytes, err := proto.Marshal(snap)
+	if err != nil {
+		return fmt.Errorf("marshal compacted snapshot: %w", err)
+	}
+	if updErr := q.UpdateGroupBaseSnapshot(ctx, sqlcgen.UpdateGroupBaseSnapshotParams{
+		BaseSnapshot:     snapBytes,
+		BaseSnapshotHash: snap.GetSnapshotHash(),
+		UpdatedAt:        nowMs,
+		ID:               conv.ID,
+	}); updErr != nil {
+		return fmt.Errorf("store compacted base_snapshot: %w", updErr)
+	}
+
+	if delErr := q.DeleteGroupEventsBeforeTimestamp(ctx, sqlcgen.DeleteGroupEventsBeforeTimestampParams{
+		GroupID:         conv.PublicID,
+		TimestampUnixMs: snapAt,
+	}); delErr != nil {
+		return fmt.Errorf("prune old group events before snapshot: %w", delErr)
+	}
+	for _, id := range snap.GetIncludedEventIds() {
+		if id == "" {
+			continue
+		}
+		if delErr := q.DeleteGroupEventByGroupAndEventID(ctx, sqlcgen.DeleteGroupEventByGroupAndEventIDParams{
+			GroupID: conv.PublicID,
+			EventID: id,
+		}); delErr != nil {
+			return fmt.Errorf("prune compacted group event %q: %w", id, delErr)
+		}
+	}
+	return nil
+}
+
+func nextLocalEventTimestampTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	conv sqlcgen.Conversation,
+	actorKeyID string,
+	nowMs int64,
+) (int64, error) {
+	ts := nowMs
+	if len(conv.BaseSnapshot) > 0 {
+		var baseSnap wicketv1.GroupSnapshot
+		if unmarshalDiscardUnknown(conv.BaseSnapshot, &baseSnap) == nil && baseSnap.GetSnapshotAtUnixMs() >= ts {
+			ts = baseSnap.GetSnapshotAtUnixMs() + 1
+		}
+	}
+	lastTs, err := q.GetLatestGroupEventTimestampByActor(ctx, sqlcgen.GetLatestGroupEventTimestampByActorParams{
+		GroupID:    conv.PublicID,
+		ActorKeyID: actorKeyID,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("lookup latest local event timestamp: %w", err)
+	}
+	if lastTs >= ts {
+		return lastTs + 1, nil
+	}
+	return ts, nil
+}
+
+func (s *Service) signLocalGroupEvent(localKey sqlcgen.ServerKey, ev *wicketv1.DeliverGroupEventRequest) (*wicketv1.DeliverGroupEventRequest, error) {
+	signed, err := peercrypto.SignGroupEvent(s.registry, localKey.SuiteID, localKey.PrivateKey, ev)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign group event: %w", err))
+	}
+	return signed, nil
 }
 
 func (s *Service) enqueueGroupEventFanoutTx(
@@ -1927,13 +2252,15 @@ func insertGroupEventFromReqTx(
 ) error {
 	var proofBytes []byte
 	var inviteID string
-	if evReq.GetInviteProof() != nil {
+	if evReq.GetEventType() == EventMemberJoined && evReq.GetInviteProof() != nil {
 		var err error
 		proofBytes, err = proto.Marshal(evReq.GetInviteProof())
 		if err != nil {
 			return fmt.Errorf("marshal invite_proof: %w", err)
 		}
 		inviteID = evReq.GetInviteProof().GetInviteId()
+	} else if evReq.GetEventType() == EventInviteRevoked {
+		inviteID = evReq.GetInviteId()
 	}
 
 	_, err := q.InsertGroupEvent(ctx, sqlcgen.InsertGroupEventParams{
@@ -1948,6 +2275,7 @@ func insertGroupEventFromReqTx(
 		SuccessorKeyID:    evReq.GetSuccessorKeyId(),
 		InviteID:          inviteID,
 		InviteProof:       proofBytes,
+		EventSignature:    evReq.GetEventSignature(),
 		TimestampUnixMs:   evReq.GetTimestampUnixMs(),
 		ReceivedAt:        receivedAtMs,
 	})
@@ -1971,13 +2299,24 @@ func requireActiveGroupMemberTx(ctx context.Context, q *sqlcgen.Queries, convPub
 	return conv, nil
 }
 
-func requireActiveGroupAdminTx(ctx context.Context, q *sqlcgen.Queries, convPublicID string) (sqlcgen.Conversation, error) {
+func requireActiveGroupAdminOrOwnerTx(ctx context.Context, q *sqlcgen.Queries, convPublicID string) (sqlcgen.Conversation, error) {
 	conv, err := requireActiveGroupMemberTx(ctx, q, convPublicID)
 	if err != nil {
 		return sqlcgen.Conversation{}, err
 	}
-	if conv.OwnRole != RoleAdmin {
-		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, errors.New("only group admins can perform this action"))
+	if !isAdminOrOwner(conv.OwnRole) {
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, errors.New("only group owners or admins can perform this action"))
+	}
+	return conv, nil
+}
+
+func requireActiveGroupOwnerTx(ctx context.Context, q *sqlcgen.Queries, convPublicID string) (sqlcgen.Conversation, error) {
+	conv, err := requireActiveGroupMemberTx(ctx, q, convPublicID)
+	if err != nil {
+		return sqlcgen.Conversation{}, err
+	}
+	if conv.OwnRole != RoleOwner {
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, errors.New("only the group owner can perform this action"))
 	}
 	return conv, nil
 }
@@ -2019,7 +2358,7 @@ func groupInviteRowToProto(row sqlcgen.GroupInvite, nowMs int64) *wicketv1.Group
 	}
 
 	var snap wicketv1.GroupSnapshot
-	if len(row.Snapshot) > 0 && proto.Unmarshal(row.Snapshot, &snap) == nil {
+	if len(row.Snapshot) > 0 && unmarshalDiscardUnknown(row.Snapshot, &snap) == nil {
 		out.MemberCount = int32(len(snap.GetRoster())) //nolint:gosec // bounded by MaxGroupMembers
 		out.Roster = make([]*wicketv1.GroupMember, 0, len(snap.GetRoster()))
 		for _, m := range snap.GetRoster() {

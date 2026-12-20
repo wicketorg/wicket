@@ -70,7 +70,7 @@ message GroupMemberRef {
   string base_url = 1;
   string display_name = 2;
   string key_id = 3;
-  string role = 4; // "admin" | "member"
+  string role = 4; // "owner" | "admin" | "member"
 }
 
 message GroupSnapshot {
@@ -80,9 +80,11 @@ message GroupSnapshot {
   string suite_id = 4;
   string signer_key_id = 5;
   repeated GroupMemberRef roster = 6;
-  repeated string included_event_ids = 7;
+  repeated string included_event_ids = 7; // bounded to at most 200 recent events
   repeated string consumed_invite_ids = 8; // unexpired consumed invite IDs
   bytes signature = 9; // domain-separated admin signature over canonical snapshot fields
+  string prev_snapshot_hash = 10;
+  string snapshot_hash = 11;
 }
 
 message GroupInviteProof {
@@ -109,9 +111,9 @@ message DeliverGroupInviteResponse {
 }
 
 message DeliverGroupEventRequest {
-  string event_id = 1;
+  string event_id = 1; // base64url(SHA-256(canonical signed event))
   string group_id = 2;
-  string event_type = 3; // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED
+  string event_type = 3; // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_DEMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED, INVITE_REVOKED
   string actor_key_id = 4;
   string target_key_id = 5;
   string target_base_url = 6;
@@ -120,6 +122,8 @@ message DeliverGroupEventRequest {
   string successor_key_id = 9;
   GroupInviteProof invite_proof = 10; // required for MEMBER_JOINED
   int64 timestamp_unix_ms = 11;
+  bytes event_signature = 12;
+  string invite_id = 13; // populated for INVITE_REVOKED
 }
 
 message DeliverGroupEventResponse {

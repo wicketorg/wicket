@@ -1,17 +1,17 @@
 -- name: InsertGroupConversation :one
-INSERT INTO conversations (public_id, kind, name, own_role, base_snapshot, left_at, created_at, updated_at)
-VALUES (?, 'group', ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at;
+INSERT INTO conversations (public_id, kind, name, own_role, base_snapshot, base_snapshot_hash, left_at, created_at, updated_at)
+VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at;
 
 -- name: UpdateGroupConversationState :one
 UPDATE conversations
 SET name = ?, own_role = ?, left_at = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at;
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at;
 
 -- name: UpdateGroupBaseSnapshot :exec
 UPDATE conversations
-SET base_snapshot = ?, updated_at = ?
+SET base_snapshot = ?, base_snapshot_hash = ?, updated_at = ?
 WHERE id = ?;
 
 -- name: UpsertConversationMemberRole :exec
@@ -59,19 +59,20 @@ INSERT INTO group_events (
     successor_key_id,
     invite_id,
     invite_proof,
+    event_signature,
     timestamp_unix_ms,
     received_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at;
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at;
 
 -- name: GetGroupEventByEventID :one
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
 FROM group_events
 WHERE event_id = ?;
 
 -- name: ListGroupEventsByGroupID :many
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
 FROM group_events
 WHERE group_id = ?
 ORDER BY timestamp_unix_ms ASC, event_id ASC;
@@ -81,6 +82,36 @@ SELECT event_id
 FROM group_events
 WHERE group_id = ?
 ORDER BY timestamp_unix_ms ASC, event_id ASC;
+
+-- name: ListRecentGroupEventIDsByGroupID :many
+SELECT event_id
+FROM group_events
+WHERE group_id = ?
+ORDER BY timestamp_unix_ms DESC, event_id DESC
+LIMIT ?;
+
+-- name: CountGroupEventsByGroupID :one
+SELECT COUNT(*) AS count
+FROM group_events
+WHERE group_id = ?;
+
+-- name: GetMaxGroupEventTimestampByGroupID :one
+SELECT CAST(COALESCE(MAX(timestamp_unix_ms), 0) AS INTEGER) AS max_ts
+FROM group_events
+WHERE group_id = ?;
+
+-- name: GetLatestGroupEventTimestampByActor :one
+SELECT CAST(COALESCE(MAX(timestamp_unix_ms), 0) AS INTEGER) AS latest_ts
+FROM group_events
+WHERE group_id = ? AND actor_key_id = ?;
+
+-- name: DeleteGroupEventsBeforeTimestamp :exec
+DELETE FROM group_events
+WHERE group_id = ? AND timestamp_unix_ms < ?;
+
+-- name: DeleteGroupEventByGroupAndEventID :exec
+DELETE FROM group_events
+WHERE group_id = ? AND event_id = ?;
 
 -- name: InsertGroupConsumedInvite :exec
 INSERT OR IGNORE INTO group_consumed_invites (group_id, invite_id, expires_at, consumed_at)

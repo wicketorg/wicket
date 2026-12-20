@@ -816,7 +816,7 @@ func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.S
 
 func (s *Service) deliverRequestDirectMessageTask(ctx context.Context, dc controloutbox.DeliveryContext) error {
 	var dmReq wicketv1.RequestDirectMessageRequest
-	if err := proto.Unmarshal(dc.Row.Payload, &dmReq); err != nil {
+	if err := unmarshalDiscardUnknown(dc.Row.Payload, &dmReq); err != nil {
 		return controloutbox.Permanent(fmt.Errorf("unmarshal RequestDirectMessageRequest: %w", err))
 	}
 
@@ -897,7 +897,7 @@ func (s *Service) onRequestDirectMessagePermanentFailure(ctx context.Context, ro
 
 func (s *Service) deliverRespondDirectMessageTask(ctx context.Context, dc controloutbox.DeliveryContext) error {
 	var respReq wicketv1.RespondDirectMessageRequest
-	if err := proto.Unmarshal(dc.Row.Payload, &respReq); err != nil {
+	if err := unmarshalDiscardUnknown(dc.Row.Payload, &respReq); err != nil {
 		return controloutbox.Permanent(fmt.Errorf("unmarshal RespondDirectMessageRequest: %w", err))
 	}
 

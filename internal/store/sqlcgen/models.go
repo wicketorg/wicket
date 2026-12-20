@@ -32,15 +32,16 @@ type ControlOutbox struct {
 }
 
 type Conversation struct {
-	ID           int64
-	PublicID     string
-	Kind         string
-	CreatedAt    int64
-	UpdatedAt    int64
-	Name         string
-	OwnRole      string
-	BaseSnapshot []byte
-	LeftAt       sql.NullInt64
+	ID               int64
+	PublicID         string
+	Kind             string
+	CreatedAt        int64
+	UpdatedAt        int64
+	Name             string
+	OwnRole          string
+	BaseSnapshot     []byte
+	BaseSnapshotHash string
+	LeftAt           sql.NullInt64
 }
 
 type ConversationMember struct {
@@ -89,6 +90,7 @@ type GroupEvent struct {
 	SuccessorKeyID    string
 	InviteID          string
 	InviteProof       []byte
+	EventSignature    []byte
 	TimestampUnixMs   int64
 	ReceivedAt        int64
 }

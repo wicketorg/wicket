@@ -170,7 +170,7 @@ func (c *EnvelopeCoder) VerifyAndUnmarshal(
 	if err := c.VerifyEnvelope(env, procedure, direction, expectedPubKey); err != nil {
 		return err
 	}
-	if err := proto.Unmarshal(env.GetPayload(), dst); err != nil {
+	if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(env.GetPayload(), dst); err != nil {
 		return fmt.Errorf("%w: unmarshal payload: %w", ErrInvalidEnvelope, err)
 	}
 	return nil
@@ -193,7 +193,7 @@ func (c *EnvelopeCoder) UnmarshalAndVerify(
 	if err != nil {
 		return err
 	}
-	if unmarshalErr := proto.Unmarshal(env.GetPayload(), dst); unmarshalErr != nil {
+	if unmarshalErr := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(env.GetPayload(), dst); unmarshalErr != nil {
 		return fmt.Errorf("%w: unmarshal payload: %w", ErrInvalidEnvelope, unmarshalErr)
 	}
 	pubKey, err := extractPubKey()

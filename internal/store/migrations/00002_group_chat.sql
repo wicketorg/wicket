@@ -4,11 +4,12 @@ ALTER TABLE peers ADD COLUMN is_contact INTEGER NOT NULL DEFAULT 1 CHECK (is_con
 ALTER TABLE peers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
 
 ALTER TABLE conversations ADD COLUMN name TEXT NOT NULL DEFAULT '';
-ALTER TABLE conversations ADD COLUMN own_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN own_role TEXT NOT NULL DEFAULT '' CHECK (own_role IN ('', 'owner', 'admin', 'member'));
 ALTER TABLE conversations ADD COLUMN base_snapshot BLOB;
+ALTER TABLE conversations ADD COLUMN base_snapshot_hash TEXT NOT NULL DEFAULT '';
 ALTER TABLE conversations ADD COLUMN left_at INTEGER;
 
-ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member'));
+ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member'));
 
 ALTER TABLE messages ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1));
 
@@ -26,7 +27,7 @@ CREATE TABLE group_invites (
     invitee_key_id TEXT NOT NULL,
     proof BLOB NOT NULL,
     snapshot BLOB NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'expired')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'expired', 'revoked')),
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -44,8 +45,10 @@ CREATE TABLE group_events (
         'MEMBER_REMOVED',
         'MEMBER_LEFT',
         'MEMBER_PROMOTED',
+        'ADMIN_DEMOTED',
         'ADMIN_STEPPED_DOWN',
-        'GROUP_RENAMED'
+        'GROUP_RENAMED',
+        'INVITE_REVOKED'
     )),
     actor_key_id TEXT NOT NULL,
     target_key_id TEXT NOT NULL DEFAULT '',
@@ -55,13 +58,14 @@ CREATE TABLE group_events (
     successor_key_id TEXT NOT NULL DEFAULT '',
     invite_id TEXT NOT NULL DEFAULT '',
     invite_proof BLOB,
+    event_signature BLOB NOT NULL,
     timestamp_unix_ms INTEGER NOT NULL,
     received_at INTEGER NOT NULL
 );
 
 CREATE INDEX idx_group_events_group_order ON group_events (group_id, timestamp_unix_ms ASC, event_id ASC);
 CREATE UNIQUE INDEX idx_group_events_invite_id ON group_events (group_id, invite_id)
-    WHERE invite_id != '';
+    WHERE event_type = 'MEMBER_JOINED' AND invite_id != '';
 
 CREATE TABLE group_consumed_invites (
     group_id TEXT NOT NULL,
@@ -77,7 +81,7 @@ CREATE TABLE dm_requests (
     peer_id INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
     shared_group_id TEXT NOT NULL,
     direction TEXT NOT NULL CHECK (direction IN ('incoming', 'outgoing')),
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled', 'expired')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
@@ -99,7 +103,12 @@ CREATE INDEX idx_message_deliveries_peer_id ON message_deliveries (peer_id);
 
 CREATE TABLE control_outbox (
     id INTEGER PRIMARY KEY,
-    rpc_type TEXT NOT NULL,
+    rpc_type TEXT NOT NULL CHECK (rpc_type IN (
+        'deliver_group_invite',
+        'deliver_group_event',
+        'request_direct_message',
+        'respond_direct_message'
+    )),
     peer_id INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
     dedupe_key TEXT NOT NULL,
     payload BLOB NOT NULL,
@@ -146,6 +155,7 @@ DELETE FROM peers WHERE is_contact = 0;
 ALTER TABLE messages DROP COLUMN is_system;
 ALTER TABLE conversation_members DROP COLUMN role;
 ALTER TABLE conversations DROP COLUMN left_at;
+ALTER TABLE conversations DROP COLUMN base_snapshot_hash;
 ALTER TABLE conversations DROP COLUMN base_snapshot;
 ALTER TABLE conversations DROP COLUMN own_role;
 ALTER TABLE conversations DROP COLUMN name;

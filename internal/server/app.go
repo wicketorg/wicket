@@ -556,6 +556,10 @@ func (c *clientServiceAdapter) PromoteGroupMember(ctx context.Context, req *conn
 	return c.group.PromoteGroupMember(ctx, req)
 }
 
+func (c *clientServiceAdapter) DemoteGroupAdmin(ctx context.Context, req *connect.Request[wicketv1.DemoteGroupAdminRequest]) (*connect.Response[wicketv1.DemoteGroupAdminResponse], error) {
+	return c.group.DemoteGroupAdmin(ctx, req)
+}
+
 func (c *clientServiceAdapter) StepDownGroupAdmin(ctx context.Context, req *connect.Request[wicketv1.StepDownGroupAdminRequest]) (*connect.Response[wicketv1.StepDownGroupAdminResponse], error) {
 	return c.group.StepDownGroupAdmin(ctx, req)
 }

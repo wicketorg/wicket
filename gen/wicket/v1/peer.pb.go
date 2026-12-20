@@ -512,7 +512,7 @@ type GroupMemberRef struct {
 	BaseUrl       string                 `protobuf:"bytes,1,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
 	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
 	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	Role          string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"` // "admin" | "member"
+	Role          string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"` // "owner" | "admin" | "member"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -583,9 +583,11 @@ type GroupSnapshot struct {
 	SuiteId           string                 `protobuf:"bytes,4,opt,name=suite_id,json=suiteId,proto3" json:"suite_id,omitempty"`
 	SignerKeyId       string                 `protobuf:"bytes,5,opt,name=signer_key_id,json=signerKeyId,proto3" json:"signer_key_id,omitempty"`
 	Roster            []*GroupMemberRef      `protobuf:"bytes,6,rep,name=roster,proto3" json:"roster,omitempty"`
-	IncludedEventIds  []string               `protobuf:"bytes,7,rep,name=included_event_ids,json=includedEventIds,proto3" json:"included_event_ids,omitempty"`
+	IncludedEventIds  []string               `protobuf:"bytes,7,rep,name=included_event_ids,json=includedEventIds,proto3" json:"included_event_ids,omitempty"`    // bounded to at most 200 recent events
 	ConsumedInviteIds []string               `protobuf:"bytes,8,rep,name=consumed_invite_ids,json=consumedInviteIds,proto3" json:"consumed_invite_ids,omitempty"` // unexpired consumed invite IDs
 	Signature         []byte                 `protobuf:"bytes,9,opt,name=signature,proto3" json:"signature,omitempty"`                                            // domain-separated admin signature over canonical snapshot fields
+	PrevSnapshotHash  string                 `protobuf:"bytes,10,opt,name=prev_snapshot_hash,json=prevSnapshotHash,proto3" json:"prev_snapshot_hash,omitempty"`
+	SnapshotHash      string                 `protobuf:"bytes,11,opt,name=snapshot_hash,json=snapshotHash,proto3" json:"snapshot_hash,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -681,6 +683,20 @@ func (x *GroupSnapshot) GetSignature() []byte {
 		return x.Signature
 	}
 	return nil
+}
+
+func (x *GroupSnapshot) GetPrevSnapshotHash() string {
+	if x != nil {
+		return x.PrevSnapshotHash
+	}
+	return ""
+}
+
+func (x *GroupSnapshot) GetSnapshotHash() string {
+	if x != nil {
+		return x.SnapshotHash
+	}
+	return ""
 }
 
 type GroupInviteProof struct {
@@ -905,9 +921,9 @@ func (x *DeliverGroupInviteResponse) GetReceivedAtUnixMs() int64 {
 
 type DeliverGroupEventRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
-	EventId           string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	EventId           string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"` // base64url(SHA-256(canonical signed event))
 	GroupId           string                 `protobuf:"bytes,2,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
-	EventType         string                 `protobuf:"bytes,3,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"` // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED
+	EventType         string                 `protobuf:"bytes,3,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"` // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_DEMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED, INVITE_REVOKED
 	ActorKeyId        string                 `protobuf:"bytes,4,opt,name=actor_key_id,json=actorKeyId,proto3" json:"actor_key_id,omitempty"`
 	TargetKeyId       string                 `protobuf:"bytes,5,opt,name=target_key_id,json=targetKeyId,proto3" json:"target_key_id,omitempty"`
 	TargetBaseUrl     string                 `protobuf:"bytes,6,opt,name=target_base_url,json=targetBaseUrl,proto3" json:"target_base_url,omitempty"`
@@ -916,6 +932,8 @@ type DeliverGroupEventRequest struct {
 	SuccessorKeyId    string                 `protobuf:"bytes,9,opt,name=successor_key_id,json=successorKeyId,proto3" json:"successor_key_id,omitempty"`
 	InviteProof       *GroupInviteProof      `protobuf:"bytes,10,opt,name=invite_proof,json=inviteProof,proto3" json:"invite_proof,omitempty"` // required for MEMBER_JOINED
 	TimestampUnixMs   int64                  `protobuf:"varint,11,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	EventSignature    []byte                 `protobuf:"bytes,12,opt,name=event_signature,json=eventSignature,proto3" json:"event_signature,omitempty"`
+	InviteId          string                 `protobuf:"bytes,13,opt,name=invite_id,json=inviteId,proto3" json:"invite_id,omitempty"` // populated for INVITE_REVOKED
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1025,6 +1043,20 @@ func (x *DeliverGroupEventRequest) GetTimestampUnixMs() int64 {
 		return x.TimestampUnixMs
 	}
 	return 0
+}
+
+func (x *DeliverGroupEventRequest) GetEventSignature() []byte {
+	if x != nil {
+		return x.EventSignature
+	}
+	return nil
+}
+
+func (x *DeliverGroupEventRequest) GetInviteId() string {
+	if x != nil {
+		return x.InviteId
+	}
+	return ""
 }
 
 type DeliverGroupEventResponse struct {
@@ -1474,7 +1506,7 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\bbase_url\x18\x01 \x01(\tR\abaseUrl\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x15\n" +
 	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12\x12\n" +
-	"\x04role\x18\x04 \x01(\tR\x04role\"\xe6\x02\n" +
+	"\x04role\x18\x04 \x01(\tR\x04role\"\xb9\x03\n" +
 	"\rGroupSnapshot\x12\x19\n" +
 	"\bgroup_id\x18\x01 \x01(\tR\agroupId\x12\x1d\n" +
 	"\n" +
@@ -1485,7 +1517,10 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\x06roster\x18\x06 \x03(\v2\x19.wicket.v1.GroupMemberRefR\x06roster\x12,\n" +
 	"\x12included_event_ids\x18\a \x03(\tR\x10includedEventIds\x12.\n" +
 	"\x13consumed_invite_ids\x18\b \x03(\tR\x11consumedInviteIds\x12\x1c\n" +
-	"\tsignature\x18\t \x01(\fR\tsignature\"\xa6\x02\n" +
+	"\tsignature\x18\t \x01(\fR\tsignature\x12,\n" +
+	"\x12prev_snapshot_hash\x18\n" +
+	" \x01(\tR\x10prevSnapshotHash\x12#\n" +
+	"\rsnapshot_hash\x18\v \x01(\tR\fsnapshotHash\"\xa6\x02\n" +
 	"\x10GroupInviteProof\x12\x1b\n" +
 	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12\x19\n" +
 	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12\x19\n" +
@@ -1502,7 +1537,7 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\bsnapshot\x18\x04 \x01(\v2\x18.wicket.v1.GroupSnapshotR\bsnapshot\"h\n" +
 	"\x1aDeliverGroupInviteResponse\x12\x1b\n" +
 	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12-\n" +
-	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs\"\xc2\x03\n" +
+	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs\"\x88\x04\n" +
 	"\x18DeliverGroupEventRequest\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x19\n" +
 	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12\x1d\n" +
@@ -1518,7 +1553,9 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\x10successor_key_id\x18\t \x01(\tR\x0esuccessorKeyId\x12>\n" +
 	"\finvite_proof\x18\n" +
 	" \x01(\v2\x1b.wicket.v1.GroupInviteProofR\vinviteProof\x12*\n" +
-	"\x11timestamp_unix_ms\x18\v \x01(\x03R\x0ftimestampUnixMs\"Q\n" +
+	"\x11timestamp_unix_ms\x18\v \x01(\x03R\x0ftimestampUnixMs\x12'\n" +
+	"\x0fevent_signature\x18\f \x01(\fR\x0eeventSignature\x12\x1b\n" +
+	"\tinvite_id\x18\r \x01(\tR\binviteId\"Q\n" +
 	"\x19DeliverGroupEventResponse\x124\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x18.wicket.v1.GroupSnapshotR\bsnapshot\"\xb4\x01\n" +
 	"\x1aDeliverGroupMessageRequest\x12\x19\n" +

@@ -190,7 +190,7 @@ Edit the unreleased group-chat migration (`00002_group_chat.sql`) in place:
 - [x] 1. Identity, `GetServerKey` proof-of-possession, and unverified roster isolation (MR)
   - Done when: `KeyID` binds `suite_id`, `GetServerKey` requires a 32-byte nonce and verified signature matching the dialed URL everywhere, `singleflight` + 30 s negative cache deduplicate lookups, and unverified group roster entries live in `group_pending_peers` until verified (stories 1, 6).
   - Checks: `make gen && make lint && make test`
-- [ ] 2. Event integrity, fold authorization, ranked roles, and snapshot compaction (MR)
+- [x] 2. Event integrity, fold authorization, ranked roles, and snapshot compaction (MR)
   - Needs: 1
   - Done when: `DeliverGroupEventRequest` carries verified `event_signature` and content-addressed `event_id`; `DiscardUnknown` and UUID/timestamp/freshness bounds reject invalid or replayed events before insert; `owner > admin > member` hierarchy, `ADMIN_DEMOTED`, `DemoteGroupAdmin`, `INVITE_REVOKED`, `CHECK` constraints, snapshot descendant checks, and 200-event compaction pass unit and integration tests (stories 2, 3, 6).
   - Checks: `make gen && make lint && make test`

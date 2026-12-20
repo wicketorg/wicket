@@ -10,6 +10,19 @@ import (
 	"database/sql"
 )
 
+const countGroupEventsByGroupID = `-- name: CountGroupEventsByGroupID :one
+SELECT COUNT(*) AS count
+FROM group_events
+WHERE group_id = ?
+`
+
+func (q *Queries) CountGroupEventsByGroupID(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countGroupEventsByGroupID, groupID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteConversationMember = `-- name: DeleteConversationMember :exec
 DELETE FROM conversation_members
 WHERE conversation_id = ? AND peer_id = ?
@@ -22,6 +35,36 @@ type DeleteConversationMemberParams struct {
 
 func (q *Queries) DeleteConversationMember(ctx context.Context, arg DeleteConversationMemberParams) error {
 	_, err := q.db.ExecContext(ctx, deleteConversationMember, arg.ConversationID, arg.PeerID)
+	return err
+}
+
+const deleteGroupEventByGroupAndEventID = `-- name: DeleteGroupEventByGroupAndEventID :exec
+DELETE FROM group_events
+WHERE group_id = ? AND event_id = ?
+`
+
+type DeleteGroupEventByGroupAndEventIDParams struct {
+	GroupID string
+	EventID string
+}
+
+func (q *Queries) DeleteGroupEventByGroupAndEventID(ctx context.Context, arg DeleteGroupEventByGroupAndEventIDParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGroupEventByGroupAndEventID, arg.GroupID, arg.EventID)
+	return err
+}
+
+const deleteGroupEventsBeforeTimestamp = `-- name: DeleteGroupEventsBeforeTimestamp :exec
+DELETE FROM group_events
+WHERE group_id = ? AND timestamp_unix_ms < ?
+`
+
+type DeleteGroupEventsBeforeTimestampParams struct {
+	GroupID         string
+	TimestampUnixMs int64
+}
+
+func (q *Queries) DeleteGroupEventsBeforeTimestamp(ctx context.Context, arg DeleteGroupEventsBeforeTimestampParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGroupEventsBeforeTimestamp, arg.GroupID, arg.TimestampUnixMs)
 	return err
 }
 
@@ -41,7 +84,7 @@ func (q *Queries) DeleteGroupPendingPeer(ctx context.Context, arg DeleteGroupPen
 }
 
 const getGroupEventByEventID = `-- name: GetGroupEventByEventID :one
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
 FROM group_events
 WHERE event_id = ?
 `
@@ -62,6 +105,7 @@ func (q *Queries) GetGroupEventByEventID(ctx context.Context, eventID string) (G
 		&i.SuccessorKeyID,
 		&i.InviteID,
 		&i.InviteProof,
+		&i.EventSignature,
 		&i.TimestampUnixMs,
 		&i.ReceivedAt,
 	)
@@ -148,6 +192,37 @@ func (q *Queries) GetGroupPendingPeerByKeyID(ctx context.Context, expectedKeyID 
 	return i, err
 }
 
+const getLatestGroupEventTimestampByActor = `-- name: GetLatestGroupEventTimestampByActor :one
+SELECT CAST(COALESCE(MAX(timestamp_unix_ms), 0) AS INTEGER) AS latest_ts
+FROM group_events
+WHERE group_id = ? AND actor_key_id = ?
+`
+
+type GetLatestGroupEventTimestampByActorParams struct {
+	GroupID    string
+	ActorKeyID string
+}
+
+func (q *Queries) GetLatestGroupEventTimestampByActor(ctx context.Context, arg GetLatestGroupEventTimestampByActorParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getLatestGroupEventTimestampByActor, arg.GroupID, arg.ActorKeyID)
+	var latest_ts int64
+	err := row.Scan(&latest_ts)
+	return latest_ts, err
+}
+
+const getMaxGroupEventTimestampByGroupID = `-- name: GetMaxGroupEventTimestampByGroupID :one
+SELECT CAST(COALESCE(MAX(timestamp_unix_ms), 0) AS INTEGER) AS max_ts
+FROM group_events
+WHERE group_id = ?
+`
+
+func (q *Queries) GetMaxGroupEventTimestampByGroupID(ctx context.Context, groupID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getMaxGroupEventTimestampByGroupID, groupID)
+	var max_ts int64
+	err := row.Scan(&max_ts)
+	return max_ts, err
+}
+
 const getNextGroupPendingPeerAttemptAt = `-- name: GetNextGroupPendingPeerAttemptAt :one
 SELECT next_attempt_at
 FROM group_pending_peers
@@ -185,19 +260,20 @@ func (q *Queries) InsertGroupConsumedInvite(ctx context.Context, arg InsertGroup
 }
 
 const insertGroupConversation = `-- name: InsertGroupConversation :one
-INSERT INTO conversations (public_id, kind, name, own_role, base_snapshot, left_at, created_at, updated_at)
-VALUES (?, 'group', ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+INSERT INTO conversations (public_id, kind, name, own_role, base_snapshot, base_snapshot_hash, left_at, created_at, updated_at)
+VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 `
 
 type InsertGroupConversationParams struct {
-	PublicID     string
-	Name         string
-	OwnRole      string
-	BaseSnapshot []byte
-	LeftAt       sql.NullInt64
-	CreatedAt    int64
-	UpdatedAt    int64
+	PublicID         string
+	Name             string
+	OwnRole          string
+	BaseSnapshot     []byte
+	BaseSnapshotHash string
+	LeftAt           sql.NullInt64
+	CreatedAt        int64
+	UpdatedAt        int64
 }
 
 func (q *Queries) InsertGroupConversation(ctx context.Context, arg InsertGroupConversationParams) (Conversation, error) {
@@ -206,6 +282,7 @@ func (q *Queries) InsertGroupConversation(ctx context.Context, arg InsertGroupCo
 		arg.Name,
 		arg.OwnRole,
 		arg.BaseSnapshot,
+		arg.BaseSnapshotHash,
 		arg.LeftAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -220,6 +297,7 @@ func (q *Queries) InsertGroupConversation(ctx context.Context, arg InsertGroupCo
 		&i.Name,
 		&i.OwnRole,
 		&i.BaseSnapshot,
+		&i.BaseSnapshotHash,
 		&i.LeftAt,
 	)
 	return i, err
@@ -238,11 +316,12 @@ INSERT INTO group_events (
     successor_key_id,
     invite_id,
     invite_proof,
+    event_signature,
     timestamp_unix_ms,
     received_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
 `
 
 type InsertGroupEventParams struct {
@@ -257,6 +336,7 @@ type InsertGroupEventParams struct {
 	SuccessorKeyID    string
 	InviteID          string
 	InviteProof       []byte
+	EventSignature    []byte
 	TimestampUnixMs   int64
 	ReceivedAt        int64
 }
@@ -274,6 +354,7 @@ func (q *Queries) InsertGroupEvent(ctx context.Context, arg InsertGroupEventPara
 		arg.SuccessorKeyID,
 		arg.InviteID,
 		arg.InviteProof,
+		arg.EventSignature,
 		arg.TimestampUnixMs,
 		arg.ReceivedAt,
 	)
@@ -291,6 +372,7 @@ func (q *Queries) InsertGroupEvent(ctx context.Context, arg InsertGroupEventPara
 		&i.SuccessorKeyID,
 		&i.InviteID,
 		&i.InviteProof,
+		&i.EventSignature,
 		&i.TimestampUnixMs,
 		&i.ReceivedAt,
 	)
@@ -494,7 +576,7 @@ func (q *Queries) ListGroupEventIDsByGroupID(ctx context.Context, groupID string
 }
 
 const listGroupEventsByGroupID = `-- name: ListGroupEventsByGroupID :many
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
 FROM group_events
 WHERE group_id = ?
 ORDER BY timestamp_unix_ms ASC, event_id ASC
@@ -522,6 +604,7 @@ func (q *Queries) ListGroupEventsByGroupID(ctx context.Context, groupID string) 
 			&i.SuccessorKeyID,
 			&i.InviteID,
 			&i.InviteProof,
+			&i.EventSignature,
 			&i.TimestampUnixMs,
 			&i.ReceivedAt,
 		); err != nil {
@@ -729,6 +812,42 @@ func (q *Queries) ListGroupPendingPeersByKeyID(ctx context.Context, expectedKeyI
 	return items, nil
 }
 
+const listRecentGroupEventIDsByGroupID = `-- name: ListRecentGroupEventIDsByGroupID :many
+SELECT event_id
+FROM group_events
+WHERE group_id = ?
+ORDER BY timestamp_unix_ms DESC, event_id DESC
+LIMIT ?
+`
+
+type ListRecentGroupEventIDsByGroupIDParams struct {
+	GroupID string
+	Limit   int64
+}
+
+func (q *Queries) ListRecentGroupEventIDsByGroupID(ctx context.Context, arg ListRecentGroupEventIDsByGroupIDParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentGroupEventIDsByGroupID, arg.GroupID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var event_id string
+		if err := rows.Scan(&event_id); err != nil {
+			return nil, err
+		}
+		items = append(items, event_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnexpiredConsumedInviteIDs = `-- name: ListUnexpiredConsumedInviteIDs :many
 SELECT invite_id
 FROM group_consumed_invites
@@ -766,18 +885,24 @@ func (q *Queries) ListUnexpiredConsumedInviteIDs(ctx context.Context, arg ListUn
 
 const updateGroupBaseSnapshot = `-- name: UpdateGroupBaseSnapshot :exec
 UPDATE conversations
-SET base_snapshot = ?, updated_at = ?
+SET base_snapshot = ?, base_snapshot_hash = ?, updated_at = ?
 WHERE id = ?
 `
 
 type UpdateGroupBaseSnapshotParams struct {
-	BaseSnapshot []byte
-	UpdatedAt    int64
-	ID           int64
+	BaseSnapshot     []byte
+	BaseSnapshotHash string
+	UpdatedAt        int64
+	ID               int64
 }
 
 func (q *Queries) UpdateGroupBaseSnapshot(ctx context.Context, arg UpdateGroupBaseSnapshotParams) error {
-	_, err := q.db.ExecContext(ctx, updateGroupBaseSnapshot, arg.BaseSnapshot, arg.UpdatedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, updateGroupBaseSnapshot,
+		arg.BaseSnapshot,
+		arg.BaseSnapshotHash,
+		arg.UpdatedAt,
+		arg.ID,
+	)
 	return err
 }
 
@@ -785,7 +910,7 @@ const updateGroupConversationState = `-- name: UpdateGroupConversationState :one
 UPDATE conversations
 SET name = ?, own_role = ?, left_at = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 `
 
 type UpdateGroupConversationStateParams struct {
@@ -814,6 +939,7 @@ func (q *Queries) UpdateGroupConversationState(ctx context.Context, arg UpdateGr
 		&i.Name,
 		&i.OwnRole,
 		&i.BaseSnapshot,
+		&i.BaseSnapshotHash,
 		&i.LeftAt,
 	)
 	return i, err

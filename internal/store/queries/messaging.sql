@@ -1,31 +1,31 @@
 -- name: InsertConversation :one
 INSERT INTO conversations (public_id, kind, created_at, updated_at)
 VALUES (?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at;
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at;
 
 -- name: InsertConversationMember :exec
 INSERT OR IGNORE INTO conversation_members (conversation_id, peer_id, created_at)
 VALUES (?, ?, ?);
 
 -- name: GetConversationByID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 FROM conversations
 WHERE id = ?;
 
 -- name: GetConversationByPublicID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 FROM conversations
 WHERE public_id = ?;
 
 -- name: GetDMConversationByPeerID :one
-SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.left_at
+SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.base_snapshot_hash, c.left_at
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'dm' AND cm.peer_id = ?
 LIMIT 1;
 
 -- name: ListConversations :many
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
 FROM conversations
 ORDER BY updated_at DESC, id DESC;
 

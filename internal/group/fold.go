@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
+	"github.com/wicketchat/wicket/internal/peercrypto"
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
 )
 
@@ -22,6 +23,11 @@ const (
 	// MaxGroupNameLen is the maximum allowed UTF-8 byte length of a group name.
 	MaxGroupNameLen = 120
 
+	// CompactionEventThreshold triggers snapshot compaction when post-snapshot
+	// group_events reach this count.
+	CompactionEventThreshold = peercrypto.MaxSnapshotIncludedEventIDs
+
+	RoleOwner  = "owner"
 	RoleAdmin  = "admin"
 	RoleMember = "member"
 
@@ -29,14 +35,25 @@ const (
 	EventMemberRemoved    = "MEMBER_REMOVED"
 	EventMemberLeft       = "MEMBER_LEFT"
 	EventMemberPromoted   = "MEMBER_PROMOTED"
+	EventAdminDemoted     = "ADMIN_DEMOTED"
 	EventAdminSteppedDown = "ADMIN_STEPPED_DOWN"
 	EventGroupRenamed     = "GROUP_RENAMED"
+	EventInviteRevoked    = "INVITE_REVOKED"
 
 	InviteStatusPending  = "pending"
 	InviteStatusAccepted = "accepted"
 	InviteStatusDeclined = "declined"
 	InviteStatusExpired  = "expired"
+	InviteStatusRevoked  = "revoked"
 )
+
+func unmarshalDiscardUnknown(data []byte, dst proto.Message) error {
+	return (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, dst)
+}
+
+func isAdminOrOwner(role string) bool {
+	return role == RoleOwner || role == RoleAdmin
+}
 
 // FoldedMember represents one active member in the deterministically folded group roster.
 type FoldedMember struct {
@@ -60,15 +77,14 @@ type FoldedState struct {
 
 // Fold deterministically computes group state from baseSnap and events ordered
 // by (timestamp_unix_ms, event_id), excluding any event already in
-// baseSnap.IncludedEventIds.
+// baseSnap.IncludedEventIds or older than baseSnap.SnapshotAtUnixMs.
 //
-// No timestamp cutoff is applied so clock skew and delayed events (up to the
-// 7-day control_outbox window) do not cause split-brain. Conflict rules:
-// GROUP_RENAMED is last-writer-wins; MEMBER_LEFT removes the actor so later
-// concurrent role edits are ignored; admins cannot remove or demote other
-// admins (step-down is self-only when another admin remains); and invite_id
-// values are single-use via ConsumedInvites so removed members cannot replay
-// unexpired invites.
+// Conflict rules: GROUP_RENAMED is last-writer-wins; MEMBER_LEFT removes the
+// actor so later concurrent role edits are ignored; role hierarchy is
+// owner > admin > member (only owner can remove or demote admins; nobody can
+// remove or demote the owner; step-down is admin-only when another admin or
+// owner remains); and invite_id values are single-use via ConsumedInvites so
+// removed members or revoked invites cannot be replayed.
 func Fold(
 	baseSnap *wicketv1.GroupSnapshot,
 	events []sqlcgen.GroupEvent,
@@ -93,7 +109,7 @@ func Fold(
 			continue
 		}
 		role := m.GetRole()
-		if role != RoleAdmin && role != RoleMember {
+		if role != RoleOwner && role != RoleAdmin && role != RoleMember {
 			continue
 		}
 		if len(state.Roster) >= MaxGroupMembers {
@@ -126,12 +142,17 @@ func Fold(
 		)
 	})
 
+	snapshotCutoff := baseSnap.GetSnapshotAtUnixMs()
 	var leftAt int64
 	for _, ev := range ordered {
 		if ev.EventID == "" {
 			continue
 		}
 		if _, alreadyIncluded := state.IncludedEvents[ev.EventID]; alreadyIncluded {
+			continue
+		}
+		if snapshotCutoff > 0 && ev.TimestampUnixMs < snapshotCutoff {
+			state.AppliedEvents[ev.EventID] = false
 			continue
 		}
 		state.IncludedEvents[ev.EventID] = struct{}{}
@@ -155,10 +176,14 @@ func Fold(
 			}
 		case EventMemberPromoted:
 			applied = applyMemberPromoted(state, ev)
+		case EventAdminDemoted:
+			applied = applyAdminDemoted(state, ev)
 		case EventAdminSteppedDown:
 			applied = applyAdminSteppedDown(state, ev)
 		case EventGroupRenamed:
 			applied = applyGroupRenamed(state, ev)
+		case EventInviteRevoked:
+			applied = applyInviteRevoked(state, ev)
 		}
 		state.AppliedEvents[ev.EventID] = applied
 	}
@@ -178,12 +203,132 @@ func Fold(
 	return state, nil
 }
 
+// authorizeEvent checks whether evReq is permitted against the current folded
+// group state using the owner > admin > member hierarchy.
+func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest) error {
+	switch evReq.GetEventType() {
+	case EventMemberJoined:
+		proof := evReq.GetInviteProof()
+		if proof == nil {
+			return errors.New("MEMBER_JOINED requires invite_proof")
+		}
+		inviter, ok := state.Roster[proof.GetInviterKeyId()]
+		if !ok || !isAdminOrOwner(inviter.Role) {
+			return errors.New("inviter is not an owner or admin of this group")
+		}
+		return nil
+
+	case EventMemberRemoved:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok || !isAdminOrOwner(actor.Role) {
+			return errors.New("only group owners or admins can remove members")
+		}
+		target, ok := state.Roster[evReq.GetTargetKeyId()]
+		if !ok {
+			return errors.New("target is not an active member of this group")
+		}
+		if target.Role == RoleOwner {
+			return errors.New("group owner cannot be removed")
+		}
+		if target.Role == RoleAdmin && actor.Role != RoleOwner {
+			return errors.New("only the group owner can remove an admin")
+		}
+		return nil
+
+	case EventMemberLeft:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok {
+			return errors.New("actor is not an active member of this group")
+		}
+		if len(state.Roster) > 1 {
+			if actor.Role == RoleOwner && countOwners(state.Roster) == 1 {
+				if err := validateSuccessor(state.Roster, evReq.GetActorKeyId(), evReq.GetSuccessorKeyId()); err != nil {
+					return err
+				}
+			} else if actor.Role == RoleAdmin && countAdminsOrOwners(state.Roster) == 1 {
+				if err := validateSuccessor(state.Roster, evReq.GetActorKeyId(), evReq.GetSuccessorKeyId()); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+
+	case EventMemberPromoted:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok || !isAdminOrOwner(actor.Role) {
+			return errors.New("only group owners or admins can promote members")
+		}
+		target, ok := state.Roster[evReq.GetTargetKeyId()]
+		if !ok {
+			return errors.New("target is not an active member of this group")
+		}
+		if target.Role != RoleMember {
+			return errors.New("target is already an owner or admin")
+		}
+		return nil
+
+	case EventAdminDemoted:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok || actor.Role != RoleOwner {
+			return errors.New("only the group owner can demote admins")
+		}
+		target, ok := state.Roster[evReq.GetTargetKeyId()]
+		if !ok {
+			return errors.New("target is not an active member of this group")
+		}
+		if target.Role != RoleAdmin {
+			return errors.New("target is not an admin")
+		}
+		return nil
+
+	case EventAdminSteppedDown:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok || actor.Role != RoleAdmin {
+			return errors.New("only group admins can step down")
+		}
+		if countAdminsOrOwners(state.Roster) < 2 {
+			return errors.New("cannot step down as the last admin or owner")
+		}
+		return nil
+
+	case EventGroupRenamed:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok || !isAdminOrOwner(actor.Role) {
+			return errors.New("only group owners or admins can rename the group")
+		}
+		return nil
+
+	case EventInviteRevoked:
+		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		if !ok || !isAdminOrOwner(actor.Role) {
+			return errors.New("only group owners or admins can revoke invites")
+		}
+		if evReq.GetInviteId() == "" {
+			return errors.New("invite_id is required for INVITE_REVOKED")
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported event_type %q", evReq.GetEventType())
+	}
+}
+
+func validateSuccessor(roster map[string]*FoldedMember, actorKeyID, successorKeyID string) error {
+	if successorKeyID == "" || successorKeyID == actorKeyID {
+		return errors.New("departing owner or last admin must name a valid successor")
+	}
+	if _, ok := roster[successorKeyID]; !ok {
+		return errors.New("successor is not an active member of this group")
+	}
+	return nil
+}
+
 func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if len(ev.InviteProof) == 0 {
 		return false
 	}
 	var proof wicketv1.GroupInviteProof
-	if err := proto.Unmarshal(ev.InviteProof, &proof); err != nil {
+	if err := unmarshalDiscardUnknown(ev.InviteProof, &proof); err != nil {
 		return false
 	}
 	if proof.GetGroupId() != state.GroupID {
@@ -200,7 +345,7 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		return false
 	}
 	inviter, ok := state.Roster[proof.GetInviterKeyId()]
-	if !ok || inviter.Role != RoleAdmin {
+	if !ok || !isAdminOrOwner(inviter.Role) {
 		return false
 	}
 
@@ -224,11 +369,14 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 
 func applyMemberRemoved(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	actor, ok := state.Roster[ev.ActorKeyID]
-	if !ok || actor.Role != RoleAdmin {
+	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
 	target, ok := state.Roster[ev.TargetKeyID]
-	if !ok || target.Role == RoleAdmin {
+	if !ok || target.Role == RoleOwner {
+		return false
+	}
+	if target.Role == RoleAdmin && actor.Role != RoleOwner {
 		return false
 	}
 	delete(state.Roster, ev.TargetKeyID)
@@ -240,15 +388,18 @@ func applyMemberLeft(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if !ok {
 		return false
 	}
-	if actor.Role == RoleAdmin && countAdmins(state.Roster) == 1 && len(state.Roster) > 1 {
-		if ev.SuccessorKeyID == "" || ev.SuccessorKeyID == ev.ActorKeyID {
-			return false
+	if len(state.Roster) > 1 {
+		if actor.Role == RoleOwner && countOwners(state.Roster) == 1 {
+			if validateSuccessor(state.Roster, ev.ActorKeyID, ev.SuccessorKeyID) != nil {
+				return false
+			}
+			state.Roster[ev.SuccessorKeyID].Role = RoleOwner
+		} else if actor.Role == RoleAdmin && countAdminsOrOwners(state.Roster) == 1 {
+			if validateSuccessor(state.Roster, ev.ActorKeyID, ev.SuccessorKeyID) != nil {
+				return false
+			}
+			state.Roster[ev.SuccessorKeyID].Role = RoleAdmin
 		}
-		successor, succOK := state.Roster[ev.SuccessorKeyID]
-		if !succOK {
-			return false
-		}
-		successor.Role = RoleAdmin
 	}
 	delete(state.Roster, ev.ActorKeyID)
 	return true
@@ -256,14 +407,27 @@ func applyMemberLeft(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 
 func applyMemberPromoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	actor, ok := state.Roster[ev.ActorKeyID]
-	if !ok || actor.Role != RoleAdmin {
+	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
 	target, ok := state.Roster[ev.TargetKeyID]
-	if !ok || target.Role == RoleAdmin {
+	if !ok || target.Role != RoleMember {
 		return false
 	}
 	target.Role = RoleAdmin
+	return true
+}
+
+func applyAdminDemoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
+	actor, ok := state.Roster[ev.ActorKeyID]
+	if !ok || actor.Role != RoleOwner {
+		return false
+	}
+	target, ok := state.Roster[ev.TargetKeyID]
+	if !ok || target.Role != RoleAdmin {
+		return false
+	}
+	target.Role = RoleMember
 	return true
 }
 
@@ -272,7 +436,7 @@ func applyAdminSteppedDown(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if !ok || actor.Role != RoleAdmin {
 		return false
 	}
-	if countAdmins(state.Roster) < 2 {
+	if countAdminsOrOwners(state.Roster) < 2 {
 		return false
 	}
 	actor.Role = RoleMember
@@ -281,7 +445,7 @@ func applyAdminSteppedDown(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 
 func applyGroupRenamed(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	actor, ok := state.Roster[ev.ActorKeyID]
-	if !ok || actor.Role != RoleAdmin {
+	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
 	name := strings.TrimSpace(ev.GroupName)
@@ -292,10 +456,35 @@ func applyGroupRenamed(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	return true
 }
 
-func countAdmins(roster map[string]*FoldedMember) int {
+func applyInviteRevoked(state *FoldedState, ev sqlcgen.GroupEvent) bool {
+	actor, ok := state.Roster[ev.ActorKeyID]
+	if !ok || !isAdminOrOwner(actor.Role) {
+		return false
+	}
+	if ev.InviteID == "" {
+		return false
+	}
+	if _, already := state.ConsumedInvites[ev.InviteID]; already {
+		return false
+	}
+	state.ConsumedInvites[ev.InviteID] = struct{}{}
+	return true
+}
+
+func countOwners(roster map[string]*FoldedMember) int {
 	n := 0
 	for _, m := range roster {
-		if m.Role == RoleAdmin {
+		if m.Role == RoleOwner {
+			n++
+		}
+	}
+	return n
+}
+
+func countAdminsOrOwners(roster map[string]*FoldedMember) int {
+	n := 0
+	for _, m := range roster {
+		if isAdminOrOwner(m.Role) {
 			n++
 		}
 	}
