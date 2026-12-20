@@ -27,3 +27,4 @@ Run all common tasks through `Makefile`:
 - Codegen: after changing any `.proto` file or SQL query, run `make gen` and commit the regenerated output in the same change.
 - npm security: keep `min-release-age=7` and `ignore-scripts=true` in `web/.npmrc`. Do not bypass these settings when adding packages.
 - Commit-per-step workflow: deliver each delta-plan step as one commit on the feature branch. Run `make gen && make lint && make test` (plus `make build` / `make test-e2e` as required by the step) before committing.
+- Documentation: structure user documentation in `docs/` per [Diataxis](https://diataxis.fr/). Put each document in exactly one of `docs/tutorials/`, `docs/how-to/`, `docs/reference/`, or `docs/explanation/`, and do not mix types in one document. Keep `README.md` short and link to `docs/README.md`, which indexes all documents. Update the affected documents in the same change as the code. `docs/deltas/` holds delta plans and is not part of Diataxis.
