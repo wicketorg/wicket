@@ -30,14 +30,14 @@ The generated-code check fails if `make gen` changes or adds any file.
 
 ## Website deployment
 
-`.github/workflows/deploy-site.yml` builds and deploys `site/dist` to the `wicket-chat` Cloudflare Pages project (`main` branch).
+`.github/workflows/deploy-site.yml` builds `site/dist` and deploys it to the `wicket-chat` Cloudflare Worker with Static Assets (configured in `site/wrangler.json`).
 
 | Item | Value |
 | --- | --- |
 | Triggers | Push to `main` matching `site/**`, `docs/**` (excluding `docs/deltas/**`), `Makefile`, `mise.toml`, or `.github/workflows/deploy-site.yml`; manual (`workflow_dispatch`, deploys only from `main`) |
 | Concurrency | `group: deploy-site`, `cancel-in-progress: false` (active deploys are not cancelled) |
 | Runner and timeout | `ubuntu-latest`, 15 minutes |
-| Steps | Checkout, install Node.js from `mise.toml`, restore `~/.npm` cache, `npm ci` in `site/`, `make site-lint`, `make site-build`, deploy `site/dist` via `cloudflare/wrangler-action` (`wrangler pages deploy site/dist --project-name=wicket-chat --branch=main`) |
+| Steps | Checkout, install Node.js from `mise.toml`, restore `~/.npm` cache, `npm ci` in `site/`, `make site-lint`, `make site-build`, deploy `site/dist` via `cloudflare/wrangler-action` (`wrangler deploy` in `site/`) |
 | Token permissions | `contents: read` |
 | Secrets | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
 

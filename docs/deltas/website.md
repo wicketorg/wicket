@@ -4,7 +4,7 @@ status: active
 # Website
 
 ## Goal
-Build and deploy the static marketing and documentation website for Wicket Chat at `https://wicket.chat` on Cloudflare Pages. The site incorporates all documentation in `docs/` (excluding `docs/deltas/`), supports mobile viewports, defaults to the system light/dark preference, and provides a manual theme toggle.
+Build and deploy the static marketing and documentation website for Wicket Chat at `https://wicket.chat` on Cloudflare Workers with Static Assets. The site incorporates all documentation in `docs/` (excluding `docs/deltas/`), supports mobile viewports, defaults to the system light/dark preference, and provides a manual theme toggle.
 
 Outside reference: design handoff in `~/Downloads/wicket-chat-site-handoff/website/` (`index.html`, `docs.html`, `tutorial.html`, `README.md`, 4 Open Peeps SVG scenes in `assets/`, and `../tokens.css`). This plan wins on conflict.
 
@@ -71,7 +71,7 @@ const docFrontmatter = z.object({
   - Security policy: `security@relevatist.com` and GitHub Security Advisories.
   - Code of conduct: Contributor Covenant 3.0, enforcement contact `hello@relevatist.com`.
   - Roadmap: drafted from current repo alpha state and existing delta plans.
-  - Terms of service: plain-language terms for `wicket.chat` covering "Software, not a service", Apache 2.0, names/logos (Apache 2.0 Section 6, unregistered), website acceptable use, privacy/Cloudflare Pages hosting, limitation of liability, severability, and governing law (Ontario, Canada).
+  - Terms of service: plain-language terms for `wicket.chat` covering "Software, not a service", Apache 2.0, names/logos (Apache 2.0 Section 6, unregistered), website acceptable use, privacy/Cloudflare Workers hosting, limitation of liability, severability, and governing law (Ontario, Canada).
 
 Makefile targets:
 
@@ -85,7 +85,7 @@ site-dev    # Local Astro dev server
 Not relevant: static site built from repository Markdown and static assets, with no database or server-side state (theme preference is a single client-side localStorage key).
 
 ### Data flow
-Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend API calls or inter-service data movement.
+Not relevant: static HTML/CSS/JS served from Cloudflare Workers with Static Assets, with no backend API calls or inter-service data movement.
 
 ### Technology
 - Top-level `site/` directory in this repository.
@@ -101,11 +101,11 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
 - Keep all 4 handoff scene illustrations and inline brand icons as SVG.
 
 ### Delivery
-- Deploy order: code steps 1-4 can be built on the feature branch first; complete the manual review of `/terms/` and `/roadmap/` (step 5) and Cloudflare Pages + GitHub Actions secrets setup (`wicket.chat` custom domain, `www.wicket.chat` -> `wicket.chat` redirect, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) (step 6) before merging the deploy workflow (step 4) to `main`. Independent of Wicket server releases.
+- Deploy order: code steps 1-4 can be built on the feature branch first; complete the manual review of `/terms/` and `/roadmap/` (step 5) and Cloudflare Workers + GitHub Actions secrets setup (`wicket.chat` custom domain, `www.wicket.chat` -> `wicket.chat` redirect, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) (step 6) before merging the deploy workflow (step 4) to `main`. Independent of Wicket server releases.
 - Flag: Not relevant: standalone static website with no runtime feature toggling.
-- Rollback: Cloudflare Pages instant rollback to a previous deployment, or `git revert` on `main` triggering a fresh deploy.
+- Rollback: Cloudflare Workers instant rollback to a previous deployment version, or `git revert` on `main` triggering a fresh deploy.
 - Repo rules (`AGENTS.md`): "Commit-per-step workflow", "Strict linting", "npm security", "Documentation".
-- CI and audit: add `site/` lint and build to `.github/workflows/ci.yml` (`check` job), add `osv-scanner` scan of `site/package-lock.json` to `make audit`, add `/site` to `.github/dependabot.yml`, and deploy `site/dist` via `wrangler pages deploy` from a SHA-pinned GitHub Actions workflow on `main`.
+- CI and audit: add `site/` lint and build to `.github/workflows/ci.yml` (`check` job), add `osv-scanner` scan of `site/package-lock.json` to `make audit`, add `/site` to `.github/dependabot.yml`, and deploy `site/dist` via `wrangler deploy` (`site/wrangler.json`) from a SHA-pinned GitHub Actions workflow on `main`.
 
 ## Steps
 - [x] 1. Scaffold `site/` Astro project, design tokens, theme toggle, shared layout, home page, and CI/Makefile checks (MR)
@@ -124,12 +124,12 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
   - Needs: 2, 3
   - Done when: a SHA-pinned GitHub Actions workflow builds `site/` and deploys `site/dist` to Cloudflare Pages via `wrangler pages deploy` on push to `main`; `docs/reference/ci.md` documents the deploy workflow and its secrets.
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
-  - Note: Complete steps 5 and 6 before merging to `main` so the first deploy runs with approved copy and configured secrets.
+  - Note: Complete steps 5 and 6 before merging to `main` so the first deploy runs with approved copy and configured secrets. Switched from Cloudflare Pages to Cloudflare Workers with Static Assets (`site/wrangler.json`, `wrangler deploy`) per Cloudflare's 2026 recommendation.
 - [x] 5. Review Terms of service and Roadmap before publishing (manual)
   - Needs: 3
   - Done when: owner has reviewed `/terms/` (adding governing jurisdiction if desired) and `/roadmap/` (adding any extra planned items) and confirmed both are ready to publish.
-- [ ] 6. Provision Cloudflare Pages project, custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
-  - Done when: Cloudflare Pages project exists with `wicket.chat` custom domain and `www.wicket.chat` -> `wicket.chat` redirect configured, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub Actions secrets.
+- [ ] 6. Provision Cloudflare Worker (`wicket-chat`), custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
+  - Done when: `wicket-chat` Worker with Static Assets exists with `wicket.chat` custom domain and `www.wicket.chat` -> `wicket.chat` redirect configured, and `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit) and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub Actions secrets.
 - [ ] 7. Verify live site at `https://wicket.chat` on desktop and mobile (manual)
   - Needs: 4 deployed, 5, 6
   - Done when: `https://wicket.chat` loads over HTTPS, `www.wicket.chat` redirects to `https://wicket.chat`, all routes and docs search work, light/dark toggle works without FOUC, and mobile menus work on small viewports (stories 1-6).
