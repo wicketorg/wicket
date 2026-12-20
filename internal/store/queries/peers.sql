@@ -141,6 +141,11 @@ UPDATE peers
 SET key_verified = 1, expected_key_id = '', supported_suites = ?, updated_at = ?
 WHERE id = ? AND key_verified = 0;
 
+-- name: PromotePeerToContact :exec
+UPDATE peers
+SET is_contact = 1, updated_at = ?
+WHERE id = ? AND key_verified = 1;
+
 -- name: UpdateGroupPeerDisplayName :exec
 UPDATE peers
 SET display_name = ?, updated_at = ?

@@ -113,6 +113,34 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 				Status:    "accepted",
 			}),
 		},
+		{
+			name:     "dm_request_received",
+			wantType: events.TypeDMRequestReceived,
+			ev: events.DMRequestReceived(&wicketv1.DMRequest{
+				RequestId:        "dmr-1",
+				PeerId:           "peer-1",
+				PeerDisplayName:  "Bob",
+				PeerBaseUrl:      "https://bob.example.com",
+				SharedGroupId:    "grp-1",
+				SharedGroupNames: []string{"Team"},
+				Direction:        "incoming",
+				Status:           "pending",
+			}),
+		},
+		{
+			name:     "dm_request_updated",
+			wantType: events.TypeDMRequestUpdated,
+			ev: events.DMRequestUpdated(&wicketv1.DMRequest{
+				RequestId:        "dmr-1",
+				PeerId:           "peer-1",
+				PeerDisplayName:  "Bob",
+				PeerBaseUrl:      "https://bob.example.com",
+				SharedGroupId:    "grp-1",
+				SharedGroupNames: []string{"Team"},
+				Direction:        "incoming",
+				Status:           "accepted",
+			}),
+		},
 	}
 
 	for _, tc := range cases {

@@ -78,6 +78,14 @@ func (a *peerAdapter) DeliverGroupEvent(ctx context.Context, req *connect.Reques
 	return a.groupSvc.DeliverGroupEvent(ctx, req)
 }
 
+func (a *peerAdapter) RequestDirectMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return a.groupSvc.RequestDirectMessage(ctx, req)
+}
+
+func (a *peerAdapter) RespondDirectMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return a.groupSvc.RespondDirectMessage(ctx, req)
+}
+
 type testNode struct {
 	baseURL       string
 	displayName   string

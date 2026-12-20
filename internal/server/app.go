@@ -570,6 +570,18 @@ func (c *clientServiceAdapter) LeaveGroup(ctx context.Context, req *connect.Requ
 	return c.group.LeaveGroup(ctx, req)
 }
 
+func (c *clientServiceAdapter) SendDMRequest(ctx context.Context, req *connect.Request[wicketv1.SendDMRequestRequest]) (*connect.Response[wicketv1.SendDMRequestResponse], error) {
+	return c.group.SendDMRequest(ctx, req)
+}
+
+func (c *clientServiceAdapter) ListDMRequests(ctx context.Context, req *connect.Request[wicketv1.ListDMRequestsRequest]) (*connect.Response[wicketv1.ListDMRequestsResponse], error) {
+	return c.group.ListDMRequests(ctx, req)
+}
+
+func (c *clientServiceAdapter) RespondDMRequest(ctx context.Context, req *connect.Request[wicketv1.RespondDMRequestRequest]) (*connect.Response[wicketv1.RespondDMRequestResponse], error) {
+	return c.group.RespondDMRequest(ctx, req)
+}
+
 type peerServiceAdapter struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
 	peer      *peer.Service
@@ -601,4 +613,12 @@ func (p *peerServiceAdapter) DeliverGroupEvent(ctx context.Context, req *connect
 
 func (p *peerServiceAdapter) DeliverGroupMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
 	return p.messaging.DeliverGroupMessage(ctx, req)
+}
+
+func (p *peerServiceAdapter) RequestDirectMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return p.group.RequestDirectMessage(ctx, req)
+}
+
+func (p *peerServiceAdapter) RespondDirectMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return p.group.RespondDirectMessage(ctx, req)
 }

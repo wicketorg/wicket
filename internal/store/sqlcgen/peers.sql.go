@@ -499,6 +499,22 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 	return items, nil
 }
 
+const promotePeerToContact = `-- name: PromotePeerToContact :exec
+UPDATE peers
+SET is_contact = 1, updated_at = ?
+WHERE id = ? AND key_verified = 1
+`
+
+type PromotePeerToContactParams struct {
+	UpdatedAt int64
+	ID        int64
+}
+
+func (q *Queries) PromotePeerToContact(ctx context.Context, arg PromotePeerToContactParams) error {
+	_, err := q.db.ExecContext(ctx, promotePeerToContact, arg.UpdatedAt, arg.ID)
+	return err
+}
+
 const promoteReferencedPeer = `-- name: PromoteReferencedPeer :exec
 UPDATE peers
 SET key_verified = 1, expected_key_id = '', supported_suites = ?, updated_at = ?

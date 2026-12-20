@@ -1,0 +1,73 @@
+-- name: InsertDMRequest :one
+INSERT INTO dm_requests (
+    request_id,
+    peer_id,
+    shared_group_id,
+    direction,
+    status,
+    created_at,
+    updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at;
+
+-- name: GetDMRequestByRequestID :one
+SELECT id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+FROM dm_requests
+WHERE request_id = ?;
+
+-- name: ListDMRequests :many
+SELECT
+    dr.id,
+    dr.request_id,
+    dr.peer_id,
+    dr.shared_group_id,
+    dr.direction,
+    dr.status,
+    dr.created_at,
+    dr.updated_at,
+    p.public_id AS peer_public_id,
+    p.display_name AS peer_display_name,
+    p.base_url AS peer_base_url
+FROM dm_requests dr
+JOIN peers p ON p.id = dr.peer_id
+ORDER BY dr.created_at DESC, dr.id DESC;
+
+-- name: GetDMRequestByPeerDirectionStatus :one
+SELECT id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at
+FROM dm_requests
+WHERE peer_id = ? AND direction = ? AND status = ?
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
+-- name: UpdateDMRequestStatus :one
+UPDATE dm_requests
+SET status = ?, updated_at = ?
+WHERE request_id = ?
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at;
+
+-- name: RefreshPendingDMRequest :one
+UPDATE dm_requests
+SET request_id = ?, shared_group_id = ?, updated_at = ?
+WHERE id = ? AND status = 'pending'
+RETURNING id, request_id, peer_id, shared_group_id, direction, status, created_at, updated_at;
+
+-- name: HasActiveSharedGroup :one
+SELECT EXISTS (
+    SELECT 1
+    FROM conversations c
+    JOIN conversation_members cm ON cm.conversation_id = c.id
+    WHERE c.kind = 'group'
+      AND c.left_at IS NULL
+      AND c.public_id = ?
+      AND cm.peer_id = ?
+) AS shared;
+
+-- name: ListActiveSharedGroupNamesByPeerID :many
+SELECT c.name
+FROM conversations c
+JOIN conversation_members cm ON cm.conversation_id = c.id
+WHERE c.kind = 'group'
+  AND c.left_at IS NULL
+  AND cm.peer_id = ?
+ORDER BY c.name ASC, c.id ASC;

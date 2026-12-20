@@ -260,7 +260,7 @@ Zero new Go or npm dependencies. Reuse `internal/peercrypto`, Connect/gRPC, pure
   - Needs: 2
   - Done when: tests cover full-mesh `DeliverGroupMessage` fan-out via `outbox` (using shared `isPermanentPeerError` with `CodeUnimplemented`/`CodeFailedPrecondition` permanent and Stage 1 `key_verified = 0` transient handling), active-member + `key_verified = 1` + `left_at IS NULL` checks on send and receive, `message_deliveries` status aggregation (`pending`/`sent`/`failed`), `GetMessageDeliveries`, `RetryMessage` retrying failed recipients whenever `failed_count > 0`, `peers.consecutive_failures` tracking, system event messages (`direction = 'incoming'`, `sender_peer_id = NULL`, `is_system = 1`), and `SubscribeEvents` (`message_delivery_changed`) (stories 3, 8).
   - Checks: `make gen && make lint && make test`
-- [ ] 4. In-app Signal-style DM requests for group-only peers (MR)
+- [x] 4. In-app Signal-style DM requests for group-only peers (MR)
   - Needs: 2
   - Done when: tests cover `RequestDirectMessage`, `RespondDirectMessage`, `SendDMRequest`, `ListDMRequests`, `RespondDMRequest`, and `SubscribeEvents` (`dm_request_received`, `dm_request_updated`); both servers enforce verified shared group membership; accept promotes `is_contact = 1` and creates DM conversations on both sides; simultaneous mutual requests auto-accept cleanly; decline is silent locally and blocks repeat requests; local contact display names are never overwritten by group snapshots (story 7).
   - Checks: `make gen && make lint && make test`

@@ -56,6 +56,12 @@ const (
 	// RPCTypeDeliverGroupEvent sends PeerService.DeliverGroupEvent.
 	RPCTypeDeliverGroupEvent = "deliver_group_event"
 
+	// RPCTypeRequestDirectMessage sends PeerService.RequestDirectMessage.
+	RPCTypeRequestDirectMessage = "request_direct_message"
+
+	// RPCTypeRespondDirectMessage sends PeerService.RespondDirectMessage.
+	RPCTypeRespondDirectMessage = "respond_direct_message"
+
 	finalizeDBTimeout   = 5 * time.Second
 	maxErrorMessageLen  = 512
 	maxBackoffShiftBits = 30

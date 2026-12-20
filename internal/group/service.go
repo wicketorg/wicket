@@ -141,6 +141,15 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 			RequiresPeerKey: true,
 			Deliver:         s.deliverGroupEventTask,
 		})
+		s.controlOutbox.Register(controloutbox.RPCTypeRequestDirectMessage, controloutbox.Handler{
+			RequiresPeerKey:    true,
+			Deliver:            s.deliverRequestDirectMessageTask,
+			OnPermanentFailure: s.onRequestDirectMessagePermanentFailure,
+		})
+		s.controlOutbox.Register(controloutbox.RPCTypeRespondDirectMessage, controloutbox.Handler{
+			RequiresPeerKey: true,
+			Deliver:         s.deliverRespondDirectMessageTask,
+		})
 	}
 
 	return s, nil

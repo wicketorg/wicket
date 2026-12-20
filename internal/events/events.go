@@ -21,6 +21,8 @@ const (
 	TypeGroupUpdated           = "group_updated"
 	TypeGroupInviteReceived    = "group_invite_received"
 	TypeGroupInviteUpdated     = "group_invite_updated"
+	TypeDMRequestReceived      = "dm_request_received"
+	TypeDMRequestUpdated       = "dm_request_updated"
 )
 
 // MessageCreated builds a SubscribeEventsResponse for a newly created message.
@@ -125,6 +127,28 @@ func GroupInviteUpdated(invite *wicketv1.GroupInvite) *wicketv1.SubscribeEventsR
 	}
 }
 
+// DMRequestReceived builds a SubscribeEventsResponse for a new incoming DM request.
+func DMRequestReceived(req *wicketv1.DMRequest) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_DmRequestReceived{
+			DmRequestReceived: &wicketv1.DMRequestReceived{
+				Request: req,
+			},
+		},
+	}
+}
+
+// DMRequestUpdated builds a SubscribeEventsResponse for a DM request state change.
+func DMRequestUpdated(req *wicketv1.DMRequest) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_DmRequestUpdated{
+			DmRequestUpdated: &wicketv1.DMRequestUpdated{
+				Request: req,
+			},
+		},
+	}
+}
+
 // Encode validates ev and returns its event_type label and canonical protobuf
 // payload (with event_id cleared so Decode stamps the SQLite row ID).
 func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
@@ -150,6 +174,10 @@ func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
 		eventType = TypeGroupInviteReceived
 	case *wicketv1.SubscribeEventsResponse_GroupInviteUpdated:
 		eventType = TypeGroupInviteUpdated
+	case *wicketv1.SubscribeEventsResponse_DmRequestReceived:
+		eventType = TypeDMRequestReceived
+	case *wicketv1.SubscribeEventsResponse_DmRequestUpdated:
+		eventType = TypeDMRequestUpdated
 	default:
 		return "", nil, fmt.Errorf("unsupported event variant %T", ev.GetEvent())
 	}
