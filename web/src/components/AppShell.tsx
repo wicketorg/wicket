@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useSyncExternalStore } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { Link, NavLink, useMatch } from "react-router";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { Avatar } from "./Avatar";
 import { ConversationList } from "./ConversationList";
-import { BackIcon, ContactsIcon, SettingsIcon } from "./Icons";
+import { BackIcon, ContactsIcon, PlusIcon, SettingsIcon } from "./Icons";
+import { NewGroupDialog } from "./NewGroupDialog";
 import { WicketMark } from "./WicketMark";
 
 const DESKTOP_MEDIA_QUERY = "(min-width: 768px)";
@@ -63,6 +64,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isChatRoute = useMatch("/chat/:conversationId") !== null;
   const isChatsRoute = useMatch("/chats") !== null;
   const isDesktop = useIsDesktop();
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
 
   const profileQuery = useQuery({
     queryKey: queryKeys.profile,
@@ -101,20 +103,31 @@ export function AppShell({ children }: { children: ReactNode }) {
                 wicket
               </span>
             </Link>
-            <NavLink
-              to="/contacts"
-              aria-label="Contacts"
-              title="Contacts"
-              className={({ isActive }) =>
-                `inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side ${
-                  isActive
-                    ? "bg-wk-raised text-wk-text"
-                    : "text-wk-muted hover:bg-wk-raised/70 hover:text-wk-text"
-                }`
-              }
-            >
-              <ContactsIcon />
-            </NavLink>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="New group"
+                title="New group"
+                onClick={() => setNewGroupOpen(true)}
+                className="inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-wk-muted transition-colors hover:bg-wk-raised/70 hover:text-wk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
+              >
+                <PlusIcon />
+              </button>
+              <NavLink
+                to="/contacts"
+                aria-label="Contacts"
+                title="Contacts"
+                className={({ isActive }) =>
+                  `inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side ${
+                    isActive
+                      ? "bg-wk-raised text-wk-text"
+                      : "text-wk-muted hover:bg-wk-raised/70 hover:text-wk-text"
+                  }`
+                }
+              >
+                <ContactsIcon />
+              </NavLink>
+            </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
@@ -187,6 +200,11 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="mx-auto w-full max-w-3xl">{children}</div>
         )}
       </main>
+
+      <NewGroupDialog
+        open={newGroupOpen}
+        onClose={() => setNewGroupOpen(false)}
+      />
     </div>
   );
 }

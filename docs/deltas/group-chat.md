@@ -264,7 +264,7 @@ Zero new Go or npm dependencies. Reuse `internal/peercrypto`, Connect/gRPC, pure
   - Needs: 2
   - Done when: tests cover `RequestDirectMessage`, `RespondDirectMessage`, `SendDMRequest`, `ListDMRequests`, `RespondDMRequest`, and `SubscribeEvents` (`dm_request_received`, `dm_request_updated`); both servers enforce verified shared group membership; accept promotes `is_contact = 1` and creates DM conversations on both sides; simultaneous mutual requests auto-accept cleanly; decline is silent locally and blocks repeat requests; local contact display names are never overwritten by group snapshots (story 7).
   - Checks: `make gen && make lint && make test`
-- [ ] 5. Calm PWA UI for groups, Members panel, and pending invites/DM requests (MR)
+- [x] 5. Calm PWA UI for groups, Members panel, and pending invites/DM requests (MR)
   - Needs: 3, 4
   - Done when: Vitest tests and production build pass for group chat list items (rounded-square avatars, sender-prefixed previews), collapsible pending group invites and DM requests section, new group dialog, `N members` header, collapsible flat Members panel (Your server first, badges, `Unreachable` hint, on-demand member/admin/leave/DM-request actions), thread sender+domain headers, quiet system events, and inline partial delivery status with retry and per-member details (stories 1-7).
   - Checks: `make gen && make lint && make test && make build`

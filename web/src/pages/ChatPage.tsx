@@ -17,15 +17,21 @@ import {
 } from "react";
 import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
-import { BackIcon, SendIcon } from "../components/Icons";
+import { GroupMembersPanel } from "../components/GroupMembersPanel";
+import { BackIcon, GroupIcon, SendIcon } from "../components/Icons";
 import {
   type ListContactsResponse,
   type ListConversationsResponse,
+  type Message,
   MessageDirection,
   MessageStatus,
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
-import { formatConnectError, formatTimestamp } from "../lib/errors";
+import {
+  formatConnectError,
+  formatServerHost,
+  formatTimestamp,
+} from "../lib/errors";
 import {
   flattenChronologicalMessages,
   formatMessageStatus,
@@ -44,6 +50,115 @@ function isNearBottom(element: HTMLElement): boolean {
   );
 }
 
+function isSameMessageRun(a: Message, b: Message, isGroup: boolean): boolean {
+  if (a.isSystem || b.isSystem) {
+    return false;
+  }
+  if (a.direction !== b.direction) {
+    return false;
+  }
+  if (isGroup && a.direction === MessageDirection.INCOMING) {
+    return a.senderPeerId === b.senderPeerId;
+  }
+  return true;
+}
+
+function formatGroupDeliveryLabel(msg: Message): string | null {
+  const total = msg.deliveredCount + msg.pendingCount + msg.failedCount;
+  if (total === 0) {
+    return formatMessageStatus(msg.status);
+  }
+  if (msg.failedCount > 0) {
+    return `Failed for ${msg.failedCount} ${msg.failedCount === 1 ? "member" : "members"}`;
+  }
+  if (msg.pendingCount > 0) {
+    return `Sending to ${msg.pendingCount} of ${total}`;
+  }
+  return "Delivered";
+}
+
+function MessageDeliveriesDetails({ messageId }: { messageId: string }) {
+  const { client } = useWicketClients();
+  const deliveriesQuery = useQuery({
+    queryKey: queryKeys.messageDeliveries(messageId),
+    queryFn: () => client.getMessageDeliveries({ messageId }),
+  });
+
+  if (deliveriesQuery.isLoading) {
+    return (
+      <p role="status" className="mt-1.5 text-xs text-wk-muted">
+        Loading delivery details…
+      </p>
+    );
+  }
+
+  if (deliveriesQuery.isError) {
+    return (
+      <p role="alert" className="mt-1.5 text-xs text-red-700 dark:text-red-400">
+        {formatConnectError(
+          deliveriesQuery.error,
+          "Could not load delivery details.",
+        )}
+      </p>
+    );
+  }
+
+  const deliveries = deliveriesQuery.data?.deliveries ?? [];
+  if (deliveries.length === 0) {
+    return (
+      <p className="mt-1.5 text-xs text-wk-muted">No recipient details yet.</p>
+    );
+  }
+
+  return (
+    <ul
+      aria-label="Delivery details"
+      className="mt-1.5 w-full max-w-[85%] space-y-1.5 rounded-xl border border-wk-line bg-wk-side px-3 py-2 text-xs sm:max-w-[75%]"
+    >
+      {deliveries.map((delivery) => {
+        const host = formatServerHost(delivery.baseUrl);
+        const statusLabel = formatMessageStatus(delivery.status) ?? "Unknown";
+        const isDeliveryFailed = delivery.status === MessageStatus.FAILED;
+        return (
+          <li key={delivery.peerId} className="space-y-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 truncate text-wk-text">
+                <span className="font-medium">
+                  {delivery.displayName || "Unknown"}
+                </span>
+                {host ? (
+                  <>
+                    {" "}
+                    <span translate="no" className="font-mono text-wk-muted">
+                      {host}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+              <span
+                className={
+                  isDeliveryFailed
+                    ? "shrink-0 font-medium text-red-700 dark:text-red-400"
+                    : delivery.status === MessageStatus.PENDING
+                      ? "shrink-0 font-medium text-amber-700 dark:text-amber-400"
+                      : "shrink-0 font-medium text-wk-accent-text"
+                }
+              >
+                {statusLabel}
+              </span>
+            </div>
+            {delivery.errorMessage ? (
+              <p className="text-red-700 dark:text-red-400">
+                {delivery.errorMessage}
+              </p>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function ChatPage() {
   const { conversationId = "" } = useParams();
   return <ChatThread key={conversationId} conversationId={conversationId} />;
@@ -56,10 +171,14 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [expandedDeliveryIds, setExpandedDeliveryIds] = useState<
+    Record<string, boolean>
+  >({});
 
-  const selectConversationPeer = useCallback(
+  const selectConversation = useCallback(
     (data: ListConversationsResponse) =>
-      data.conversations.find((c) => c.id === conversationId)?.peer,
+      data.conversations.find((c) => c.id === conversationId),
     [conversationId],
   );
 
@@ -69,16 +188,21 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     [conversationId],
   );
 
-  const conversationPeerQuery = useQuery({
+  const conversationQuery = useQuery({
     queryKey: queryKeys.conversations,
     queryFn: () => client.listConversations({}),
-    select: selectConversationPeer,
+    select: selectConversation,
   });
+
+  const conversation = conversationQuery.data;
+  const isGroup = conversation?.kind === "group";
+  const isLeft = isGroup && conversation.leftAtUnixMs > 0n;
 
   const contactPeerQuery = useQuery({
     queryKey: queryKeys.contacts,
     queryFn: () => client.listContacts({}),
     select: selectContactPeer,
+    enabled: !isGroup,
   });
 
   const messagesQuery = useInfiniteQuery({
@@ -99,7 +223,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     enabled: conversationId.length > 0,
   });
 
-  const peer = conversationPeerQuery.data ?? contactPeerQuery.data;
+  const peer = conversation?.peer ?? contactPeerQuery.data;
 
   const messages = useMemo(
     () => flattenChronologicalMessages(messagesQuery.data),
@@ -169,13 +293,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
 
   const retryMutation = useMutation({
     mutationFn: (messageId: string) => client.retryMessage({ messageId }),
-    onSuccess: (resp) => {
+    onSuccess: (resp, messageId) => {
       setRetryError(null);
       if (resp.message) {
         upsertMessageInCache(queryClient, resp.message, {
           allowRetryTransition: true,
         });
       }
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.messageDeliveries(messageId),
+      });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.conversations,
       });
@@ -184,6 +311,13 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       setRetryError(formatConnectError(err, "Could not retry message."));
     },
   });
+
+  const toggleDeliveryDetails = (messageId: string) => {
+    setExpandedDeliveryIds((prev) => ({
+      ...prev,
+      [messageId]: !prev[messageId],
+    }));
+  };
 
   const byteLength = useMemo(() => getUtf8ByteLength(draft), [draft]);
   const isOverLimit = byteLength > MAX_MESSAGE_BYTES;
@@ -261,263 +395,389 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     );
   }
 
-  const peerName = peer ? peer.displayName : "Conversation";
+  const title = isGroup
+    ? conversation.name || "Untitled group"
+    : peer
+      ? peer.displayName
+      : "Conversation";
+  const groupSubtitle = isGroup
+    ? `${conversation.memberCount} ${conversation.memberCount === 1 ? "member" : "members"}`
+    : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-wk-bg">
-      <header className="flex shrink-0 items-center gap-3 border-b border-wk-line bg-wk-bg px-3 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 md:px-6 md:py-3">
-        <Link
-          to="/chats"
-          aria-label="Back to chats"
-          className="inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg md:hidden"
-        >
-          <BackIcon />
-        </Link>
-        <Avatar name={peerName} size="md" />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-semibold tracking-tight text-wk-text">
-            {peerName}
-          </h1>
-          {peer?.baseUrl ? (
-            <p
-              translate="no"
-              className="truncate font-mono text-xs text-wk-muted"
-            >
-              {peer.baseUrl}
-            </p>
-          ) : null}
-        </div>
-      </header>
-
-      <div
-        onScroll={handleMessageScroll}
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-4 md:px-6"
-      >
-        {messages.length > 0 && messagesQuery.isFetchNextPageError ? (
-          <div
-            role="alert"
-            className="mx-auto mb-3 flex w-full max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-wk-bg">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-wk-bg">
+        <header className="flex shrink-0 items-center gap-3 border-b border-wk-line bg-wk-bg px-3 pt-[calc(0.625rem+env(safe-area-inset-top))] pb-2.5 md:px-6 md:py-3">
+          <Link
+            to="/chats"
+            aria-label="Back to chats"
+            className="inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-xl text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg md:hidden"
           >
-            <span>
-              {formatConnectError(
-                messagesQuery.error,
-                "Could not load earlier messages.",
-              )}
-            </span>
+            <BackIcon />
+          </Link>
+          <Avatar name={title} size="md" shape={isGroup ? "group" : "circle"} />
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-base font-semibold tracking-tight text-wk-text">
+              {title}
+            </h1>
+            {isGroup && groupSubtitle ? (
+              <p className="truncate text-xs text-wk-muted">{groupSubtitle}</p>
+            ) : peer?.baseUrl ? (
+              <p
+                translate="no"
+                className="truncate font-mono text-xs text-wk-muted"
+              >
+                {peer.baseUrl}
+              </p>
+            ) : null}
+          </div>
+          {isGroup ? (
             <button
               type="button"
-              onClick={() => void messagesQuery.fetchNextPage()}
-              disabled={messagesQuery.isFetchingNextPage}
-              className="inline-flex min-h-11 items-center justify-center rounded-xl bg-red-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:focus-visible:ring-red-400"
+              aria-expanded={membersOpen}
+              aria-controls="group-members-panel"
+              onClick={() => setMembersOpen((prev) => !prev)}
+              className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-wk-line px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg ${
+                membersOpen
+                  ? "bg-wk-raised text-wk-text"
+                  : "bg-wk-bg text-wk-text hover:bg-wk-raised/70"
+              }`}
             >
-              Try again
+              <GroupIcon className="h-4 w-4" />
+              <span>Members</span>
             </button>
-          </div>
-        ) : messagesQuery.hasNextPage ? (
-          <div className="mx-auto mb-3 flex w-full max-w-3xl justify-center">
-            <button
-              type="button"
-              onClick={() => void messagesQuery.fetchNextPage()}
-              disabled={messagesQuery.isFetchingNextPage}
-              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
-            >
-              {messagesQuery.isFetchingNextPage
-                ? "Loading earlier messages…"
-                : "Load earlier messages"}
-            </button>
-          </div>
-        ) : null}
+          ) : null}
+        </header>
 
         <div
-          role="log"
-          aria-live="polite"
-          aria-label="Messages"
-          className="mx-auto mt-auto flex w-full max-w-3xl flex-col"
+          onScroll={handleMessageScroll}
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-4 md:px-6"
         >
-          {messagesQuery.isLoading ? (
-            <p role="status" className="py-8 text-center text-sm text-wk-muted">
-              Loading messages…
-            </p>
-          ) : messagesQuery.isError && messages.length === 0 ? (
+          {messages.length > 0 && messagesQuery.isFetchNextPageError ? (
             <div
               role="alert"
-              className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+              className="mx-auto mb-3 flex w-full max-w-3xl flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
             >
-              <p>
+              <span>
                 {formatConnectError(
                   messagesQuery.error,
-                  "Could not load messages.",
+                  "Could not load earlier messages.",
                 )}
-              </p>
+              </span>
               <button
                 type="button"
-                onClick={() => void messagesQuery.refetch()}
-                className="mt-3 inline-flex min-h-11 items-center justify-center rounded-xl bg-red-700 px-4 py-2 text-xs font-semibold text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg dark:focus-visible:ring-red-400"
+                onClick={() => void messagesQuery.fetchNextPage()}
+                disabled={messagesQuery.isFetchingNextPage}
+                className="inline-flex min-h-11 items-center justify-center rounded-xl bg-red-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:focus-visible:ring-red-400"
               >
                 Try again
               </button>
             </div>
-          ) : messages.length === 0 ? (
-            <p className="py-8 text-center text-sm text-wk-muted">
-              No messages yet. Send a message to start the conversation.
-            </p>
-          ) : (
-            <ol className="flex flex-col">
-              {messages.map((msg, index) => {
-                const prevMsg = messages[index - 1];
-                const nextMsg = messages[index + 1];
-                const isFirstInRun =
-                  !prevMsg || prevMsg.direction !== msg.direction;
-                const isLastInRun =
-                  !nextMsg || nextMsg.direction !== msg.direction;
-                const isOutgoing = msg.direction === MessageDirection.OUTGOING;
-                const statusLabel = isOutgoing
-                  ? formatMessageStatus(msg.status)
-                  : null;
-                const isFailed =
-                  isOutgoing && msg.status === MessageStatus.FAILED;
-                const isPending =
-                  isOutgoing && msg.status === MessageStatus.PENDING;
-                const isRetrying =
-                  retryMutation.isPending && retryMutation.variables === msg.id;
-                const showStatus =
-                  Boolean(statusLabel) &&
-                  (isLastInRun ||
+          ) : messagesQuery.hasNextPage ? (
+            <div className="mx-auto mb-3 flex w-full max-w-3xl justify-center">
+              <button
+                type="button"
+                onClick={() => void messagesQuery.fetchNextPage()}
+                disabled={messagesQuery.isFetchingNextPage}
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
+              >
+                {messagesQuery.isFetchingNextPage
+                  ? "Loading earlier messages…"
+                  : "Load earlier messages"}
+              </button>
+            </div>
+          ) : null}
+
+          <div
+            role="log"
+            aria-live="polite"
+            aria-label="Messages"
+            className="mx-auto mt-auto flex w-full max-w-3xl flex-col"
+          >
+            {messagesQuery.isLoading ? (
+              <p
+                role="status"
+                className="py-8 text-center text-sm text-wk-muted"
+              >
+                Loading messages…
+              </p>
+            ) : messagesQuery.isError && messages.length === 0 ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+              >
+                <p>
+                  {formatConnectError(
+                    messagesQuery.error,
+                    "Could not load messages.",
+                  )}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void messagesQuery.refetch()}
+                  className="mt-3 inline-flex min-h-11 items-center justify-center rounded-xl bg-red-700 px-4 py-2 text-xs font-semibold text-white hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg dark:focus-visible:ring-red-400"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : messages.length === 0 ? (
+              <p className="py-8 text-center text-sm text-wk-muted">
+                No messages yet. Send a message to start the conversation.
+              </p>
+            ) : (
+              <ol className="flex flex-col">
+                {messages.map((msg, index) => {
+                  if (msg.isSystem) {
+                    return (
+                      <li
+                        key={msg.id}
+                        className="message-item my-2.5 flex justify-center"
+                      >
+                        <p className="rounded-full bg-wk-raised/60 px-3 py-1 text-center text-xs text-wk-muted">
+                          {msg.body}
+                        </p>
+                      </li>
+                    );
+                  }
+
+                  const prevMsg = messages[index - 1];
+                  const nextMsg = messages[index + 1];
+                  const isFirstInRun =
+                    !prevMsg || !isSameMessageRun(prevMsg, msg, isGroup);
+                  const isLastInRun =
+                    !nextMsg || !isSameMessageRun(msg, nextMsg, isGroup);
+                  const isOutgoing =
+                    msg.direction === MessageDirection.OUTGOING;
+                  const deliveryTotal =
+                    msg.deliveredCount + msg.pendingCount + msg.failedCount;
+                  const hasGroupCounts = isGroup && deliveryTotal > 0;
+                  const statusLabel = isOutgoing
+                    ? isGroup
+                      ? formatGroupDeliveryLabel(msg)
+                      : formatMessageStatus(msg.status)
+                    : null;
+                  const isFailed =
+                    isOutgoing &&
+                    (msg.status === MessageStatus.FAILED ||
+                      (isGroup && msg.failedCount > 0));
+                  const isPending =
+                    isOutgoing &&
+                    !isFailed &&
+                    (msg.status === MessageStatus.PENDING ||
+                      (isGroup && msg.pendingCount > 0));
+                  const isRetrying =
+                    retryMutation.isPending &&
+                    retryMutation.variables === msg.id;
+                  const showDeliveryDetailsToggle =
+                    isOutgoing && isGroup && (hasGroupCounts || isFailed);
+                  const deliveryDetailsExpanded = Boolean(
+                    expandedDeliveryIds[msg.id],
+                  );
+                  const showStatus =
+                    Boolean(statusLabel) &&
+                    (isLastInRun ||
+                      isFailed ||
+                      isPending ||
+                      nextMsg?.status !== msg.status ||
+                      nextMsg?.deliveredCount !== msg.deliveredCount ||
+                      nextMsg?.pendingCount !== msg.pendingCount ||
+                      nextMsg?.failedCount !== msg.failedCount);
+                  const showMetaRow =
+                    isLastInRun ||
+                    showStatus ||
                     isFailed ||
-                    isPending ||
-                    nextMsg?.status !== msg.status);
-                const showMetaRow = isLastInRun || showStatus || isFailed;
+                    showDeliveryDetailsToggle;
 
-                const spacingClass =
-                  index === 0 ? "" : isFirstInRun ? "mt-3" : "mt-0.5";
-                const tailClass = isLastInRun
-                  ? isOutgoing
-                    ? "rounded-br-[var(--wk-radius-bubble-tail)]"
-                    : "rounded-bl-[var(--wk-radius-bubble-tail)]"
-                  : "";
+                  const senderHost = formatServerHost(msg.senderBaseUrl);
+                  const showSenderHeader =
+                    isGroup && !isOutgoing && isFirstInRun;
 
-                return (
-                  <li
-                    key={msg.id}
-                    className={`message-item flex flex-col ${spacingClass} ${isOutgoing ? "items-end" : "items-start"}`}
-                  >
-                    <div
-                      className={`max-w-[85%] rounded-[var(--wk-radius-bubble)] px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${tailClass} ${
-                        isOutgoing
-                          ? "bg-wk-own text-wk-own-text"
-                          : "bg-wk-raised text-wk-text"
-                      }`}
+                  const spacingClass =
+                    index === 0 ? "" : isFirstInRun ? "mt-3" : "mt-0.5";
+                  const tailClass = isLastInRun
+                    ? isOutgoing
+                      ? "rounded-br-[var(--wk-radius-bubble-tail)]"
+                      : "rounded-bl-[var(--wk-radius-bubble-tail)]"
+                    : "";
+
+                  return (
+                    <li
+                      key={msg.id}
+                      className={`message-item flex flex-col ${spacingClass} ${isOutgoing ? "items-end" : "items-start"}`}
                     >
-                      <p className="whitespace-pre-wrap break-words">
-                        {msg.body}
-                      </p>
-                    </div>
+                      {showSenderHeader ? (
+                        <div className="mb-1 flex max-w-[85%] flex-wrap items-baseline gap-1.5 text-xs">
+                          <span className="font-medium text-wk-text">
+                            {msg.senderDisplayName || "Unknown"}
+                          </span>
+                          {senderHost ? (
+                            <span
+                              translate="no"
+                              className="font-mono text-wk-muted"
+                            >
+                              {senderHost}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
 
-                    {showMetaRow ? (
                       <div
-                        className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-wk-muted ${
-                          isOutgoing ? "justify-end" : ""
+                        className={`max-w-[85%] rounded-[var(--wk-radius-bubble)] px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${tailClass} ${
+                          isOutgoing
+                            ? "bg-wk-own text-wk-own-text"
+                            : "bg-wk-raised text-wk-text"
                         }`}
                       >
-                        {isLastInRun ? (
-                          <span className="tabular-nums">
-                            {formatTimestamp(msg.createdAtUnixMs)}
-                          </span>
-                        ) : null}
-                        {showStatus && statusLabel ? (
-                          <span
-                            className={
-                              isFailed
-                                ? "font-medium text-red-700 dark:text-red-400"
-                                : isPending
-                                  ? "font-medium text-amber-700 dark:text-amber-400"
-                                  : "font-medium text-wk-accent-text"
-                            }
-                          >
-                            {statusLabel}
-                          </span>
-                        ) : null}
-                        {isFailed ? (
-                          <button
-                            type="button"
-                            onClick={() => retryMutation.mutate(msg.id)}
-                            disabled={retryMutation.isPending}
-                            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 px-3 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50 dark:focus-visible:ring-red-400"
-                          >
-                            {isRetrying ? "Retrying…" : "Retry"}
-                          </button>
-                        ) : null}
+                        <p className="whitespace-pre-wrap break-words">
+                          {msg.body}
+                        </p>
                       </div>
-                    ) : null}
 
-                    {isFailed && msg.errorMessage ? (
-                      <p className="mt-0.5 max-w-[85%] text-right text-xs text-red-700 dark:text-red-400">
-                        {msg.errorMessage}
-                      </p>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ol>
-          )}
+                      {showMetaRow ? (
+                        <div
+                          className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-wk-muted ${
+                            isOutgoing ? "justify-end" : ""
+                          }`}
+                        >
+                          {isLastInRun ? (
+                            <span className="tabular-nums">
+                              {formatTimestamp(msg.createdAtUnixMs)}
+                            </span>
+                          ) : null}
+                          {showStatus && statusLabel ? (
+                            <span
+                              className={
+                                isFailed
+                                  ? "font-medium text-red-700 dark:text-red-400"
+                                  : isPending
+                                    ? "font-medium text-amber-700 dark:text-amber-400"
+                                    : "font-medium text-wk-accent-text"
+                              }
+                            >
+                              {statusLabel}
+                            </span>
+                          ) : null}
+                          {isFailed && !isLeft ? (
+                            <button
+                              type="button"
+                              onClick={() => retryMutation.mutate(msg.id)}
+                              disabled={retryMutation.isPending}
+                              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 px-3 py-1 text-xs font-semibold text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50 dark:focus-visible:ring-red-400"
+                            >
+                              {isRetrying ? "Retrying…" : "Retry"}
+                            </button>
+                          ) : null}
+                          {showDeliveryDetailsToggle ? (
+                            <button
+                              type="button"
+                              aria-expanded={deliveryDetailsExpanded}
+                              onClick={() => toggleDeliveryDetails(msg.id)}
+                              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
+                            >
+                              {deliveryDetailsExpanded
+                                ? "Hide details"
+                                : "Details"}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {showDeliveryDetailsToggle && deliveryDetailsExpanded ? (
+                        <MessageDeliveriesDetails messageId={msg.id} />
+                      ) : null}
+
+                      {isFailed && msg.errorMessage && !isGroup ? (
+                        <p className="mt-0.5 max-w-[85%] text-right text-xs text-red-700 dark:text-red-400">
+                          {msg.errorMessage}
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </div>
+
+          <div ref={bottomRef} />
         </div>
 
-        <div ref={bottomRef} />
+        <footer className="shrink-0 border-t border-wk-line bg-wk-bg px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:px-6">
+          <div className="mx-auto w-full max-w-3xl">
+            {isLeft ? (
+              <p
+                role="status"
+                className="rounded-xl border border-wk-line bg-wk-side px-4 py-3 text-center text-sm text-wk-muted"
+              >
+                You left this group. History is read-only.
+              </p>
+            ) : (
+              <>
+                {retryError ? (
+                  <div
+                    role="alert"
+                    className="mb-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+                  >
+                    {retryError}
+                  </div>
+                ) : null}
+
+                {isOverLimit || sendError ? (
+                  <div
+                    role="alert"
+                    className="mb-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+                  >
+                    {isOverLimit
+                      ? "Message exceeds the 64 KB limit."
+                      : sendError}
+                  </div>
+                ) : null}
+
+                <form
+                  onSubmit={handleSubmit}
+                  className="flex items-end gap-2"
+                  noValidate
+                >
+                  <textarea
+                    name="message"
+                    autoComplete="off"
+                    aria-label="Message"
+                    rows={2}
+                    value={draft}
+                    onChange={(e) => {
+                      setDraft(e.target.value);
+                      if (sendError) {
+                        setSendError(null);
+                      }
+                    }}
+                    onKeyDown={handleKeyDown}
+                    disabled={sendMutation.isPending}
+                    placeholder="Write a message…"
+                    className="min-h-11 flex-1 resize-none rounded-xl border border-wk-line bg-wk-side px-3.5 py-2.5 text-sm text-wk-text placeholder:text-wk-muted focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
+                  />
+                  <button
+                    type="submit"
+                    disabled={
+                      sendMutation.isPending || draft.trim().length === 0
+                    }
+                    className="inline-flex h-11 min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-wk-own px-4 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
+                  >
+                    <SendIcon className="h-4 w-4" />
+                    <span>{sendMutation.isPending ? "Sending…" : "Send"}</span>
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        </footer>
       </div>
 
-      <footer className="shrink-0 border-t border-wk-line bg-wk-bg px-3 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:px-6">
-        <div className="mx-auto w-full max-w-3xl">
-          {retryError ? (
-            <div
-              role="alert"
-              className="mb-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
-            >
-              {retryError}
-            </div>
-          ) : null}
-
-          {isOverLimit || sendError ? (
-            <div
-              role="alert"
-              className="mb-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
-            >
-              {isOverLimit ? "Message exceeds the 64 KB limit." : sendError}
-            </div>
-          ) : null}
-
-          <form
-            onSubmit={handleSubmit}
-            className="flex items-end gap-2"
-            noValidate
-          >
-            <textarea
-              name="message"
-              autoComplete="off"
-              aria-label="Message"
-              rows={2}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                if (sendError) {
-                  setSendError(null);
-                }
-              }}
-              onKeyDown={handleKeyDown}
-              disabled={sendMutation.isPending}
-              placeholder="Write a message…"
-              className="min-h-11 flex-1 resize-none rounded-xl border border-wk-line bg-wk-side px-3.5 py-2.5 text-sm text-wk-text placeholder:text-wk-muted focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              disabled={sendMutation.isPending || draft.trim().length === 0}
-              className="inline-flex h-11 min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-wk-own px-4 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
-            >
-              <SendIcon className="h-4 w-4" />
-              <span>{sendMutation.isPending ? "Sending…" : "Send"}</span>
-            </button>
-          </form>
-        </div>
-      </footer>
+      {isGroup && conversation ? (
+        <GroupMembersPanel
+          conversation={conversation}
+          open={membersOpen}
+          onClose={() => setMembersOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

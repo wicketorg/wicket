@@ -28,8 +28,15 @@ export const queryKeys = {
   invites: ["invites"] as const,
   contacts: ["contacts"] as const,
   conversations: ["conversations"] as const,
+  groupMembersRoot: ["groupMembers"] as const,
+  groupMembers: (conversationId: string) =>
+    ["groupMembers", conversationId] as const,
+  groupInvites: ["groupInvites"] as const,
+  dmRequests: ["dmRequests"] as const,
   messagesRoot: ["messages"] as const,
   messages: (conversationId: string) => ["messages", conversationId] as const,
+  messageDeliveries: (messageId: string) =>
+    ["messageDeliveries", messageId] as const,
 };
 
 export function createWicketClients(baseUrl = "/"): WicketClients {

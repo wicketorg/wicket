@@ -261,4 +261,85 @@ describe("ChatsPage", () => {
       expect.objectContaining({ conversationId: "conv-alice", beforeId: "" }),
     );
   });
+
+  it("renders group conversations with rounded-square avatars and sender-prefixed previews", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-1",
+            kind: "group",
+            name: "Weekend Crew",
+            memberCount: 3,
+            ownRole: "admin",
+            lastMessage: create(MessageSchema, {
+              id: "msg-1",
+              conversationId: "grp-1",
+              direction: MessageDirection.INCOMING,
+              senderDisplayName: "Priya",
+              body: "Bringing snacks",
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000300000n,
+            }),
+            updatedAtUnixMs: 1700000300000n,
+          }),
+          create(ConversationSchema, {
+            id: "grp-2",
+            kind: "group",
+            name: "Book Club",
+            memberCount: 4,
+            lastMessage: create(MessageSchema, {
+              id: "msg-2",
+              conversationId: "grp-2",
+              direction: MessageDirection.OUTGOING,
+              body: "See you Thursday",
+              status: MessageStatus.PENDING,
+              deliveredCount: 1,
+              pendingCount: 1,
+              failedCount: 1,
+              createdAtUnixMs: 1700000200000n,
+            }),
+            updatedAtUnixMs: 1700000200000n,
+          }),
+          create(ConversationSchema, {
+            id: "grp-3",
+            kind: "group",
+            name: "Running",
+            memberCount: 2,
+            lastMessage: create(MessageSchema, {
+              id: "msg-3",
+              conversationId: "grp-3",
+              direction: MessageDirection.INCOMING,
+              isSystem: true,
+              body: "Priya joined",
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000100000n,
+            }),
+            updatedAtUnixMs: 1700000100000n,
+          }),
+        ],
+      }),
+    );
+
+    renderApp(clients, "/chats");
+
+    const grp1Link = await screen.findByRole("link", { name: /weekend crew/i });
+    expect(
+      within(grp1Link).getByText("Priya: Bringing snacks"),
+    ).toBeInTheDocument();
+    expect(grp1Link.querySelector("[aria-hidden='true']")).toHaveClass(
+      "rounded-[12px]",
+    );
+
+    const grp2Link = screen.getByRole("link", { name: /book club/i });
+    expect(
+      within(grp2Link).getByText("You: See you Thursday"),
+    ).toBeInTheDocument();
+    expect(within(grp2Link).getByText("Failed")).toBeInTheDocument();
+
+    const grp3Link = screen.getByRole("link", { name: /running/i });
+    expect(within(grp3Link).getByText("Priya joined")).toBeInTheDocument();
+  });
 });

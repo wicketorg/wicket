@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
@@ -8,10 +9,18 @@ import {
   ContactRemovedSchema,
   ContactSchema,
   ConversationSchema,
+  DMRequestReceivedSchema,
+  DMRequestSchema,
+  DMRequestUpdatedSchema,
+  GroupInviteReceivedSchema,
+  GroupInviteSchema,
+  GroupInviteUpdatedSchema,
+  GroupUpdatedSchema,
   ListContactsResponseSchema,
   ListConversationsResponseSchema,
   ListMessagesResponseSchema,
   MessageCreatedSchema,
+  MessageDeliveryChangedSchema,
   MessageDirection,
   MessageSchema,
   MessageStatus,
@@ -20,6 +29,8 @@ import {
   SubscribeEventsResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import { createMockClients, renderApp } from "../test/mockClients";
+import { queryKeys } from "./api";
+import { applyEventToCache } from "./events";
 
 interface ControlledStream {
   afterEventId: bigint;
@@ -623,5 +634,212 @@ describe("useEventStream live updates", () => {
     ).toBeInTheDocument();
     expect(streams).toHaveLength(1);
     expect(waitSpy).not.toHaveBeenCalled();
+  });
+
+  it("resyncs groupInvites and dmRequests on reconnect after cursor reset", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const waitSpy = vi.fn(async () => undefined);
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 0,
+      wait: waitSpy,
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+    const initialGroupInviteCalls = client.listGroupInvites.mock.calls.length;
+    const initialDMRequestCalls = client.listDMRequests.mock.calls.length;
+
+    act(() => {
+      streams[0]?.fail(
+        new ConnectError("cursor expired", Code.FailedPrecondition),
+      );
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(client.listGroupInvites.mock.calls.length).toBeGreaterThan(
+        initialGroupInviteCalls,
+      );
+      expect(client.listDMRequests.mock.calls.length).toBeGreaterThan(
+        initialDMRequestCalls,
+      );
+    });
+  });
+});
+
+describe("applyEventToCache group and DM request events", () => {
+  it("invalidates relevant queries for groupUpdated, invites, DM requests, and delivery updates", () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 1n,
+        event: {
+          case: "groupUpdated",
+          value: create(GroupUpdatedSchema, {
+            conversation: create(ConversationSchema, {
+              id: "grp-1",
+              kind: "group",
+              name: "Trip",
+            }),
+          }),
+        },
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.conversations,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.groupMembers("grp-1"),
+    });
+
+    invalidateSpy.mockClear();
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 2n,
+        event: {
+          case: "groupInviteReceived",
+          value: create(GroupInviteReceivedSchema, {
+            invite: create(GroupInviteSchema, { inviteId: "inv-1" }),
+          }),
+        },
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.groupInvites,
+    });
+
+    invalidateSpy.mockClear();
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 3n,
+        event: {
+          case: "groupInviteUpdated",
+          value: create(GroupInviteUpdatedSchema, {
+            invite: create(GroupInviteSchema, { inviteId: "inv-1" }),
+          }),
+        },
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.groupInvites,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.conversations,
+    });
+
+    invalidateSpy.mockClear();
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 4n,
+        event: {
+          case: "dmRequestReceived",
+          value: create(DMRequestReceivedSchema, {
+            request: create(DMRequestSchema, { requestId: "req-1" }),
+          }),
+        },
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.dmRequests,
+    });
+
+    invalidateSpy.mockClear();
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 5n,
+        event: {
+          case: "dmRequestUpdated",
+          value: create(DMRequestUpdatedSchema, {
+            request: create(DMRequestSchema, { requestId: "req-1" }),
+          }),
+        },
+      }),
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.dmRequests,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.contacts,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.conversations,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.groupMembersRoot,
+    });
+
+    invalidateSpy.mockClear();
+    queryClient.setQueryData(queryKeys.messages("grp-1"), {
+      pages: [
+        create(ListMessagesResponseSchema, {
+          messages: [
+            create(MessageSchema, {
+              id: "msg-1",
+              conversationId: "grp-1",
+              direction: MessageDirection.OUTGOING,
+              status: MessageStatus.PENDING,
+              deliveredCount: 0,
+              pendingCount: 2,
+              failedCount: 0,
+            }),
+          ],
+          hasMore: false,
+        }),
+      ],
+      pageParams: [""],
+    });
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 6n,
+        event: {
+          case: "messageDeliveryChanged",
+          value: create(MessageDeliveryChangedSchema, {
+            messageId: "msg-1",
+            conversationId: "grp-1",
+            status: MessageStatus.SENT,
+            deliveredCount: 2,
+            pendingCount: 0,
+            failedCount: 0,
+          }),
+        },
+      }),
+    );
+    const updatedMessages = queryClient.getQueryData<{
+      pages: Array<{
+        messages: Array<{ deliveredCount: number; status: MessageStatus }>;
+      }>;
+    }>(queryKeys.messages("grp-1"));
+    expect(updatedMessages?.pages[0]?.messages[0]?.status).toBe(
+      MessageStatus.SENT,
+    );
+    expect(updatedMessages?.pages[0]?.messages[0]?.deliveredCount).toBe(2);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.groupMembers("grp-1"),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.messageDeliveries("msg-1"),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.conversations,
+    });
   });
 });

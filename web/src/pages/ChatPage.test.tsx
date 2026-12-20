@@ -15,8 +15,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ContactSchema,
   ConversationSchema,
+  GetMessageDeliveriesResponseSchema,
   ListConversationsResponseSchema,
   ListMessagesResponseSchema,
+  MessageDeliverySchema,
   MessageDirection,
   MessageSchema,
   MessageStatus,
@@ -835,5 +837,242 @@ describe("ChatPage", () => {
       "rounded-br-[var(--wk-radius-bubble-tail)]",
     );
     expect(within(outLast).getByText(formatTimestamp(ts4))).toBeInTheDocument();
+  });
+
+  it("renders group header, Members toggle, system events, sender runs, and partial delivery details", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-1",
+            kind: "group",
+            name: "Weekend Crew",
+            ownRole: "admin",
+            memberCount: 4,
+            updatedAtUnixMs: 1700000400000n,
+          }),
+        ],
+      }),
+    );
+
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-out-delivered",
+            conversationId: "grp-1",
+            direction: MessageDirection.OUTGOING,
+            body: "All set!",
+            status: MessageStatus.SENT,
+            deliveredCount: 3,
+            pendingCount: 0,
+            failedCount: 0,
+            createdAtUnixMs: 1700000500000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-out-partial",
+            conversationId: "grp-1",
+            direction: MessageDirection.OUTGOING,
+            body: "Heading out now",
+            status: MessageStatus.PENDING,
+            deliveredCount: 1,
+            pendingCount: 1,
+            failedCount: 1,
+            createdAtUnixMs: 1700000400000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-out-sending",
+            conversationId: "grp-1",
+            direction: MessageDirection.OUTGOING,
+            body: "On my way",
+            status: MessageStatus.PENDING,
+            deliveredCount: 1,
+            pendingCount: 2,
+            failedCount: 0,
+            createdAtUnixMs: 1700000350000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-priya-3",
+            conversationId: "grp-1",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya",
+            senderDisplayName: "Priya Nair",
+            senderBaseUrl: "https://priya.example.com",
+            body: "After system event",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000300000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-sys",
+            conversationId: "grp-1",
+            direction: MessageDirection.INCOMING,
+            isSystem: true,
+            body: "Sam Okafor joined",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000250000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-priya-2",
+            conversationId: "grp-1",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya",
+            senderDisplayName: "Priya Nair",
+            senderBaseUrl: "https://priya.example.com",
+            body: "Second from Priya",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000200000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-priya-1",
+            conversationId: "grp-1",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya",
+            senderDisplayName: "Priya Nair",
+            senderBaseUrl: "https://priya.example.com",
+            body: "First from Priya",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000100000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    client.getMessageDeliveries.mockResolvedValue(
+      create(GetMessageDeliveriesResponseSchema, {
+        deliveries: [
+          create(MessageDeliverySchema, {
+            peerId: "peer-sam",
+            displayName: "Sam Okafor",
+            baseUrl: "https://sam.example.com",
+            status: MessageStatus.FAILED,
+            errorMessage: "Server unreachable",
+          }),
+        ],
+      }),
+    );
+
+    client.retryMessage.mockResolvedValue(
+      create(RetryMessageResponseSchema, {
+        message: create(MessageSchema, {
+          id: "msg-out-partial",
+          conversationId: "grp-1",
+          direction: MessageDirection.OUTGOING,
+          body: "Heading out now",
+          status: MessageStatus.PENDING,
+          deliveredCount: 1,
+          pendingCount: 2,
+          failedCount: 0,
+          createdAtUnixMs: 1700000400000n,
+        }),
+      }),
+    );
+
+    renderApp(clients, "/chat/grp-1");
+
+    expect(
+      await screen.findByRole("heading", { name: "Weekend Crew" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("4 members")).toBeInTheDocument();
+
+    // Members panel starts collapsed
+    const membersBtn = screen.getByRole("button", { name: "Members" });
+    expect(membersBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(membersBtn);
+    expect(membersBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      await screen.findByRole("complementary", { name: "Members" }),
+    ).toBeInTheDocument();
+    await user.click(membersBtn);
+    expect(membersBtn).toHaveAttribute("aria-expanded", "false");
+
+    // System message rendered quietly and breaks sender run
+    expect(screen.getByText("Sam Okafor joined")).toBeInTheDocument();
+    // Sender header appears twice: once for first Priya run, once after system message
+    expect(screen.getAllByText("Priya Nair")).toHaveLength(2);
+    expect(screen.getAllByText("priya.example.com")).toHaveLength(2);
+
+    // Partial delivery labels
+    expect(screen.getByText("Sending to 2 of 3")).toBeInTheDocument();
+    expect(screen.getByText("Failed for 1 member")).toBeInTheDocument();
+    expect(screen.getByText("Delivered")).toBeInTheDocument();
+
+    // Expand delivery details for partial failure message
+    const partialItem = screen
+      .getByText("Heading out now")
+      .closest("li") as HTMLElement;
+    await user.click(
+      within(partialItem).getByRole("button", { name: "Details" }),
+    );
+    expect(client.getMessageDeliveries).toHaveBeenCalledWith({
+      messageId: "msg-out-partial",
+    });
+    expect(
+      await within(partialItem).findByText("Server unreachable"),
+    ).toBeInTheDocument();
+    expect(
+      within(partialItem).getByText("sam.example.com"),
+    ).toBeInTheDocument();
+
+    // Retry button works even while pendingCount > 0
+    await user.click(
+      within(partialItem).getByRole("button", { name: "Retry" }),
+    );
+    expect(client.retryMessage).toHaveBeenCalledWith({
+      messageId: "msg-out-partial",
+    });
+  });
+
+  it("shows a calm read-only notice and hides Retry when the user has left the group", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-left",
+            kind: "group",
+            name: "Old Group",
+            memberCount: 2,
+            leftAtUnixMs: 1700000900000n,
+            updatedAtUnixMs: 1700000900000n,
+          }),
+        ],
+      }),
+    );
+
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-left-failed",
+            conversationId: "grp-left",
+            direction: MessageDirection.OUTGOING,
+            body: "Old unsent message",
+            status: MessageStatus.FAILED,
+            failedCount: 1,
+            createdAtUnixMs: 1700000800000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/grp-left");
+
+    expect(
+      await screen.findByText("You left this group. History is read-only."),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Old unsent message")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Retry" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Send" }),
+    ).not.toBeInTheDocument();
   });
 });
