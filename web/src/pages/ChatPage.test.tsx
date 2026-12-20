@@ -1000,12 +1000,32 @@ describe("ChatPage", () => {
     expect(screen.getByText("Failed for 1 member")).toBeInTheDocument();
     expect(screen.getByText("Delivered")).toBeInTheDocument();
 
-    // Expand delivery details for partial failure message
-    const partialItem = screen
-      .getByText("Heading out now")
-      .closest("li") as HTMLElement;
+    // No obtrusive inline Details buttons on outgoing group messages
+    expect(
+      screen.queryByRole("button", { name: "Details" }),
+    ).not.toBeInTheDocument();
+
+    // Right-click opens message menu and Escape closes it
+    const deliveredBubble = screen.getByText("All set!");
+    const deliveredItem = deliveredBubble.closest("li") as HTMLElement;
+    await user.pointer({ keys: "[MouseRight]", target: deliveredBubble });
+    expect(
+      within(deliveredItem).getByRole("menu", { name: "Message actions" }),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(
+      within(deliveredItem).queryByRole("menu", { name: "Message actions" }),
+    ).not.toBeInTheDocument();
+
+    // Expand delivery details via message context menu (double-click)
+    const partialBubble = screen.getByText("Heading out now");
+    const partialItem = partialBubble.closest("li") as HTMLElement;
+    await user.dblClick(partialBubble);
+    const menu = within(partialItem).getByRole("menu", {
+      name: "Message actions",
+    });
     await user.click(
-      within(partialItem).getByRole("button", { name: "Details" }),
+      within(menu).getByRole("menuitem", { name: "Delivery details" }),
     );
     expect(client.getMessageDeliveries).toHaveBeenCalledWith({
       messageId: "msg-out-partial",
@@ -1016,6 +1036,12 @@ describe("ChatPage", () => {
     expect(
       within(partialItem).getByText("sam.example.com"),
     ).toBeInTheDocument();
+
+    // Hide delivery details inline
+    await user.click(within(partialItem).getByRole("button", { name: "Hide" }));
+    expect(
+      within(partialItem).queryByText("Server unreachable"),
+    ).not.toBeInTheDocument();
 
     // Retry button works even while pendingCount > 0
     await user.click(

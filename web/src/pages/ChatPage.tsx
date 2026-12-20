@@ -8,6 +8,8 @@ import {
 import {
   type FormEvent,
   type KeyboardEvent,
+  type MouseEvent,
+  type TouchEvent,
   type UIEvent,
   useCallback,
   useEffect,
@@ -42,6 +44,7 @@ import {
 } from "../lib/messages";
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
+const DOUBLE_TAP_WINDOW_MS = 300;
 
 function isNearBottom(element: HTMLElement): boolean {
   return (
@@ -77,85 +80,93 @@ function formatGroupDeliveryLabel(msg: Message): string | null {
   return "Delivered";
 }
 
-function MessageDeliveriesDetails({ messageId }: { messageId: string }) {
+function MessageDeliveriesDetails({
+  messageId,
+  onClose,
+}: {
+  messageId: string;
+  onClose: () => void;
+}) {
   const { client } = useWicketClients();
   const deliveriesQuery = useQuery({
     queryKey: queryKeys.messageDeliveries(messageId),
     queryFn: () => client.getMessageDeliveries({ messageId }),
   });
 
-  if (deliveriesQuery.isLoading) {
-    return (
-      <p role="status" className="mt-1.5 text-xs text-wk-muted">
-        Loading delivery details…
-      </p>
-    );
-  }
-
-  if (deliveriesQuery.isError) {
-    return (
-      <p role="alert" className="mt-1.5 text-xs text-red-700 dark:text-red-400">
-        {formatConnectError(
-          deliveriesQuery.error,
-          "Could not load delivery details.",
-        )}
-      </p>
-    );
-  }
-
-  const deliveries = deliveriesQuery.data?.deliveries ?? [];
-  if (deliveries.length === 0) {
-    return (
-      <p className="mt-1.5 text-xs text-wk-muted">No recipient details yet.</p>
-    );
-  }
-
   return (
-    <ul
-      aria-label="Delivery details"
-      className="mt-1.5 w-full max-w-[85%] space-y-1.5 rounded-xl border border-wk-line bg-wk-side px-3 py-2 text-xs sm:max-w-[75%]"
-    >
-      {deliveries.map((delivery) => {
-        const host = formatServerHost(delivery.baseUrl);
-        const statusLabel = formatMessageStatus(delivery.status) ?? "Unknown";
-        const isDeliveryFailed = delivery.status === MessageStatus.FAILED;
-        return (
-          <li key={delivery.peerId} className="space-y-0.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="min-w-0 truncate text-wk-text">
-                <span className="font-medium">
-                  {delivery.displayName || "Unknown"}
-                </span>
-                {host ? (
-                  <>
-                    {" "}
-                    <span translate="no" className="font-mono text-wk-muted">
-                      {host}
+    <div className="mt-1.5 w-full max-w-[85%] rounded-xl border border-wk-line bg-wk-side px-3 py-2 text-xs sm:max-w-[75%]">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="font-medium text-wk-muted">Delivery details</span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-md px-1.5 py-0.5 text-xs font-medium text-wk-muted transition-colors hover:bg-wk-raised hover:text-wk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
+        >
+          Hide
+        </button>
+      </div>
+      {deliveriesQuery.isLoading ? (
+        <p role="status" className="text-wk-muted">
+          Loading delivery details…
+        </p>
+      ) : deliveriesQuery.isError ? (
+        <p role="alert" className="text-red-700 dark:text-red-400">
+          {formatConnectError(
+            deliveriesQuery.error,
+            "Could not load delivery details.",
+          )}
+        </p>
+      ) : (deliveriesQuery.data?.deliveries ?? []).length === 0 ? (
+        <p className="text-wk-muted">No recipient details yet.</p>
+      ) : (
+        <ul aria-label="Delivery details" className="space-y-1.5">
+          {(deliveriesQuery.data?.deliveries ?? []).map((delivery) => {
+            const host = formatServerHost(delivery.baseUrl);
+            const statusLabel =
+              formatMessageStatus(delivery.status) ?? "Unknown";
+            const isDeliveryFailed = delivery.status === MessageStatus.FAILED;
+            return (
+              <li key={delivery.peerId} className="space-y-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-wk-text">
+                    <span className="font-medium">
+                      {delivery.displayName || "Unknown"}
                     </span>
-                  </>
+                    {host ? (
+                      <>
+                        {" "}
+                        <span
+                          translate="no"
+                          className="font-mono text-wk-muted"
+                        >
+                          {host}
+                        </span>
+                      </>
+                    ) : null}
+                  </span>
+                  <span
+                    className={
+                      isDeliveryFailed
+                        ? "shrink-0 font-medium text-red-700 dark:text-red-400"
+                        : delivery.status === MessageStatus.PENDING
+                          ? "shrink-0 font-medium text-amber-700 dark:text-amber-400"
+                          : "shrink-0 font-medium text-wk-accent-text"
+                    }
+                  >
+                    {statusLabel}
+                  </span>
+                </div>
+                {delivery.errorMessage ? (
+                  <p className="text-red-700 dark:text-red-400">
+                    {delivery.errorMessage}
+                  </p>
                 ) : null}
-              </span>
-              <span
-                className={
-                  isDeliveryFailed
-                    ? "shrink-0 font-medium text-red-700 dark:text-red-400"
-                    : delivery.status === MessageStatus.PENDING
-                      ? "shrink-0 font-medium text-amber-700 dark:text-amber-400"
-                      : "shrink-0 font-medium text-wk-accent-text"
-                }
-              >
-                {statusLabel}
-              </span>
-            </div>
-            {delivery.errorMessage ? (
-              <p className="text-red-700 dark:text-red-400">
-                {delivery.errorMessage}
-              </p>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -175,6 +186,67 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [expandedDeliveryIds, setExpandedDeliveryIds] = useState<
     Record<string, boolean>
   >({});
+  const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(
+    null,
+  );
+  const lastTapRef = useRef<{ messageId: string; at: number } | null>(null);
+
+  useEffect(() => {
+    if (!openMenuMessageId) {
+      return;
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpenMenuMessageId(null);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest('[data-message-menu="true"]')
+      ) {
+        return;
+      }
+      setOpenMenuMessageId(null);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [openMenuMessageId]);
+
+  const handleMessageContextMenu = (
+    event: MouseEvent<HTMLDivElement>,
+    messageId: string,
+  ) => {
+    event.preventDefault();
+    setOpenMenuMessageId(messageId);
+  };
+
+  const handleMessageTouchEnd = (
+    event: TouchEvent<HTMLDivElement>,
+    messageId: string,
+  ) => {
+    if (event.changedTouches.length !== 1) {
+      return;
+    }
+    const now = Date.now();
+    const prev = lastTapRef.current;
+    if (
+      prev &&
+      prev.messageId === messageId &&
+      now - prev.at <= DOUBLE_TAP_WINDOW_MS
+    ) {
+      event.preventDefault();
+      lastTapRef.current = null;
+      setOpenMenuMessageId(messageId);
+      return;
+    }
+    lastTapRef.current = { messageId, at: now };
+  };
 
   const selectConversation = useCallback(
     (data: ListConversationsResponse) =>
@@ -568,11 +640,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   const isRetrying =
                     retryMutation.isPending &&
                     retryMutation.variables === msg.id;
-                  const showDeliveryDetailsToggle =
+                  const canInspectDeliveries =
                     isOutgoing && isGroup && (hasGroupCounts || isFailed);
                   const deliveryDetailsExpanded = Boolean(
                     expandedDeliveryIds[msg.id],
                   );
+                  const isMenuOpen = openMenuMessageId === msg.id;
                   const showStatus =
                     Boolean(statusLabel) &&
                     (isLastInRun ||
@@ -582,11 +655,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       nextMsg?.deliveredCount !== msg.deliveredCount ||
                       nextMsg?.pendingCount !== msg.pendingCount ||
                       nextMsg?.failedCount !== msg.failedCount);
-                  const showMetaRow =
-                    isLastInRun ||
-                    showStatus ||
-                    isFailed ||
-                    showDeliveryDetailsToggle;
+                  const showMetaRow = isLastInRun || showStatus || isFailed;
 
                   const senderHost = formatServerHost(msg.senderBaseUrl);
                   const showSenderHeader =
@@ -621,7 +690,23 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         </div>
                       ) : null}
 
+                      {/* biome-ignore lint/a11y/noStaticElementInteractions: message bubble opens contextual action menu on right-click, double-click, or double-tap */}
                       <div
+                        onContextMenu={
+                          canInspectDeliveries
+                            ? (event) => handleMessageContextMenu(event, msg.id)
+                            : undefined
+                        }
+                        onDoubleClick={
+                          canInspectDeliveries
+                            ? () => setOpenMenuMessageId(msg.id)
+                            : undefined
+                        }
+                        onTouchEnd={
+                          canInspectDeliveries
+                            ? (event) => handleMessageTouchEnd(event, msg.id)
+                            : undefined
+                        }
                         className={`max-w-[85%] rounded-[var(--wk-radius-bubble)] px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[75%] ${tailClass} ${
                           isOutgoing
                             ? "bg-wk-own text-wk-own-text"
@@ -632,6 +717,43 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                           {msg.body}
                         </p>
                       </div>
+
+                      {canInspectDeliveries && isMenuOpen ? (
+                        <div
+                          role="menu"
+                          aria-label="Message actions"
+                          data-message-menu="true"
+                          className="mt-1 flex flex-col rounded-xl border border-wk-line bg-wk-bg p-1 text-xs shadow-sm"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              toggleDeliveryDetails(msg.id);
+                              setOpenMenuMessageId(null);
+                            }}
+                            className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
+                          >
+                            {deliveryDetailsExpanded
+                              ? "Hide delivery details"
+                              : "Delivery details"}
+                          </button>
+                          {isFailed && !isLeft ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={retryMutation.isPending}
+                              onClick={() => {
+                                retryMutation.mutate(msg.id);
+                                setOpenMenuMessageId(null);
+                              }}
+                              className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-950/50 dark:focus-visible:ring-red-400"
+                            >
+                              {isRetrying ? "Retrying…" : "Retry"}
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
 
                       {showMetaRow ? (
                         <div
@@ -667,23 +789,14 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                               {isRetrying ? "Retrying…" : "Retry"}
                             </button>
                           ) : null}
-                          {showDeliveryDetailsToggle ? (
-                            <button
-                              type="button"
-                              aria-expanded={deliveryDetailsExpanded}
-                              onClick={() => toggleDeliveryDetails(msg.id)}
-                              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
-                            >
-                              {deliveryDetailsExpanded
-                                ? "Hide details"
-                                : "Details"}
-                            </button>
-                          ) : null}
                         </div>
                       ) : null}
 
-                      {showDeliveryDetailsToggle && deliveryDetailsExpanded ? (
-                        <MessageDeliveriesDetails messageId={msg.id} />
+                      {canInspectDeliveries && deliveryDetailsExpanded ? (
+                        <MessageDeliveriesDetails
+                          messageId={msg.id}
+                          onClose={() => toggleDeliveryDetails(msg.id)}
+                        />
                       ) : null}
 
                       {isFailed && msg.errorMessage && !isGroup ? (
