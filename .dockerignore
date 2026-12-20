@@ -4,6 +4,7 @@ bin/
 data/
 web/node_modules/
 web/dist/
+site/
 *.db*
 coverage.out
 .DS_Store

@@ -14,5 +14,10 @@ web/node_modules/
 web/dist/*
 !web/dist/.gitkeep
 
+# Website
+site/node_modules/
+site/dist/
+site/.astro/
+
 # OS / editor
 .DS_Store

@@ -112,7 +112,7 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
 - Any additional roadmap items beyond current alpha state, domain migration, and key rotation. (blocks 3)
 
 ## Steps
-- [ ] 1. Scaffold `site/` Astro project, design tokens, theme toggle, shared layout, home page, and CI/Makefile checks (MR)
+- [x] 1. Scaffold `site/` Astro project, design tokens, theme toggle, shared layout, home page, and CI/Makefile checks (MR)
   - Done when: `site/` builds static output with zero lint or type errors; `/` renders the handoff home page with core messaging, self-hosted IBM Plex fonts, SVG illustrations, FOUC-free OS-default light/dark toggle, and collapsible mobile header menu; `make site-lint`, `make site-build`, CI `check`, `make audit`, and `.github/dependabot.yml` include `site/`; `AGENTS.md`, `docs/how-to/develop.md`, and `docs/reference/ci.md` are updated (stories 1, 4, 5).
   - Checks: `make gen && make lint && make test && make site-lint && make site-build && make audit`
 - [ ] 2. Documentation ingestion from `docs/`, Diataxis index, doc pages, mobile docs menu, and Pagefind search (MR)

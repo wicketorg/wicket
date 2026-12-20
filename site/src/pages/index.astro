@@ -1,0 +1,1178 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout title="Wicket - chat that lives on your own server">
+  <section class="wk-surface-bg">
+    <div class="wk-container wk-hero-inner">
+      <div class="wk-hero-copy">
+        <p class="wk-eyebrow">Open-source chat software</p>
+        <h1 class="wk-hero-h1">Chat that lives on your own server.</h1>
+        <p class="wk-hero-intro">
+          Wicket is software you run yourself. You install a small personal
+          server, your apps connect to it, and it talks to the servers your
+          friends run. Your messages stay on hardware you control.
+        </p>
+        <div class="wk-hero-actions">
+          <a href="/docs/how-to/deploy/" class="wk-btn wk-btn-primary">
+            Set up your server
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </a>
+          <a href="#how" class="wk-btn wk-btn-secondary">Learn how it works</a>
+        </div>
+        <p class="wk-hero-note">
+          <span class="wk-alpha-badge">alpha</span>
+          Early software: expect rough edges and breaking changes.
+        </p>
+      </div>
+
+      <div class="wk-hero-media">
+        <div class="wk-hero-figure">
+          <img
+            src="/assets/hero-friends-texting.svg"
+            alt="Two friends texting each other on their phones"
+          />
+          <div aria-hidden="true" class="wk-hero-bubbles">
+            <div class="wk-bubble-group is-in">
+              <div class="wk-bubble wk-bubble-in">Hike on Saturday?</div>
+              <span class="wk-bubble-from">from rivera.place</span>
+            </div>
+            <div class="wk-bubble-group is-out">
+              <div class="wk-bubble wk-bubble-out">Yes! Trail opens at 8.</div>
+              <span class="wk-bubble-from">from santos.studio</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wk-surface-side">
+    <div class="wk-container wk-section-inner">
+      <div class="wk-section-head">
+        <p class="wk-eyebrow">Why Wicket</p>
+        <h2 class="wk-h2">Software you own, not a service you rent</h2>
+      </div>
+
+      <div class="wk-card-grid">
+        <article class="wk-benefit-card">
+          <div class="wk-benefit-art">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 240 140"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect
+                x="30"
+                y="18"
+                width="170"
+                height="108"
+                rx="12"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-text)"
+                stroke-width="2.5"
+              />
+              <path
+                d="M30 40 H200"
+                stroke="var(--wk-text)"
+                stroke-width="2.5"
+              />
+              <circle cx="44" cy="29" r="3.5" fill="var(--wk-text)" />
+              <circle cx="56" cy="29" r="3.5" fill="var(--wk-text)" />
+              <circle cx="68" cy="29" r="3.5" fill="var(--wk-text)" />
+              <rect
+                x="50"
+                y="52"
+                width="70"
+                height="6"
+                rx="3"
+                fill="var(--wk-raised)"
+              />
+              <rect
+                x="64"
+                y="66"
+                width="96"
+                height="6"
+                rx="3"
+                fill="var(--wk-accent)"
+              />
+              <rect
+                x="64"
+                y="80"
+                width="60"
+                height="6"
+                rx="3"
+                fill="var(--wk-raised)"
+              />
+              <rect
+                x="78"
+                y="94"
+                width="80"
+                height="6"
+                rx="3"
+                fill="var(--wk-raised)"
+              />
+              <rect
+                x="50"
+                y="108"
+                width="40"
+                height="6"
+                rx="3"
+                fill="var(--wk-raised)"
+              />
+              <circle
+                cx="178"
+                cy="98"
+                r="26"
+                fill="var(--wk-soft)"
+                stroke="var(--wk-text)"
+                stroke-width="3"
+              />
+              <path
+                d="M168 92l-6 6 6 6M188 92l6 6-6 6M181 88l-6 20"
+                stroke="var(--wk-accent)"
+                stroke-width="3"
+              />
+              <path
+                d="M197 117l18 18"
+                stroke="var(--wk-text)"
+                stroke-width="5"
+              />
+            </svg>
+          </div>
+          <h3>Open source</h3>
+          <p>
+            Every line of Wicket is public. Read it, audit it, change it, or
+            build it yourself. Licensed under{" "}<a
+              href="https://github.com/wicketchat/wicket/blob/main/LICENSE"
+            >Apache 2.0</a>.
+          </p>
+        </article>
+
+        <article class="wk-benefit-card">
+          <div class="wk-benefit-art">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 240 140"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M14 116 H226"
+                stroke="var(--wk-text)"
+                stroke-width="3"
+              />
+              <rect
+                x="22"
+                y="64"
+                width="12"
+                height="52"
+                rx="2"
+                fill="var(--wk-raised)"
+                stroke="var(--wk-text)"
+                stroke-width="2"
+              />
+              <rect
+                x="36"
+                y="58"
+                width="12"
+                height="58"
+                rx="2"
+                fill="var(--wk-soft)"
+                stroke="var(--wk-text)"
+                stroke-width="2"
+              />
+              <rect
+                x="50"
+                y="70"
+                width="11"
+                height="46"
+                rx="2"
+                fill="var(--wk-raised)"
+                stroke="var(--wk-text)"
+                stroke-width="2"
+                transform="rotate(8 55 116)"
+              />
+              <rect
+                x="80"
+                y="70"
+                width="82"
+                height="46"
+                rx="8"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-text)"
+                stroke-width="2.5"
+              />
+              <path
+                d="M92 84 H122 M92 93 H116 M92 102 H122"
+                stroke="var(--wk-raised)"
+                stroke-width="4"
+              />
+              <circle cx="146" cy="84" r="4" fill="var(--wk-accent)" />
+              <circle
+                cx="146"
+                cy="98"
+                r="4"
+                fill="var(--wk-raised)"
+                stroke="var(--wk-text)"
+                stroke-width="1.5"
+              />
+              <path
+                d="M102 24 h48 a8 8 0 0 1 8 8 v18 a8 8 0 0 1 -8 8 h-20 l-8 8 v-8 h-20 a8 8 0 0 1 -8 -8 v-18 a8 8 0 0 1 8 -8 z"
+                fill="var(--wk-own)"
+              />
+              <circle cx="114" cy="41" r="3" fill="var(--wk-own-text)" />
+              <circle cx="126" cy="41" r="3" fill="var(--wk-own-text)" />
+              <circle cx="138" cy="41" r="3" fill="var(--wk-own-text)" />
+              <path
+                d="M182 116 l-4 -24 h32 l-4 24 z"
+                fill="var(--wk-soft)"
+                stroke="var(--wk-text)"
+                stroke-width="2.5"
+              />
+              <path
+                d="M194 92 C190 76 180 70 172 68 C176 80 184 88 194 92 Z"
+                fill="var(--wk-accent)"
+                stroke="var(--wk-text)"
+                stroke-width="2"
+              />
+              <path
+                d="M194 92 C198 72 208 64 218 62 C214 76 206 86 194 92 Z"
+                fill="var(--wk-soft)"
+                stroke="var(--wk-text)"
+                stroke-width="2"
+              />
+              <path d="M194 92 V74" stroke="var(--wk-text)" stroke-width="2" />
+            </svg>
+          </div>
+          <h3>Your data, your hardware</h3>
+          <p>
+            Your messages, contacts and files are stored on your server.
+            There's no company database in the middle holding a copy.
+          </p>
+        </article>
+
+        <article class="wk-benefit-card">
+          <div class="wk-benefit-art">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 240 140"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect
+                x="20"
+                y="12"
+                width="170"
+                height="104"
+                rx="14"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-text)"
+                stroke-width="2.5"
+              />
+              <path
+                d="M40 34 H170"
+                stroke="var(--wk-raised)"
+                stroke-width="6"
+              />
+              <path d="M40 34 H79" stroke="var(--wk-text)" stroke-width="6" />
+              <circle
+                cx="79"
+                cy="34"
+                r="9"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-text)"
+                stroke-width="3"
+              />
+              <path
+                d="M40 64 H170"
+                stroke="var(--wk-raised)"
+                stroke-width="6"
+              />
+              <path
+                d="M40 64 H138"
+                stroke="var(--wk-accent)"
+                stroke-width="6"
+              />
+              <circle
+                cx="138"
+                cy="64"
+                r="9"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-accent)"
+                stroke-width="3"
+              />
+              <path
+                d="M40 94 H170"
+                stroke="var(--wk-raised)"
+                stroke-width="6"
+              />
+              <path d="M40 94 H105" stroke="var(--wk-text)" stroke-width="6" />
+              <circle
+                cx="105"
+                cy="94"
+                r="9"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-text)"
+                stroke-width="3"
+              />
+              <rect
+                x="150"
+                y="96"
+                width="70"
+                height="34"
+                rx="17"
+                fill="var(--wk-own)"
+                stroke="var(--wk-text)"
+                stroke-width="2.5"
+              />
+              <circle
+                cx="203"
+                cy="113"
+                r="12"
+                fill="var(--wk-own-text)"
+                stroke="var(--wk-text)"
+                stroke-width="2"
+              />
+            </svg>
+          </div>
+          <h3>You're in control</h3>
+          <p>
+            It's your server and only yours. You decide where it runs, what it
+            keeps and for how long, and when to update.
+          </p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="wk-surface-bg">
+    <div class="wk-container wk-section-inner">
+      <div class="wk-section-head">
+        <p class="wk-eyebrow">How it works</p>
+        <h2 id="how" class="wk-h2">Personal servers, not peer-to-peer</h2>
+        <p class="wk-lead">
+          Wicket isn't a big shared service, and it isn't peer-to-peer either.
+          Here's what that means in practice.
+        </p>
+      </div>
+
+      <div class="wk-diagram-wrap">
+        <div class="wk-diagram">
+          <svg
+            role="img"
+            aria-label="Between rivera.place and santos.studio: the two servers exchange messages"
+            width="120"
+            height="8"
+            viewBox="0 0 120 8"
+            preserveAspectRatio="none"
+            style="position: absolute; left: 280px; top: 80px; width: 120px; height: 8px; overflow: visible; fill: none; stroke: var(--wk-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"
+          >
+            <path d="M 0 4 L 120 4" />
+          </svg>
+          <svg
+            role="img"
+            aria-label="Between santos.studio and greenhaus.net: the two servers exchange messages"
+            width="120"
+            height="8"
+            viewBox="0 0 120 8"
+            preserveAspectRatio="none"
+            style="position: absolute; left: 640px; top: 80px; width: 120px; height: 8px; overflow: visible; fill: none; stroke: var(--wk-muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"
+          >
+            <path d="M 0 4 L 120 4" />
+          </svg>
+          <svg
+            role="img"
+            aria-label="From Alex's phone and laptop to rivera.place: apps connect only to their own server"
+            width="8"
+            height="79"
+            viewBox="0 0 8 79"
+            preserveAspectRatio="none"
+            style="position: absolute; left: 156px; top: 129px; width: 8px; height: 79px; overflow: visible; fill: none; stroke: var(--wk-accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"
+          >
+            <defs>
+              <marker
+                id="wk-arrow-1"
+                orient="auto"
+                markerWidth="5"
+                markerHeight="5"
+                refX="2"
+                refY="2"
+                overflow="visible"
+              >
+                <path
+                  d="M0 0 L4 2 L0 4 Z"
+                  style="stroke: none; fill: var(--wk-accent)"
+                />
+              </marker>
+            </defs>
+            <path d="M 4 79 L 4 4" marker-end="url(#wk-arrow-1)" />
+          </svg>
+          <svg
+            role="img"
+            aria-label="From Maya's phone to santos.studio: apps connect only to their own server"
+            width="8"
+            height="79"
+            viewBox="0 0 8 79"
+            preserveAspectRatio="none"
+            style="position: absolute; left: 516px; top: 129px; width: 8px; height: 79px; overflow: visible; fill: none; stroke: var(--wk-accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"
+          >
+            <defs>
+              <marker
+                id="wk-arrow-2"
+                orient="auto"
+                markerWidth="5"
+                markerHeight="5"
+                refX="2"
+                refY="2"
+                overflow="visible"
+              >
+                <path
+                  d="M0 0 L4 2 L0 4 Z"
+                  style="stroke: none; fill: var(--wk-accent)"
+                />
+              </marker>
+            </defs>
+            <path d="M 4 79 L 4 4" marker-end="url(#wk-arrow-2)" />
+          </svg>
+          <svg
+            role="img"
+            aria-label="From Priya's laptop to greenhaus.net: apps connect only to their own server"
+            width="8"
+            height="79"
+            viewBox="0 0 8 79"
+            preserveAspectRatio="none"
+            style="position: absolute; left: 876px; top: 129px; width: 8px; height: 79px; overflow: visible; fill: none; stroke: var(--wk-accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round"
+          >
+            <defs>
+              <marker
+                id="wk-arrow-3"
+                orient="auto"
+                markerWidth="5"
+                markerHeight="5"
+                refX="2"
+                refY="2"
+                overflow="visible"
+              >
+                <path
+                  d="M0 0 L4 2 L0 4 Z"
+                  style="stroke: none; fill: var(--wk-accent)"
+                />
+              </marker>
+            </defs>
+            <path d="M 4 79 L 4 4" marker-end="url(#wk-arrow-3)" />
+          </svg>
+
+          <div class="wk-diagram-server" style="left: 40px">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--wk-accent)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex-shrink: 0"
+            >
+              <rect x="4" y="4" width="16" height="7" rx="2" />
+              <rect x="4" y="13" width="16" height="7" rx="2" />
+              <path d="M8 7.5h.01M8 16.5h.01" />
+            </svg>
+            <span>
+              <b>rivera.place</b>
+              <br />
+              <span class="wk-diagram-server-sub">Alex's server</span>
+            </span>
+          </div>
+
+          <div class="wk-diagram-server" style="left: 400px">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--wk-accent)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex-shrink: 0"
+            >
+              <rect x="4" y="4" width="16" height="7" rx="2" />
+              <rect x="4" y="13" width="16" height="7" rx="2" />
+              <path d="M8 7.5h.01M8 16.5h.01" />
+            </svg>
+            <span>
+              <b>santos.studio</b>
+              <br />
+              <span class="wk-diagram-server-sub">Maya's server</span>
+            </span>
+          </div>
+
+          <div class="wk-diagram-server" style="left: 760px">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--wk-accent)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex-shrink: 0"
+            >
+              <rect x="4" y="4" width="16" height="7" rx="2" />
+              <rect x="4" y="13" width="16" height="7" rx="2" />
+              <path d="M8 7.5h.01M8 16.5h.01" />
+            </svg>
+            <span>
+              <b>greenhaus.net</b>
+              <br />
+              <span class="wk-diagram-server-sub">Priya's server</span>
+            </span>
+          </div>
+
+          <div class="wk-diagram-device" style="left: 60px">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--wk-muted)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex-shrink: 0"
+            >
+              <rect x="7" y="3" width="10" height="18" rx="2" />
+              <path d="M11 18h2" />
+            </svg>
+            <span>Alex's phone and laptop</span>
+          </div>
+
+          <div class="wk-diagram-device" style="left: 420px">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--wk-muted)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex-shrink: 0"
+            >
+              <rect x="7" y="3" width="10" height="18" rx="2" />
+              <path d="M11 18h2" />
+            </svg>
+            <span>Maya's phone</span>
+          </div>
+
+          <div class="wk-diagram-device" style="left: 780px">
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--wk-muted)"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              style="display: block; flex-shrink: 0"
+            >
+              <rect x="7" y="3" width="10" height="18" rx="2" />
+              <path d="M11 18h2" />
+            </svg>
+            <span>Priya's laptop</span>
+          </div>
+
+          <div
+            class="wk-diagram-label wk-diagram-label-center"
+            style="left: 284px"
+          >
+            server to server
+          </div>
+          <div
+            class="wk-diagram-label wk-diagram-label-center"
+            style="left: 644px"
+          >
+            server to server
+          </div>
+          <div
+            class="wk-diagram-label"
+            style="left: 172px; top: 160px; width: 168px"
+          >
+            connects to its own server
+          </div>
+        </div>
+      </div>
+
+      <div class="wk-how-split">
+        <div class="wk-how-art">
+          <img
+            src="/assets/how-laptop-and-server.svg"
+            alt="Someone on a laptop next to the small home server that runs their Wicket"
+          />
+        </div>
+        <div class="wk-how-points">
+          <div class="wk-how-point">
+            <span class="wk-how-num">01</span>
+            <div class="wk-how-point-body">
+              <h3>One person, one server</h3>
+              <p>
+                Everyone who uses Wicket runs their own server, just for
+                themselves. It's software on a computer that stays switched on:
+                a box at home, a single-board computer, or a virtual server you
+                rent.
+              </p>
+            </div>
+          </div>
+
+          <div class="wk-how-point">
+            <span class="wk-how-num">02</span>
+            <div class="wk-how-point-body">
+              <h3>Your apps only talk to your server</h3>
+              <p>
+                Your phone and laptop connect to your server, and nowhere else.
+                When you're offline, your server keeps receiving messages for
+                you.
+              </p>
+            </div>
+          </div>
+
+          <div class="wk-how-point">
+            <span class="wk-how-num">03</span>
+            <div class="wk-how-point-body">
+              <h3>Servers talk to each other</h3>
+              <p>
+                When you message Maya, your server delivers it straight to hers,
+                santos.studio. There's no hub in the middle: just one server per
+                person, all speaking the same language.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="wk-table-scroll">
+        <table class="wk-cmp">
+          <caption>Three ways a chat app can work</caption>
+          <thead>
+            <tr>
+              <th scope="col"><br /></th>
+              <th scope="col">Centralised service</th>
+              <th scope="col">Peer-to-peer</th>
+              <th scope="col" class="is-wicket">Wicket</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Where your messages are stored</th>
+              <td>On the company's servers</td>
+              <td>On each person's devices</td>
+              <td class="is-wicket">
+                On your own server, and on the servers of the people you talk to
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">Who runs the infrastructure</th>
+              <td>The company</td>
+              <td>Nobody: devices connect directly</td>
+              <td class="is-wicket">Each person runs their own server</td>
+            </tr>
+            <tr>
+              <th scope="row">Messages arrive while your phone is off</th>
+              <td>Yes</td>
+              <td>Usually only when both devices are online</td>
+              <td class="is-wicket">Yes: your server stays online</td>
+            </tr>
+            <tr>
+              <th scope="row">Who decides the rules</th>
+              <td>The company</td>
+              <td>Each app's design</td>
+              <td class="is-wicket">You, for your own server</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="wk-surface-side">
+    <div class="wk-container wk-section-inner">
+      <div class="wk-alpha-grid">
+        <div class="wk-alpha-intro">
+          <p class="wk-eyebrow">Honest status</p>
+          <h2 id="alpha" class="wk-h2">What "alpha" means</h2>
+          <p class="wk-lead">
+            Wicket works, and people use it day to day, but it's early. Alpha
+            means the foundations are still moving. Here's what to expect, and
+            how to run it sensibly.
+          </p>
+          <div class="wk-alpha-ladder">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 200 250"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M64 230 V30 M136 230 V30"
+                stroke="var(--wk-text)"
+                stroke-width="5"
+              />
+              <path d="M64 208 H136" stroke="var(--wk-text)" stroke-width="5" />
+              <path d="M64 180 H136" stroke="var(--wk-text)" stroke-width="5" />
+              <path d="M64 152 H136" stroke="var(--wk-text)" stroke-width="5" />
+              <path d="M64 124 H136" stroke="var(--wk-text)" stroke-width="5" />
+              <path
+                d="M64 96 H136"
+                stroke="var(--wk-muted)"
+                stroke-width="3"
+                stroke-dasharray="6 7"
+              />
+              <path
+                d="M64 68 H136"
+                stroke="var(--wk-muted)"
+                stroke-width="3"
+                stroke-dasharray="6 7"
+              />
+              <path
+                d="M64 40 H136"
+                stroke="var(--wk-muted)"
+                stroke-width="3"
+                stroke-dasharray="6 7"
+              />
+              <path d="M136 120 h14" stroke="var(--wk-accent)" stroke-width="3" />
+              <rect
+                x="150"
+                y="108"
+                width="44"
+                height="24"
+                rx="12"
+                fill="var(--wk-own)"
+              />
+              <text
+                x="172"
+                y="124.5"
+                text-anchor="middle"
+                font-family="IBM Plex Mono, monospace"
+                font-size="11"
+                font-weight="600"
+                fill="var(--wk-own-text)"
+              >
+                now
+              </text>
+              <rect
+                x="70"
+                y="4"
+                width="60"
+                height="22"
+                rx="6"
+                fill="var(--wk-bg)"
+                stroke="var(--wk-muted)"
+                stroke-width="2"
+                stroke-dasharray="4 4"
+              />
+              <text
+                x="100"
+                y="19.5"
+                text-anchor="middle"
+                font-family="IBM Plex Mono, monospace"
+                font-size="11"
+                fill="var(--wk-muted)"
+              >
+                beta
+              </text>
+            </svg>
+          </div>
+        </div>
+
+        <div class="wk-alpha-cards">
+          <div class="wk-alpha-card">
+            <h3>Expect</h3>
+            <ul class="wk-alpha-list">
+              <li>
+                <span class="wk-alpha-list-icon">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M12 4l9 16H3z" />
+                    <path d="M12 10v4M12 17v.01" />
+                  </svg>
+                </span>
+                <span>
+                  Breaking changes, sometimes needing manual steps to upgrade
+                </span>
+              </li>
+              <li>
+                <span class="wk-alpha-list-icon">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M12 4l9 16H3z" />
+                    <path d="M12 10v4M12 17v.01" />
+                  </svg>
+                </span>
+                <span>Missing features and unfinished corners</span>
+              </li>
+              <li>
+                <span class="wk-alpha-list-icon">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M12 4l9 16H3z" />
+                    <path d="M12 10v4M12 17v.01" />
+                  </svg>
+                </span>
+                <span>Bugs, including ones that could lose data</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="wk-alpha-card">
+            <h3>We recommend</h3>
+            <ul class="wk-alpha-list">
+              <li>
+                <span class="wk-alpha-list-icon is-accent">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                </span>
+                <span>Keep regular backups of your server</span>
+              </li>
+              <li>
+                <span class="wk-alpha-list-icon is-accent">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                </span>
+                <span>Check what changed before every upgrade</span>
+              </li>
+              <li>
+                <span class="wk-alpha-list-icon is-accent">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                </span>
+                <span>Don't rely on Wicket for anything critical yet</span>
+              </li>
+              <li>
+                <span class="wk-alpha-list-icon is-accent">
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                </span>
+                <span>
+                  Report what breaks: it's how alpha software gets better
+                </span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wk-surface-bg">
+    <div class="wk-container wk-section-inner">
+      <div class="wk-section-head">
+        <p class="wk-eyebrow">Learn</p>
+        <h2 class="wk-h2">Documentation for every stage</h2>
+        <p class="wk-lead">
+          Running your own server is a skill worth having. The docs are
+          organised by what you need right now: learning, doing, looking
+          something up, or understanding.
+        </p>
+      </div>
+
+      <div class="wk-card-grid">
+        <a href="/docs/#tutorials" class="wk-doc-card">
+          <span class="wk-doc-card-icon">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 20h5v-5h5v-5h6" />
+            </svg>
+          </span>
+          <span class="wk-doc-card-title">Tutorials</span>
+          <span class="wk-doc-card-desc">Learn by doing, start to finish.</span>
+          <span class="wk-doc-card-example">
+            e.g. Your first chat &rarr;
+          </span>
+        </a>
+
+        <a href="/docs/#how-to" class="wk-doc-card">
+          <span class="wk-doc-card-icon">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />
+            </svg>
+          </span>
+          <span class="wk-doc-card-title">How-to guides</span>
+          <span class="wk-doc-card-desc">Get a specific job done.</span>
+          <span class="wk-doc-card-example">
+            e.g. Deploy Wicket &rarr;
+          </span>
+        </a>
+
+        <a href="/docs/#reference" class="wk-doc-card">
+          <span class="wk-doc-card-icon">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z" />
+              <path d="M4 21a2 2 0 0 1 2-2h13" />
+            </svg>
+          </span>
+          <span class="wk-doc-card-title">Reference</span>
+          <span class="wk-doc-card-desc">Look up exact details.</span>
+          <span class="wk-doc-card-example">
+            e.g. Command line and configuration &rarr;
+          </span>
+        </a>
+
+        <a href="/docs/#explanation" class="wk-doc-card">
+          <span class="wk-doc-card-icon">
+            <svg
+              aria-hidden="true"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M9 18h6M10 21h4" />
+              <path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z" />
+            </svg>
+          </span>
+          <span class="wk-doc-card-title">Explanation</span>
+          <span class="wk-doc-card-desc">Understand how and why.</span>
+          <span class="wk-doc-card-example">
+            e.g. How Wicket works &rarr;
+          </span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <section class="wk-surface-side">
+    <div class="wk-container wk-section-inner">
+      <div class="wk-faq-grid">
+        <div class="wk-faq-intro">
+          <p class="wk-eyebrow">Questions</p>
+          <h2 class="wk-h2">Common questions</h2>
+          <div class="wk-faq-art">
+            <img
+              src="/assets/questions-coffee-chat.svg"
+              alt="One friend explaining something to another over a cup of coffee"
+            />
+          </div>
+        </div>
+
+        <div class="wk-faq-list">
+          <details open class="wk-faq-item">
+            <summary>Where do I sign up?</summary>
+            <p>
+              There's nothing to sign up for. Wicket isn't a service: it's
+              software. You install it on a server of your own, and that server
+              is you on Wicket.
+            </p>
+          </details>
+
+          <details open class="wk-faq-item">
+            <summary>Does Relevatist run a Wicket server I can use?</summary>
+            <p>
+              No. Relevatist writes and publishes the software. It doesn't host
+              servers, hold accounts or see anyone's messages. If someone else
+              hosts your server for you, that's an arrangement between you and
+              them.
+            </p>
+          </details>
+
+          <details class="wk-faq-item">
+            <summary>What does it cost?</summary>
+            <p>
+              The software is free. You pay only for whatever you run it on,
+              such as electricity for a box at home or a monthly fee for a
+              rented server.
+            </p>
+          </details>
+
+          <details class="wk-faq-item">
+            <summary>Who can read my messages?</summary>
+            <p>
+              Messages are stored on your server, and on the servers of the
+              people you're talking to. Whoever operates a server is responsible
+              for keeping it secure.
+            </p>
+          </details>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wk-surface-bg">
+    <div class="wk-container wk-cta-section">
+      <div class="wk-cta-card">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 1000 100"
+          preserveAspectRatio="none"
+          class="wk-cta-wave"
+        >
+          <path
+            d="M0 100 L0 74 C200 52 380 82 600 60 C760 44 880 34 1000 30 L1000 100 Z"
+            fill="#ffffff"
+            fill-opacity="0.16"
+          />
+        </svg>
+        <img
+          class="wk-walker"
+          src="/assets/cta-finished-afternoon.svg"
+          alt=""
+        />
+        <div class="wk-cta-copy">
+          <div class="wk-cta-text">
+            <h2>Run your first server this afternoon</h2>
+            <p>
+              The beginner tutorial walks you through it step by step, from an
+              empty machine to your first message.
+            </p>
+          </div>
+          <a href="/docs/tutorials/first-chat/" class="wk-btn wk-btn-inverse">
+            Start the tutorial
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
