@@ -1,0 +1,49 @@
+/* Standalone prose and project page layout using tokens.css and .wk-prose. */
+
+.wk-page-shell {
+  padding-top: 56px;
+  padding-bottom: 88px;
+}
+
+.wk-page-article {
+  max-width: 740px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-width: 0;
+}
+
+.wk-page-header {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--wk-line);
+}
+
+.wk-page-h1 {
+  margin: 0;
+  font-size: 44px;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--wk-text);
+}
+
+.wk-page-lead {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--wk-muted);
+}
+
+@media (max-width: 760px) {
+  .wk-page-shell {
+    padding-top: 36px;
+    padding-bottom: 56px;
+  }
+
+  .wk-page-h1 {
+    font-size: 34px;
+  }
+}

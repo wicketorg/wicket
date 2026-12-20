@@ -119,7 +119,7 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
   - Needs: 1
   - Done when: `/docs/` lists all 10 Diataxis docs grouped by section (excluding `docs/deltas/` and `docs/README.md`); each `/docs/<section>/<slug>/` page renders with rewritten internal `.md` links, desktop sidebar, "On this page" headings, and collapsible mobile "Documentation menu"; static search returns matches across doc bodies (stories 2, 3, 4).
   - Checks: `make gen && make lint && make test && make site-lint && make site-build && make audit`
-- [ ] 3. Project and legal pages: Security policy, Roadmap, Code of conduct, and Terms of service (MR)
+- [x] 3. Project and legal pages: Security policy, Roadmap, Code of conduct, and Terms of service (MR)
   - Needs: 1, 2
   - Done when: `/security/`, `/roadmap/`, `/code-of-conduct/`, and `/terms/` render with agreed content (draft `/roadmap/` from current repo alpha state and existing delta plans, plain-language draft `/terms/` without a jurisdiction clause), follow the shared layout and theme tokens, and have no broken internal or footer links (story 6).
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
