@@ -60,8 +60,8 @@ const docFrontmatter = z.object({
 - Markdown files in `docs/` may be adapted for web display (website display takes priority over raw repo readability).
 - Relative `.md` links in `docs/` are rewritten at build time to `/docs/<section>/<slug>/`.
 - Link resolution:
-  - `[LICENCE]` -> `Apache 2.0` (`https://github.com/wicketchat/wicket/blob/main/LICENSE`)
-  - `Source code` -> `https://github.com/wicketchat/wicket`
+  - `[LICENCE]` -> `Apache 2.0` (`https://github.com/wicketorg/wicket/blob/main/LICENSE`)
+  - `Source code` -> `https://github.com/wicketorg/wicket`
   - `Get Wicket` -> `/docs/how-to/deploy/`
   - `Start the tutorial` -> `/docs/tutorials/first-chat/`
   - `Contributing` -> `/docs/how-to/develop/`
