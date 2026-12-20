@@ -13,13 +13,14 @@ import (
 )
 
 const (
-	TypeMessageCreated       = "message_created"
-	TypeMessageStatusChanged = "message_status_changed"
-	TypeContactAdded         = "contact_added"
-	TypeContactRemoved       = "contact_removed"
-	TypeGroupUpdated         = "group_updated"
-	TypeGroupInviteReceived  = "group_invite_received"
-	TypeGroupInviteUpdated   = "group_invite_updated"
+	TypeMessageCreated         = "message_created"
+	TypeMessageStatusChanged   = "message_status_changed"
+	TypeMessageDeliveryChanged = "message_delivery_changed"
+	TypeContactAdded           = "contact_added"
+	TypeContactRemoved         = "contact_removed"
+	TypeGroupUpdated           = "group_updated"
+	TypeGroupInviteReceived    = "group_invite_received"
+	TypeGroupInviteUpdated     = "group_invite_updated"
 )
 
 // MessageCreated builds a SubscribeEventsResponse for a newly created message.
@@ -42,6 +43,27 @@ func MessageStatusChanged(messageID, conversationID string, status wicketv1.Mess
 				ConversationId: conversationID,
 				Status:         status,
 				ErrorMessage:   errorMessage,
+			},
+		},
+	}
+}
+
+// MessageDeliveryChanged builds a SubscribeEventsResponse for per-recipient
+// delivery count updates on an outgoing group message.
+func MessageDeliveryChanged(
+	messageID, conversationID string,
+	status wicketv1.MessageStatus,
+	deliveredCount, pendingCount, failedCount int32,
+) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_MessageDeliveryChanged{
+			MessageDeliveryChanged: &wicketv1.MessageDeliveryChanged{
+				MessageId:      messageID,
+				ConversationId: conversationID,
+				Status:         status,
+				DeliveredCount: deliveredCount,
+				PendingCount:   pendingCount,
+				FailedCount:    failedCount,
 			},
 		},
 	}
@@ -116,6 +138,8 @@ func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
 		eventType = TypeMessageCreated
 	case *wicketv1.SubscribeEventsResponse_MessageStatusChanged:
 		eventType = TypeMessageStatusChanged
+	case *wicketv1.SubscribeEventsResponse_MessageDeliveryChanged:
+		eventType = TypeMessageDeliveryChanged
 	case *wicketv1.SubscribeEventsResponse_ContactAdded:
 		eventType = TypeContactAdded
 	case *wicketv1.SubscribeEventsResponse_ContactRemoved:

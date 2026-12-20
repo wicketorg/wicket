@@ -51,6 +51,18 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 			),
 		},
 		{
+			name:     "message_delivery_changed",
+			wantType: events.TypeMessageDeliveryChanged,
+			ev: events.MessageDeliveryChanged(
+				"msg-1",
+				"grp-1",
+				wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+				2,
+				1,
+				1,
+			),
+		},
+		{
 			name:     "contact_added",
 			wantType: events.TypeContactAdded,
 			ev: events.ContactAdded(&wicketv1.Contact{

@@ -1,6 +1,7 @@
 package messaging
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,9 +16,11 @@ import (
 	"unicode/utf8"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -61,6 +64,9 @@ type OutboxConfig struct {
 	// Coder signs outbound requests and verifies signed responses.
 	Coder *peercrypto.EnvelopeCoder
 
+	// PeerKeyVerifier verifies and promotes Stage 1 referenced peers inline before delivery.
+	PeerKeyVerifier PeerKeyVerifier
+
 	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
 	IsOwnAudience func(audience string) bool
 
@@ -101,6 +107,7 @@ type OutboxWorker struct {
 	store           *store.Store
 	peerClient      *peerclient.Client
 	coder           *peercrypto.EnvelopeCoder
+	peerKeyVerifier PeerKeyVerifier
 	isOwnAudience   func(string) bool
 	logger          *slog.Logger
 	maxWorkers      int
@@ -193,6 +200,7 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		store:           st,
 		peerClient:      pc,
 		coder:           coder,
+		peerKeyVerifier: cfg.PeerKeyVerifier,
 		isOwnAudience:   cfg.IsOwnAudience,
 		logger:          logger,
 		maxWorkers:      maxWorkers,
@@ -361,17 +369,43 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 		return false
 	}
 
-	peerKeys, err := w.store.Reader().ListPeerKeysByPeerID(parentCtx, row.PeerID)
-	if err != nil {
-		if parentCtx.Err() == nil {
-			w.logger.Error("outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", row.PeerID, "error", err)
+	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
+	defer cancel()
+
+	var peerKey sqlcgen.PeerKey
+	if peerRow.KeyVerified == 0 {
+		if peerRow.ExpectedKeyID == "" {
+			return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
 		}
-		return false
+		if w.peerKeyVerifier == nil {
+			return w.scheduleRetryOrFail(parentCtx, row, msg, conv, "peer key verification pending")
+		}
+		promotedPeer, promotedKey, verifyErr := w.peerKeyVerifier.VerifyAndPromotePeerKey(callCtx, peerRow)
+		if verifyErr != nil {
+			if parentCtx.Err() != nil {
+				return false
+			}
+			errMsg := truncateErrorMessage(verifyErr.Error())
+			if errors.Is(verifyErr, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(verifyErr) {
+				return w.markFailed(parentCtx, row, msg, conv, errMsg)
+			}
+			return w.scheduleRetryOrFail(parentCtx, row, msg, conv, errMsg)
+		}
+		peerRow = promotedPeer
+		peerKey = promotedKey
+	} else {
+		peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, row.PeerID)
+		if keysErr != nil {
+			if parentCtx.Err() == nil {
+				w.logger.Error("outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", row.PeerID, "error", keysErr)
+			}
+			return false
+		}
+		if len(peerKeys) == 0 {
+			return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
+		}
+		peerKey = peerKeys[len(peerKeys)-1]
 	}
-	if len(peerKeys) == 0 {
-		return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
-	}
-	peerKey := peerKeys[len(peerKeys)-1]
 
 	localKey, err := w.store.Reader().GetActiveServerKey(parentCtx)
 	if err != nil {
@@ -384,10 +418,7 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 		return false
 	}
 
-	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
-	defer cancel()
-
-	permanent, deliverErr := w.sendSignedDelivery(callCtx, peerRow.BaseUrl, peerKey, localKey, msg)
+	permanent, deliverErr := w.sendSignedDelivery(callCtx, peerRow.BaseUrl, peerKey, localKey, msg, conv)
 	if deliverErr == nil {
 		return w.markSent(parentCtx, row, msg, conv)
 	}
@@ -411,28 +442,43 @@ func (w *OutboxWorker) sendSignedDelivery(
 	peerKey sqlcgen.PeerKey,
 	localKey sqlcgen.ServerKey,
 	msg sqlcgen.Message,
+	conv sqlcgen.Conversation,
 ) (permanent bool, err error) {
-	deliverReq := &wicketv1.DeliverMessageRequest{
-		MessageId:    msg.PublicID,
-		ContentType:  msg.ContentType,
-		Body:         msg.Body,
-		SentAtUnixMs: msg.CreatedAt,
+	var procedure string
+	var reqPayload proto.Message
+	if conv.Kind == "group" {
+		procedure = wicketv1connect.PeerServiceDeliverGroupMessageProcedure
+		reqPayload = &wicketv1.DeliverGroupMessageRequest{
+			GroupId:      conv.PublicID,
+			MessageId:    msg.PublicID,
+			ContentType:  msg.ContentType,
+			Body:         msg.Body,
+			SentAtUnixMs: msg.CreatedAt,
+		}
+	} else {
+		procedure = wicketv1connect.PeerServiceDeliverMessageProcedure
+		reqPayload = &wicketv1.DeliverMessageRequest{
+			MessageId:    msg.PublicID,
+			ContentType:  msg.ContentType,
+			Body:         msg.Body,
+			SentAtUnixMs: msg.CreatedAt,
+		}
 	}
 
 	signedReq, err := w.coder.SignMessage(
-		wicketv1connect.PeerServiceDeliverMessageProcedure,
+		procedure,
 		peercrypto.DirectionRequest,
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
 		peerBaseURL,
 		nil,
-		deliverReq,
+		reqPayload,
 	)
 	if err != nil {
 		return true, fmt.Errorf("sign message request: %w", err)
 	}
-	reqHash, err := peercrypto.RequestHash(signedReq, wicketv1connect.PeerServiceDeliverMessageProcedure)
+	reqHash, err := peercrypto.RequestHash(signedReq, procedure)
 	if err != nil {
 		return true, fmt.Errorf("hash message request: %w", err)
 	}
@@ -442,7 +488,12 @@ func (w *OutboxWorker) sendSignedDelivery(
 		return peerclient.IsPermanentPeerError(err), fmt.Errorf("create peer client: %w", err)
 	}
 
-	rpcResp, err := remoteClient.DeliverMessage(ctx, connect.NewRequest(signedReq))
+	var rpcResp *connect.Response[wicketv1.SignedEnvelope]
+	if conv.Kind == "group" {
+		rpcResp, err = remoteClient.DeliverGroupMessage(ctx, connect.NewRequest(signedReq))
+	} else {
+		rpcResp, err = remoteClient.DeliverMessage(ctx, connect.NewRequest(signedReq))
+	}
 	if err != nil {
 		return peerclient.IsPermanentPeerError(err), err
 	}
@@ -459,21 +510,40 @@ func (w *OutboxWorker) sendSignedDelivery(
 		return true, errors.New("peer response does not match the delivery request")
 	}
 
-	var deliverResp wicketv1.DeliverMessageResponse
-	if err := w.coder.VerifyAndUnmarshal(
-		respEnv,
-		wicketv1connect.PeerServiceDeliverMessageProcedure,
-		peercrypto.DirectionResponse,
-		peerKey.PublicKey,
-		&deliverResp,
-	); err != nil {
-		if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
-			return false, fmt.Errorf("verify peer response timestamp: %w", err)
+	var ackMessageID string
+	if conv.Kind == "group" {
+		var deliverResp wicketv1.DeliverGroupMessageResponse
+		if err := w.coder.VerifyAndUnmarshal(
+			respEnv,
+			procedure,
+			peercrypto.DirectionResponse,
+			peerKey.PublicKey,
+			&deliverResp,
+		); err != nil {
+			if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
+				return false, fmt.Errorf("verify peer response timestamp: %w", err)
+			}
+			return true, fmt.Errorf("verify peer response: %w", err)
 		}
-		return true, fmt.Errorf("verify peer response: %w", err)
+		ackMessageID = deliverResp.GetMessageId()
+	} else {
+		var deliverResp wicketv1.DeliverMessageResponse
+		if err := w.coder.VerifyAndUnmarshal(
+			respEnv,
+			procedure,
+			peercrypto.DirectionResponse,
+			peerKey.PublicKey,
+			&deliverResp,
+		); err != nil {
+			if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
+				return false, fmt.Errorf("verify peer response timestamp: %w", err)
+			}
+			return true, fmt.Errorf("verify peer response: %w", err)
+		}
+		ackMessageID = deliverResp.GetMessageId()
 	}
 
-	if deliverResp.GetMessageId() != msg.PublicID {
+	if ackMessageID != msg.PublicID {
 		return true, errors.New("peer acknowledged unexpected message_id")
 	}
 	return false, nil
@@ -500,12 +570,27 @@ func (w *OutboxWorker) finalizeDelivery(
 	defer cancel()
 
 	nowMs := w.now().UnixMilli()
-	var eventID int64
-	var notified bool
+	var eventIDs []int64
 
 	err := w.store.WithTx(dbCtx, func(q *sqlcgen.Queries) error {
 		if delErr := q.DeleteOutboxByID(dbCtx, row.ID); delErr != nil {
 			return fmt.Errorf("delete outbox row: %w", delErr)
+		}
+
+		if dbStatus == statusSent {
+			if resetErr := q.ResetPeerConsecutiveFailures(dbCtx, sqlcgen.ResetPeerConsecutiveFailuresParams{
+				UpdatedAt: nowMs,
+				ID:        row.PeerID,
+			}); resetErr != nil {
+				return fmt.Errorf("reset peer consecutive failures: %w", resetErr)
+			}
+		} else {
+			if incErr := q.IncrementPeerConsecutiveFailures(dbCtx, sqlcgen.IncrementPeerConsecutiveFailuresParams{
+				UpdatedAt: nowMs,
+				ID:        row.PeerID,
+			}); incErr != nil {
+				return fmt.Errorf("increment peer consecutive failures: %w", incErr)
+			}
 		}
 
 		current, lookupErr := q.GetMessageByID(dbCtx, msg.ID)
@@ -515,6 +600,86 @@ func (w *OutboxWorker) finalizeDelivery(
 			}
 			return fmt.Errorf("reload message: %w", lookupErr)
 		}
+
+		if conv.Kind == "group" {
+			if updDelivErr := q.UpdateMessageDeliveryStatus(dbCtx, sqlcgen.UpdateMessageDeliveryStatusParams{
+				Status:       dbStatus,
+				ErrorMessage: errMsg,
+				UpdatedAt:    nowMs,
+				MessageID:    msg.ID,
+				PeerID:       row.PeerID,
+			}); updDelivErr != nil {
+				return fmt.Errorf("update message delivery status: %w", updDelivErr)
+			}
+
+			counts, countErr := q.CountMessageDeliveriesByStatus(dbCtx, msg.ID)
+			if countErr != nil {
+				return fmt.Errorf("count message deliveries: %w", countErr)
+			}
+
+			var aggStatus string
+			var aggProto wicketv1.MessageStatus
+			var aggErr string
+			switch {
+			case counts.PendingCount > 0:
+				aggStatus = statusPending
+				aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_PENDING
+				aggErr = ""
+			case counts.FailedCount > 0 || counts.DeliveredCount == 0:
+				aggStatus = statusFailed
+				aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
+				aggErr = cmp.Or(errMsg, current.ErrorMessage, "delivery failed")
+			default:
+				aggStatus = statusSent
+				aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_SENT
+				aggErr = ""
+			}
+
+			statusChanged := current.Status != aggStatus
+			if statusChanged || (aggStatus == statusFailed && current.ErrorMessage != aggErr) {
+				if _, updErr := q.UpdateMessageStatus(dbCtx, sqlcgen.UpdateMessageStatusParams{
+					Status:       aggStatus,
+					ErrorMessage: aggErr,
+					UpdatedAt:    nowMs,
+					ID:           msg.ID,
+				}); updErr != nil {
+					return fmt.Errorf("update aggregated group message status: %w", updErr)
+				}
+			}
+
+			evDeliv, evErr := events.InsertTx(
+				dbCtx,
+				q,
+				events.MessageDeliveryChanged(
+					msg.PublicID,
+					conv.PublicID,
+					aggProto,
+					int32(counts.DeliveredCount), //nolint:gosec // group member count is bounded by 50
+					int32(counts.PendingCount),   //nolint:gosec // group member count is bounded by 50
+					int32(counts.FailedCount),    //nolint:gosec // group member count is bounded by 50
+				),
+				nowMs,
+			)
+			if evErr != nil {
+				return evErr
+			}
+			eventIDs = append(eventIDs, evDeliv.ID)
+
+			if statusChanged {
+				evStatus, stErr := events.InsertTx(
+					dbCtx,
+					q,
+					events.MessageStatusChanged(msg.PublicID, conv.PublicID, aggProto, aggErr),
+					nowMs,
+				)
+				if stErr != nil {
+					return stErr
+				}
+				eventIDs = append(eventIDs, evStatus.ID)
+			}
+			return nil
+		}
+
 		if current.Status != statusPending {
 			return nil
 		}
@@ -537,16 +702,15 @@ func (w *OutboxWorker) finalizeDelivery(
 		if evErr != nil {
 			return evErr
 		}
-		eventID = ev.ID
-		notified = true
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		w.logger.Error("outbox: finalize delivery failed", "outbox_id", row.ID, "message_id", msg.PublicID, "status", dbStatus, "error", err)
 		return false
 	}
-	if notified {
-		w.store.Broker().Notify(eventID)
+	for _, id := range eventIDs {
+		w.store.Broker().Notify(id)
 	}
 	return true
 }
@@ -565,12 +729,23 @@ func (w *OutboxWorker) scheduleRetryOrFail(parentCtx context.Context, row sqlcge
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
 	defer cancel()
 
-	if err := w.store.Writer().UpdateOutboxRetry(dbCtx, sqlcgen.UpdateOutboxRetryParams{
-		Attempts:      nextAttempts,
-		NextAttemptAt: nextAttemptMs,
-		LastError:     errMsg,
-		UpdatedAt:     nowMs,
-		ID:            row.ID,
+	if err := w.store.WithTx(dbCtx, func(q *sqlcgen.Queries) error {
+		if updErr := q.UpdateOutboxRetry(dbCtx, sqlcgen.UpdateOutboxRetryParams{
+			Attempts:      nextAttempts,
+			NextAttemptAt: nextAttemptMs,
+			LastError:     errMsg,
+			UpdatedAt:     nowMs,
+			ID:            row.ID,
+		}); updErr != nil {
+			return fmt.Errorf("update outbox retry: %w", updErr)
+		}
+		if incErr := q.IncrementPeerConsecutiveFailures(dbCtx, sqlcgen.IncrementPeerConsecutiveFailuresParams{
+			UpdatedAt: nowMs,
+			ID:        row.PeerID,
+		}); incErr != nil {
+			return fmt.Errorf("increment peer consecutive failures: %w", incErr)
+		}
+		return nil
 	}); err != nil {
 		w.logger.Error("outbox: update retry schedule failed", "outbox_id", row.ID, "message_id", msg.PublicID, "error", err)
 		return false

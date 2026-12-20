@@ -55,6 +55,7 @@ type FoldedState struct {
 	LeftAtUnixMs    int64
 	IncludedEvents  map[string]struct{}
 	ConsumedInvites map[string]struct{}
+	AppliedEvents   map[string]bool
 }
 
 // Fold deterministically computes group state from baseSnap and events ordered
@@ -76,6 +77,7 @@ func Fold(
 		Roster:          make(map[string]*FoldedMember, len(baseSnap.GetRoster())),
 		IncludedEvents:  make(map[string]struct{}, len(baseSnap.GetIncludedEventIds())+len(events)),
 		ConsumedInvites: make(map[string]struct{}, len(baseSnap.GetConsumedInviteIds())),
+		AppliedEvents:   make(map[string]bool, len(events)),
 	}
 
 	for _, m := range baseSnap.GetRoster() {
@@ -126,26 +128,31 @@ func Fold(
 		}
 		state.IncludedEvents[ev.EventID] = struct{}{}
 
+		var applied bool
 		switch ev.EventType {
 		case EventMemberJoined:
-			if applyMemberJoined(state, ev) && ev.ActorKeyID == ownKeyID {
+			applied = applyMemberJoined(state, ev)
+			if applied && ev.ActorKeyID == ownKeyID {
 				leftAt = 0
 			}
 		case EventMemberRemoved:
-			if applyMemberRemoved(state, ev) && ev.TargetKeyID == ownKeyID {
+			applied = applyMemberRemoved(state, ev)
+			if applied && ev.TargetKeyID == ownKeyID {
 				leftAt = ev.TimestampUnixMs
 			}
 		case EventMemberLeft:
-			if applyMemberLeft(state, ev) && ev.ActorKeyID == ownKeyID {
+			applied = applyMemberLeft(state, ev)
+			if applied && ev.ActorKeyID == ownKeyID {
 				leftAt = ev.TimestampUnixMs
 			}
 		case EventMemberPromoted:
-			applyMemberPromoted(state, ev)
+			applied = applyMemberPromoted(state, ev)
 		case EventAdminSteppedDown:
-			applyAdminSteppedDown(state, ev)
+			applied = applyAdminSteppedDown(state, ev)
 		case EventGroupRenamed:
-			applyGroupRenamed(state, ev)
+			applied = applyGroupRenamed(state, ev)
 		}
+		state.AppliedEvents[ev.EventID] = applied
 	}
 
 	if self, ok := state.Roster[ownKeyID]; ok {
@@ -191,7 +198,7 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 
 	if _, already := state.Roster[ev.ActorKeyID]; already {
 		state.ConsumedInvites[inviteID] = struct{}{}
-		return true
+		return false
 	}
 	if len(state.Roster) >= MaxGroupMembers {
 		return false
@@ -245,7 +252,7 @@ func applyMemberPromoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		return false
 	}
 	target, ok := state.Roster[ev.TargetKeyID]
-	if !ok {
+	if !ok || target.Role == RoleAdmin {
 		return false
 	}
 	target.Role = RoleAdmin
@@ -270,7 +277,7 @@ func applyGroupRenamed(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		return false
 	}
 	name := strings.TrimSpace(ev.GroupName)
-	if name == "" || len(name) > MaxGroupNameLen {
+	if name == "" || len(name) > MaxGroupNameLen || state.Name == name {
 		return false
 	}
 	state.Name = name

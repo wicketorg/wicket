@@ -187,44 +187,6 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		return nil, fmt.Errorf("initialize peer service: %w", err)
 	}
 
-	var outboxCfg messaging.OutboxConfig
-	if cfg.OutboxConfig != nil {
-		outboxCfg = *cfg.OutboxConfig
-	}
-	if outboxCfg.PeerClient == nil {
-		outboxCfg.PeerClient = pc
-	}
-	if outboxCfg.Registry == nil {
-		outboxCfg.Registry = registry
-	}
-	if outboxCfg.Coder == nil {
-		outboxCfg.Coder = coder
-	}
-	if outboxCfg.IsOwnAudience == nil {
-		outboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
-	}
-	if outboxCfg.Now == nil {
-		outboxCfg.Now = nowFn
-	}
-	if outboxCfg.Logger == nil {
-		outboxCfg.Logger = logger
-	}
-	outboxWorker, err := messaging.NewOutboxWorker(st, outboxCfg)
-	if err != nil {
-		return nil, fmt.Errorf("initialize outbox worker: %w", err)
-	}
-
-	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Registry:      registry,
-		Coder:         coder,
-		Waker:         outboxWorker,
-		IsOwnAudience: peerSvc.IsOwnAudience,
-		Now:           nowFn,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("initialize messaging service: %w", err)
-	}
-
 	var controlOutboxCfg controloutbox.Config
 	if cfg.ControlOutboxConfig != nil {
 		controlOutboxCfg = *cfg.ControlOutboxConfig
@@ -250,6 +212,48 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	controlOutboxWorker, err := controloutbox.NewWorker(st, controlOutboxCfg)
 	if err != nil {
 		return nil, fmt.Errorf("initialize control outbox worker: %w", err)
+	}
+
+	var outboxCfg messaging.OutboxConfig
+	if cfg.OutboxConfig != nil {
+		outboxCfg = *cfg.OutboxConfig
+	}
+	if outboxCfg.PeerClient == nil {
+		outboxCfg.PeerClient = pc
+	}
+	if outboxCfg.Registry == nil {
+		outboxCfg.Registry = registry
+	}
+	if outboxCfg.Coder == nil {
+		outboxCfg.Coder = coder
+	}
+	if outboxCfg.PeerKeyVerifier == nil {
+		outboxCfg.PeerKeyVerifier = controlOutboxWorker
+	}
+	if outboxCfg.IsOwnAudience == nil {
+		outboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+	}
+	if outboxCfg.Now == nil {
+		outboxCfg.Now = nowFn
+	}
+	if outboxCfg.Logger == nil {
+		outboxCfg.Logger = logger
+	}
+	outboxWorker, err := messaging.NewOutboxWorker(st, outboxCfg)
+	if err != nil {
+		return nil, fmt.Errorf("initialize outbox worker: %w", err)
+	}
+
+	msgSvc, err := messaging.NewService(st, messaging.Config{
+		Registry:        registry,
+		Coder:           coder,
+		Waker:           outboxWorker,
+		PeerKeyVerifier: controlOutboxWorker,
+		IsOwnAudience:   peerSvc.IsOwnAudience,
+		Now:             nowFn,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize messaging service: %w", err)
 	}
 
 	groupSvc, err := group.NewService(st, group.Config{
@@ -518,6 +522,10 @@ func (c *clientServiceAdapter) RetryMessage(ctx context.Context, req *connect.Re
 	return c.messaging.RetryMessage(ctx, req)
 }
 
+func (c *clientServiceAdapter) GetMessageDeliveries(ctx context.Context, req *connect.Request[wicketv1.GetMessageDeliveriesRequest]) (*connect.Response[wicketv1.GetMessageDeliveriesResponse], error) {
+	return c.messaging.GetMessageDeliveries(ctx, req)
+}
+
 func (c *clientServiceAdapter) SubscribeEvents(ctx context.Context, req *connect.Request[wicketv1.SubscribeEventsRequest], stream *connect.ServerStream[wicketv1.SubscribeEventsResponse]) error {
 	return c.events.SubscribeEvents(ctx, req, stream)
 }
@@ -589,4 +597,8 @@ func (p *peerServiceAdapter) DeliverGroupInvite(ctx context.Context, req *connec
 
 func (p *peerServiceAdapter) DeliverGroupEvent(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
 	return p.group.DeliverGroupEvent(ctx, req)
+}
+
+func (p *peerServiceAdapter) DeliverGroupMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return p.messaging.DeliverGroupMessage(ctx, req)
 }

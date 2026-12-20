@@ -388,7 +388,7 @@ func (s *Service) RenameGroup(
 	eventID := uuid.NewV7().String()
 
 	var convProto *wicketv1.Conversation
-	var brokerEventID int64
+	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -409,9 +409,10 @@ func (s *Service) RenameGroup(
 			return insErr
 		}
 
+		var folded *FoldedState
 		var woke bool
 		var foldErr error
-		convProto, woke, foldErr = s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr = s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -430,18 +431,26 @@ func (s *Service) RenameGroup(
 			enqueued = true
 		}
 
+		if folded.AppliedEvents[eventID] {
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("You renamed the group to %s", name), nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
+		}
+
 		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
-	s.store.Broker().Notify(brokerEventID)
+	s.notifyEvents(eventIDs)
 	if enqueued {
 		s.wakeControlOutbox()
 	}
@@ -755,9 +764,10 @@ func (s *Service) RespondGroupInvite(
 			return insEvErr
 		}
 
+		var folded *FoldedState
 		var woke bool
 		var foldErr error
-		convProto, woke, foldErr = s.foldAndMaterializeTx(ctx, q, convID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr = s.foldAndMaterializeTx(ctx, q, convID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -787,6 +797,14 @@ func (s *Service) RespondGroupInvite(
 		}
 		if len(recipients) > 0 {
 			enqueued = true
+		}
+
+		if folded.AppliedEvents[joinEventID] {
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, convID, inv.GroupID, "You joined", nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
 		}
 
 		evInv, evErr := events.InsertTx(ctx, q, events.GroupInviteUpdated(inviteProto), nowMs)
@@ -836,7 +854,7 @@ func (s *Service) PromoteGroupMember(
 
 	nowMs := s.now().UnixMilli()
 	eventID := uuid.NewV7().String()
-	var brokerEventID int64
+	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -870,7 +888,7 @@ func (s *Service) PromoteGroupMember(
 			return insErr
 		}
 
-		convProto, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -886,18 +904,27 @@ func (s *Service) PromoteGroupMember(
 			enqueued = true
 		}
 
+		if folded.AppliedEvents[eventID] {
+			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is now an admin", label), nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
+		}
+
 		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
-	s.store.Broker().Notify(brokerEventID)
+	s.notifyEvents(eventIDs)
 	if enqueued {
 		s.wakeControlOutbox()
 	}
@@ -923,7 +950,7 @@ func (s *Service) StepDownGroupAdmin(
 
 	nowMs := s.now().UnixMilli()
 	eventID := uuid.NewV7().String()
-	var brokerEventID int64
+	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -957,7 +984,7 @@ func (s *Service) StepDownGroupAdmin(
 			return insErr
 		}
 
-		convProto, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -973,18 +1000,26 @@ func (s *Service) StepDownGroupAdmin(
 			enqueued = true
 		}
 
+		if folded.AppliedEvents[eventID] {
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You stepped down as admin", nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
+		}
+
 		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
-	s.store.Broker().Notify(brokerEventID)
+	s.notifyEvents(eventIDs)
 	if enqueued {
 		s.wakeControlOutbox()
 	}
@@ -1011,7 +1046,7 @@ func (s *Service) RemoveGroupMember(
 
 	nowMs := s.now().UnixMilli()
 	eventID := uuid.NewV7().String()
-	var brokerEventID int64
+	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -1051,7 +1086,7 @@ func (s *Service) RemoveGroupMember(
 			return insErr
 		}
 
-		convProto, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -1066,18 +1101,27 @@ func (s *Service) RemoveGroupMember(
 			enqueued = true
 		}
 
+		if folded.AppliedEvents[eventID] {
+			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s was removed", label), nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
+		}
+
 		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
-	s.store.Broker().Notify(brokerEventID)
+	s.notifyEvents(eventIDs)
 	if enqueued {
 		s.wakeControlOutbox()
 	}
@@ -1104,7 +1148,7 @@ func (s *Service) LeaveGroup(
 
 	nowMs := s.now().UnixMilli()
 	eventID := uuid.NewV7().String()
-	var brokerEventID int64
+	var eventIDs []int64
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -1160,7 +1204,7 @@ func (s *Service) LeaveGroup(
 			return insErr
 		}
 
-		convProto, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -1175,18 +1219,26 @@ func (s *Service) LeaveGroup(
 			enqueued = true
 		}
 
+		if folded.AppliedEvents[eventID] {
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You left", nowMs)
+			if sysErr != nil {
+				return sysErr
+			}
+			eventIDs = append(eventIDs, sysEvID)
+		}
+
 		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
-	s.store.Broker().Notify(brokerEventID)
+	s.notifyEvents(eventIDs)
 	if enqueued {
 		s.wakeControlOutbox()
 	}
@@ -1281,23 +1333,23 @@ func (s *Service) foldAndMaterializeTx(
 	convID int64,
 	ownKeyID string,
 	nowMs int64,
-) (*wicketv1.Conversation, bool, error) {
+) (*wicketv1.Conversation, *FoldedState, bool, error) {
 	conv, err := q.GetConversationByID(ctx, convID)
 	if err != nil {
-		return nil, false, fmt.Errorf("reload group conversation: %w", err)
+		return nil, nil, false, fmt.Errorf("reload group conversation: %w", err)
 	}
 	if len(conv.BaseSnapshot) == 0 {
-		return nil, false, errors.New("group conversation has no base_snapshot")
+		return nil, nil, false, errors.New("group conversation has no base_snapshot")
 	}
 
 	var baseSnap wicketv1.GroupSnapshot
 	if unmErr := proto.Unmarshal(conv.BaseSnapshot, &baseSnap); unmErr != nil {
-		return nil, false, fmt.Errorf("unmarshal base_snapshot: %w", unmErr)
+		return nil, nil, false, fmt.Errorf("unmarshal base_snapshot: %w", unmErr)
 	}
 
 	evRows, err := q.ListGroupEventsByGroupID(ctx, conv.PublicID)
 	if err != nil {
-		return nil, false, fmt.Errorf("list group events: %w", err)
+		return nil, nil, false, fmt.Errorf("list group events: %w", err)
 	}
 
 	fallbackLeftAt := nowMs
@@ -1306,7 +1358,7 @@ func (s *Service) foldAndMaterializeTx(
 	}
 	folded, err := Fold(&baseSnap, evRows, ownKeyID, fallbackLeftAt)
 	if err != nil {
-		return nil, false, fmt.Errorf("fold group state: %w", err)
+		return nil, nil, false, fmt.Errorf("fold group state: %w", err)
 	}
 
 	var leftAt sql.NullInt64
@@ -1322,12 +1374,12 @@ func (s *Service) foldAndMaterializeTx(
 		ID:        conv.ID,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("update group conversation state: %w", err)
+		return nil, nil, false, fmt.Errorf("update group conversation state: %w", err)
 	}
 
 	existingMembers, err := q.ListGroupMembersWithDetails(ctx, conv.ID)
 	if err != nil {
-		return nil, false, fmt.Errorf("list existing group members: %w", err)
+		return nil, nil, false, fmt.Errorf("list existing group members: %w", err)
 	}
 	existingPeerIDs := make(map[int64]struct{}, len(existingMembers))
 	for _, em := range existingMembers {
@@ -1352,7 +1404,7 @@ func (s *Service) foldAndMaterializeTx(
 	for _, m := range sortedMembers {
 		peerID, queued, peerErr := s.ensureRosterPeerTx(ctx, q, m, nowMs)
 		if peerErr != nil {
-			return nil, false, peerErr
+			return nil, nil, false, peerErr
 		}
 		if queued {
 			enqueuedVerify = true
@@ -1368,7 +1420,7 @@ func (s *Service) foldAndMaterializeTx(
 			Role:           m.Role,
 			CreatedAt:      nowMs,
 		}); err != nil {
-			return nil, false, fmt.Errorf("upsert conversation member role: %w", err)
+			return nil, nil, false, fmt.Errorf("upsert conversation member role: %w", err)
 		}
 	}
 
@@ -1378,7 +1430,7 @@ func (s *Service) foldAndMaterializeTx(
 				ConversationID: conv.ID,
 				PeerID:         existingPeerID,
 			}); err != nil {
-				return nil, false, fmt.Errorf("delete departed conversation member: %w", err)
+				return nil, nil, false, fmt.Errorf("delete departed conversation member: %w", err)
 			}
 		}
 	}
@@ -1400,7 +1452,52 @@ func (s *Service) foldAndMaterializeTx(
 		convProto.LeftAtUnixMs = updatedConv.LeftAt.Int64
 	}
 
-	return convProto, enqueuedVerify, nil
+	return convProto, folded, enqueuedVerify, nil
+}
+
+func insertSystemMessageTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	convID int64,
+	convPublicID string,
+	body string,
+	nowMs int64,
+) (int64, error) {
+	msgRow, err := q.InsertSystemMessage(ctx, sqlcgen.InsertSystemMessageParams{
+		PublicID:       uuid.NewV7().String(),
+		ConversationID: convID,
+		Body:           body,
+		CreatedAt:      nowMs,
+		UpdatedAt:      nowMs,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("insert system message: %w", err)
+	}
+	if touchErr := q.TouchConversation(ctx, sqlcgen.TouchConversationParams{
+		UpdatedAt: nowMs,
+		ID:        convID,
+	}); touchErr != nil {
+		return 0, fmt.Errorf("touch group conversation for system message: %w", touchErr)
+	}
+	protoMsg := &wicketv1.Message{
+		Id:              msgRow.PublicID,
+		ConversationId:  convPublicID,
+		Direction:       wicketv1.MessageDirection_MESSAGE_DIRECTION_INCOMING,
+		ContentType:     msgRow.ContentType,
+		Body:            msgRow.Body,
+		Status:          wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED,
+		CreatedAtUnixMs: msgRow.CreatedAt,
+		IsSystem:        true,
+	}
+	ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(protoMsg), nowMs)
+	if evErr != nil {
+		return 0, evErr
+	}
+	return ev.ID, nil
+}
+
+func memberDisplayLabel(displayName, baseURL string) string {
+	return cmp.Or(strings.TrimSpace(displayName), strings.TrimSpace(baseURL), "A member")
 }
 
 // ensureRosterPeerTx resolves a remote FoldedMember to a local peer_id.

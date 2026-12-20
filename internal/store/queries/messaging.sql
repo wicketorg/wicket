@@ -63,7 +63,26 @@ SELECT
     lm.body AS last_message_body,
     lm.status AS last_message_status,
     lm.error_message AS last_message_error_message,
-    lm.created_at AS last_message_created_at
+    lm.created_at AS last_message_created_at,
+    CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
+    CAST(COALESCE(lsp.public_id, '') AS TEXT) AS last_message_sender_peer_public_id,
+    CAST(COALESCE(lsp.display_name, '') AS TEXT) AS last_message_sender_display_name,
+    CAST(COALESCE(lsp.base_url, '') AS TEXT) AS last_message_sender_base_url,
+    CAST(CASE
+        WHEN lm.id IS NOT NULL AND lm.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = lm.id AND md.status = 'sent')
+        ELSE 0
+    END AS INTEGER) AS last_message_delivered_count,
+    CAST(CASE
+        WHEN lm.id IS NOT NULL AND lm.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = lm.id AND md.status = 'pending')
+        ELSE 0
+    END AS INTEGER) AS last_message_pending_count,
+    CAST(CASE
+        WHEN lm.id IS NOT NULL AND lm.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = lm.id AND md.status = 'failed')
+        ELSE 0
+    END AS INTEGER) AS last_message_failed_count
 FROM conversations c
 LEFT JOIN conversation_members cm ON cm.id = (
     SELECT cm2.id
@@ -80,6 +99,7 @@ LEFT JOIN messages lm ON lm.id = (
     ORDER BY m2.id DESC
     LIMIT 1
 )
+LEFT JOIN peers lsp ON lsp.id = lm.sender_peer_id
 ORDER BY COALESCE(lm.created_at, c.updated_at, c.created_at) DESC, COALESCE(lm.id, 0) DESC, c.id DESC;
 
 -- name: TouchConversation :exec
@@ -102,6 +122,13 @@ FROM conversation_members
 WHERE conversation_id = ?
 ORDER BY id ASC;
 
+-- name: IsConversationMember :one
+SELECT EXISTS (
+    SELECT 1
+    FROM conversation_members
+    WHERE conversation_id = ? AND peer_id = ?
+) AS is_member;
+
 -- name: InsertMessage :one
 INSERT INTO messages (
     public_id,
@@ -116,6 +143,23 @@ INSERT INTO messages (
     updated_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system;
+
+-- name: InsertSystemMessage :one
+INSERT INTO messages (
+    public_id,
+    conversation_id,
+    sender_peer_id,
+    direction,
+    content_type,
+    body,
+    status,
+    error_message,
+    created_at,
+    updated_at,
+    is_system
+)
+VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1)
 RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system;
 
 -- name: GetMessageByID :one
@@ -146,17 +190,79 @@ ORDER BY id DESC
 LIMIT 1;
 
 -- name: ListMessages :many
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
-FROM messages
-WHERE conversation_id = ?
-ORDER BY id DESC
+SELECT
+    m.id,
+    m.public_id,
+    m.conversation_id,
+    m.sender_peer_id,
+    m.direction,
+    m.content_type,
+    m.body,
+    m.status,
+    m.error_message,
+    m.created_at,
+    m.updated_at,
+    m.is_system,
+    CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
+    CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
+    CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
+    CAST(CASE
+        WHEN m.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'sent')
+        ELSE 0
+    END AS INTEGER) AS delivered_count,
+    CAST(CASE
+        WHEN m.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'pending')
+        ELSE 0
+    END AS INTEGER) AS pending_count,
+    CAST(CASE
+        WHEN m.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'failed')
+        ELSE 0
+    END AS INTEGER) AS failed_count
+FROM messages m
+LEFT JOIN peers sp ON sp.id = m.sender_peer_id
+WHERE m.conversation_id = ?
+ORDER BY m.id DESC
 LIMIT ?;
 
 -- name: ListMessagesBeforeID :many
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
-FROM messages
-WHERE conversation_id = ? AND id < ?
-ORDER BY id DESC
+SELECT
+    m.id,
+    m.public_id,
+    m.conversation_id,
+    m.sender_peer_id,
+    m.direction,
+    m.content_type,
+    m.body,
+    m.status,
+    m.error_message,
+    m.created_at,
+    m.updated_at,
+    m.is_system,
+    CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
+    CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
+    CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
+    CAST(CASE
+        WHEN m.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'sent')
+        ELSE 0
+    END AS INTEGER) AS delivered_count,
+    CAST(CASE
+        WHEN m.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'pending')
+        ELSE 0
+    END AS INTEGER) AS pending_count,
+    CAST(CASE
+        WHEN m.direction = 'outgoing' THEN
+            (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'failed')
+        ELSE 0
+    END AS INTEGER) AS failed_count
+FROM messages m
+LEFT JOIN peers sp ON sp.id = m.sender_peer_id
+WHERE m.conversation_id = ? AND m.id < ?
+ORDER BY m.id DESC
 LIMIT ?;
 
 -- name: GetLatestMessageByConversationID :one

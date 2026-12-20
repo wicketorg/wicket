@@ -22,6 +22,7 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/messaging"
 	"github.com/wicketorg/wicket/internal/peer"
@@ -166,14 +167,21 @@ type peerServiceMux struct {
 	peerSvc *peer.Service
 	msgSvc  *messaging.Service
 
-	mu   sync.RWMutex
-	hook deliverHook
+	mu        sync.RWMutex
+	hook      deliverHook
+	groupHook deliverHook
 }
 
 func (m *peerServiceMux) SetDeliverHook(h deliverHook) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.hook = h
+}
+
+func (m *peerServiceMux) SetDeliverGroupHook(h deliverHook) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.groupHook = h
 }
 
 func (m *peerServiceMux) AcceptInvite(
@@ -203,17 +211,31 @@ func (m *peerServiceMux) DeliverMessage(
 	return m.msgSvc.DeliverMessage(ctx, req)
 }
 
+func (m *peerServiceMux) DeliverGroupMessage(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SignedEnvelope],
+) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	m.mu.RLock()
+	h := m.groupHook
+	m.mu.RUnlock()
+	if h != nil {
+		return h(ctx, req, m.msgSvc.DeliverGroupMessage)
+	}
+	return m.msgSvc.DeliverGroupMessage(ctx, req)
+}
+
 type testNode struct {
-	name       string
-	store      *store.Store
-	broker     *recordingBroker
-	peerSvc    *peer.Service
-	msgSvc     *messaging.Service
-	worker     *messaging.OutboxWorker
-	peerMux    *peerServiceMux
-	peerClient *peerclient.Client
-	key        sqlcgen.ServerKey
-	server     *httptest.Server
+	name          string
+	store         *store.Store
+	broker        *recordingBroker
+	peerSvc       *peer.Service
+	msgSvc        *messaging.Service
+	worker        *messaging.OutboxWorker
+	controlOutbox *controloutbox.Worker
+	peerMux       *peerServiceMux
+	peerClient    *peerclient.Client
+	key           sqlcgen.ServerKey
+	server        *httptest.Server
 }
 
 type nodeOptions struct {
@@ -284,23 +306,35 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	if pollInterval <= 0 {
 		pollInterval = 25 * time.Millisecond
 	}
+	controlWorker, err := controloutbox.NewWorker(st, controloutbox.Config{
+		PeerClient:    pc,
+		IsOwnAudience: peerSvc.IsOwnAudience,
+		PollInterval:  pollInterval,
+		Now:           clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("controloutbox.NewWorker for %s: %v", name, err)
+	}
+
 	worker, err := messaging.NewOutboxWorker(st, messaging.OutboxConfig{
-		PeerClient:     pc,
-		IsOwnAudience:  peerSvc.IsOwnAudience,
-		MaxWorkers:     opt.maxWorkers,
-		MaxRetryWindow: opt.maxRetryWindow,
-		PollInterval:   pollInterval,
-		Now:            clock.Now,
-		Backoff:        opt.backoff,
+		PeerClient:      pc,
+		PeerKeyVerifier: controlWorker,
+		IsOwnAudience:   peerSvc.IsOwnAudience,
+		MaxWorkers:      opt.maxWorkers,
+		MaxRetryWindow:  opt.maxRetryWindow,
+		PollInterval:    pollInterval,
+		Now:             clock.Now,
+		Backoff:         opt.backoff,
 	})
 	if err != nil {
 		t.Fatalf("NewOutboxWorker for %s: %v", name, err)
 	}
 
 	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Waker:         worker,
-		IsOwnAudience: peerSvc.IsOwnAudience,
-		Now:           clock.Now,
+		Waker:           worker,
+		PeerKeyVerifier: controlWorker,
+		IsOwnAudience:   peerSvc.IsOwnAudience,
+		Now:             clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("messaging.NewService for %s: %v", name, err)
@@ -317,16 +351,17 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	handler = httpMux
 
 	return &testNode{
-		name:       name,
-		store:      st,
-		broker:     broker,
-		peerSvc:    peerSvc,
-		msgSvc:     msgSvc,
-		worker:     worker,
-		peerMux:    pMux,
-		peerClient: pc,
-		key:        key,
-		server:     ts,
+		name:          name,
+		store:         st,
+		broker:        broker,
+		peerSvc:       peerSvc,
+		msgSvc:        msgSvc,
+		worker:        worker,
+		controlOutbox: controlWorker,
+		peerMux:       pMux,
+		peerClient:    pc,
+		key:           key,
+		server:        ts,
 	}
 }
 
@@ -1537,7 +1572,7 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 	}
 }
 
-func TestSendMessageGroupUnimplementedAndListConversationsPeerDMOnly(t *testing.T) {
+func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 	t.Parallel()
 
 	clock := newTestClock()
@@ -1575,15 +1610,21 @@ func TestSendMessageGroupUnimplementedAndListConversationsPeerDMOnly(t *testing.
 		t.Fatalf("seed group conversation: %v", err)
 	}
 
-	// SendMessage on group conversation must return CodeUnimplemented until Step 3.
-	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	// SendMessage on an active group conversation creates a pending message with pending_count = 1.
+	sendResp, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
 		ConversationId: "grp-conv-1",
 		Body:           "hello group",
-	})); connect.CodeOf(sendErr) != connect.CodeUnimplemented {
-		t.Fatalf("SendMessage(group) code = %v, want CodeUnimplemented", connect.CodeOf(sendErr))
+	}))
+	if sendErr != nil {
+		t.Fatalf("SendMessage(group): %v", sendErr)
+	}
+	if sendResp.Msg.GetMessage().GetPendingCount() != 1 ||
+		sendResp.Msg.GetMessage().GetDeliveredCount() != 0 ||
+		sendResp.Msg.GetMessage().GetFailedCount() != 0 {
+		t.Fatalf("unexpected SendMessage(group) delivery counts: %+v", sendResp.Msg.GetMessage())
 	}
 
-	// ListConversations must populate Peer only for DM conversations, and group metadata for groups.
+	// ListConversations must populate Peer only for DM conversations, and group metadata + last_message counts for groups.
 	resp, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
 	if err != nil {
 		t.Fatalf("ListConversations: %v", err)
@@ -1603,6 +1644,9 @@ func TestSendMessageGroupUnimplementedAndListConversationsPeerDMOnly(t *testing.
 			}
 			if conv.GetName() != "Design" || conv.GetOwnRole() != "admin" || conv.GetMemberCount() != 2 || conv.GetLeftAtUnixMs() != 0 {
 				t.Fatalf("unexpected group conversation metadata: %+v", conv)
+			}
+			if conv.GetLastMessage() == nil || conv.GetLastMessage().GetPendingCount() != 1 {
+				t.Fatalf("unexpected group last_message: %+v", conv.GetLastMessage())
 			}
 		}
 	}

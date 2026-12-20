@@ -14,7 +14,9 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
@@ -34,6 +36,7 @@ const (
 	MaxListMessagesLimit = 100
 
 	maxRemoteMessageIDLen = 128
+	serverKeyFetchTimeout = 5 * time.Second
 
 	directionOutgoing = "outgoing"
 	directionIncoming = "incoming"
@@ -49,6 +52,11 @@ type OutboxWaker interface {
 	Wake()
 }
 
+// PeerKeyVerifier verifies and promotes a Stage 1 referenced peer via GetServerKey.
+type PeerKeyVerifier interface {
+	VerifyAndPromotePeerKey(ctx context.Context, peerRow sqlcgen.Peer) (sqlcgen.Peer, sqlcgen.PeerKey, error)
+}
+
 // Config configures the messaging Service.
 type Config struct {
 	// Registry provides supported cryptographic suites. Defaults to peercrypto.DefaultRegistry().
@@ -60,6 +68,9 @@ type Config struct {
 	// Waker is notified after SendMessage or RetryMessage commits an outbox row.
 	Waker OutboxWaker
 
+	// PeerKeyVerifier verifies and promotes Stage 1 referenced peers on demand.
+	PeerKeyVerifier PeerKeyVerifier
+
 	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
 	IsOwnAudience func(audience string) bool
 
@@ -68,13 +79,15 @@ type Config struct {
 }
 
 // Service implements messaging ClientService RPCs (SendMessage, RetryMessage,
-// ListConversations, ListMessages) and PeerService.DeliverMessage.
+// GetMessageDeliveries, ListConversations, ListMessages) and PeerService RPCs
+// (DeliverMessage, DeliverGroupMessage).
 type Service struct {
-	store         *store.Store
-	coder         *peercrypto.EnvelopeCoder
-	waker         OutboxWaker
-	isOwnAudience func(string) bool
-	now           func() time.Time
+	store           *store.Store
+	coder           *peercrypto.EnvelopeCoder
+	waker           OutboxWaker
+	peerKeyVerifier PeerKeyVerifier
+	isOwnAudience   func(string) bool
+	now             func() time.Time
 }
 
 // NewService constructs a messaging Service backed by st.
@@ -105,11 +118,12 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		store:         st,
-		coder:         coder,
-		waker:         cfg.Waker,
-		isOwnAudience: cfg.IsOwnAudience,
-		now:           nowFn,
+		store:           st,
+		coder:           coder,
+		waker:           cfg.Waker,
+		peerKeyVerifier: cfg.PeerKeyVerifier,
+		isOwnAudience:   cfg.IsOwnAudience,
+		now:             nowFn,
 	}, nil
 }
 
@@ -149,8 +163,8 @@ func (s *Service) SendMessage(
 			}
 			return fmt.Errorf("lookup conversation: %w", convErr)
 		}
-		if conv.Kind == "group" {
-			return connect.NewError(connect.CodeUnimplemented, errors.New("group messaging is not implemented yet"))
+		if conv.Kind == "group" && conv.LeftAt.Valid {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("you are no longer a member of this group"))
 		}
 
 		peerIDs, peersErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
@@ -158,6 +172,9 @@ func (s *Service) SendMessage(
 			return fmt.Errorf("list conversation members: %w", peersErr)
 		}
 		if len(peerIDs) == 0 {
+			if conv.Kind == "group" {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("group has no other active members"))
+			}
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("conversation has no linked contact"))
 		}
 
@@ -178,6 +195,17 @@ func (s *Service) SendMessage(
 		}
 
 		for _, peerID := range peerIDs {
+			if conv.Kind == "group" {
+				if delivErr := q.UpsertMessageDelivery(ctx, sqlcgen.UpsertMessageDeliveryParams{
+					MessageID:    msgRow.ID,
+					PeerID:       peerID,
+					Status:       statusPending,
+					ErrorMessage: "",
+					UpdatedAt:    nowMs,
+				}); delivErr != nil {
+					return fmt.Errorf("insert message delivery: %w", delivErr)
+				}
+			}
 			if _, outboxErr := q.InsertOutbox(ctx, sqlcgen.InsertOutboxParams{
 				MessageID:     msgRow.ID,
 				PeerID:        peerID,
@@ -199,6 +227,9 @@ func (s *Service) SendMessage(
 		}
 
 		protoMsg = messageToProto(msgRow, conv.PublicID)
+		if conv.Kind == "group" {
+			protoMsg.PendingCount = int32(len(peerIDs)) //nolint:gosec // group member count is bounded by 50
+		}
 		ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(protoMsg), nowMs)
 		if evErr != nil {
 			return evErr
@@ -221,9 +252,51 @@ func (s *Service) SendMessage(
 	}), nil
 }
 
-// RetryMessage resets a failed outgoing message back to pending, re-enqueues it
-// in the outbox for immediate delivery, emits MessageStatusChanged(pending),
-// and wakes the outbox worker.
+// GetMessageDeliveries returns per-recipient delivery status for an outgoing message.
+func (s *Service) GetMessageDeliveries(
+	ctx context.Context,
+	req *connect.Request[wicketv1.GetMessageDeliveriesRequest],
+) (*connect.Response[wicketv1.GetMessageDeliveriesResponse], error) {
+	msgPublicID := strings.TrimSpace(req.Msg.GetMessageId())
+	if msgPublicID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message_id is required"))
+	}
+
+	msgRow, err := s.store.Reader().GetOwnerMessageByPublicID(ctx, msgPublicID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("message not found"))
+		}
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup outgoing message: %w", err))
+	}
+
+	rows, err := s.store.Reader().ListMessageDeliveriesByMessageID(ctx, msgRow.ID)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list message deliveries: %w", err))
+	}
+
+	deliveries := make([]*wicketv1.MessageDelivery, 0, len(rows))
+	for _, r := range rows {
+		deliveries = append(deliveries, &wicketv1.MessageDelivery{
+			PeerId:          r.PeerPublicID,
+			DisplayName:     r.DisplayName,
+			BaseUrl:         r.BaseUrl,
+			Status:          statusToProto(r.Status),
+			ErrorMessage:    r.ErrorMessage,
+			UpdatedAtUnixMs: r.UpdatedAt,
+		})
+	}
+
+	return connect.NewResponse(&wicketv1.GetMessageDeliveriesResponse{
+		Deliveries: deliveries,
+	}), nil
+}
+
+// RetryMessage resets failed deliveries for an outgoing message back to pending,
+// re-enqueues them in the outbox for immediate delivery, emits delivery/status
+// events, and wakes the outbox worker. For group messages, retry is allowed
+// whenever failed_count > 0 (even while other recipients are still pending) and
+// re-enqueues only failed recipients.
 func (s *Service) RetryMessage(
 	ctx context.Context,
 	req *connect.Request[wicketv1.RetryMessageRequest],
@@ -235,7 +308,7 @@ func (s *Service) RetryMessage(
 
 	nowMs := s.now().UnixMilli()
 	var protoMsg *wicketv1.Message
-	var eventID int64
+	var eventIDs []int64
 
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		msgRow, lookupErr := q.GetOwnerMessageByPublicID(ctx, msgPublicID)
@@ -253,16 +326,108 @@ func (s *Service) RetryMessage(
 			return fmt.Errorf("lookup outgoing message: %w", lookupErr)
 		}
 
-		if msgRow.Status != statusFailed {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only failed messages can be retried"))
-		}
-
 		conv, convErr := q.GetConversationByID(ctx, msgRow.ConversationID)
 		if convErr != nil {
 			if errors.Is(convErr, sql.ErrNoRows) {
 				return connect.NewError(connect.CodeNotFound, errors.New("conversation not found"))
 			}
 			return fmt.Errorf("lookup conversation: %w", convErr)
+		}
+
+		if conv.Kind == "group" {
+			if conv.LeftAt.Valid {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("you are no longer a member of this group"))
+			}
+
+			failedPeerIDs, failErr := q.ListFailedDeliveryPeerIDs(ctx, msgRow.ID)
+			if failErr != nil {
+				return fmt.Errorf("list failed deliveries: %w", failErr)
+			}
+			if len(failedPeerIDs) == 0 {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New("message has no failed deliveries to retry"))
+			}
+
+			if resetErr := q.ResetFailedMessageDeliveries(ctx, sqlcgen.ResetFailedMessageDeliveriesParams{
+				UpdatedAt: nowMs,
+				MessageID: msgRow.ID,
+			}); resetErr != nil {
+				return fmt.Errorf("reset failed deliveries: %w", resetErr)
+			}
+
+			for _, peerID := range failedPeerIDs {
+				if _, outboxErr := q.UpsertOutbox(ctx, sqlcgen.UpsertOutboxParams{
+					MessageID:     msgRow.ID,
+					PeerID:        peerID,
+					Attempts:      0,
+					NextAttemptAt: nowMs,
+					LastError:     "",
+					CreatedAt:     nowMs,
+					UpdatedAt:     nowMs,
+				}); outboxErr != nil {
+					return fmt.Errorf("re-enqueue group outbox delivery: %w", outboxErr)
+				}
+			}
+
+			prevStatus := msgRow.Status
+			updated, updateErr := q.UpdateMessageStatus(ctx, sqlcgen.UpdateMessageStatusParams{
+				Status:       statusPending,
+				ErrorMessage: "",
+				UpdatedAt:    nowMs,
+				ID:           msgRow.ID,
+			})
+			if updateErr != nil {
+				return fmt.Errorf("update group message status: %w", updateErr)
+			}
+
+			counts, countErr := q.CountMessageDeliveriesByStatus(ctx, updated.ID)
+			if countErr != nil {
+				return fmt.Errorf("count message deliveries: %w", countErr)
+			}
+
+			deliveredCount := int32(counts.DeliveredCount) //nolint:gosec // group member count is bounded by 50
+			pendingCount := int32(counts.PendingCount)     //nolint:gosec // group member count is bounded by 50
+			failedCount := int32(counts.FailedCount)       //nolint:gosec // group member count is bounded by 50
+
+			protoMsg = messageToProto(updated, conv.PublicID)
+			protoMsg.DeliveredCount = deliveredCount
+			protoMsg.PendingCount = pendingCount
+			protoMsg.FailedCount = failedCount
+
+			evDeliv, evErr := events.InsertTx(
+				ctx,
+				q,
+				events.MessageDeliveryChanged(
+					updated.PublicID,
+					conv.PublicID,
+					wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+					deliveredCount,
+					pendingCount,
+					failedCount,
+				),
+				nowMs,
+			)
+			if evErr != nil {
+				return evErr
+			}
+			eventIDs = append(eventIDs, evDeliv.ID)
+
+			if prevStatus != statusPending {
+				evStatus, stErr := events.InsertTx(
+					ctx,
+					q,
+					events.MessageStatusChanged(updated.PublicID, conv.PublicID, wicketv1.MessageStatus_MESSAGE_STATUS_PENDING, ""),
+					nowMs,
+				)
+				if stErr != nil {
+					return stErr
+				}
+				eventIDs = append(eventIDs, evStatus.ID)
+			}
+			return nil
+		}
+
+		if msgRow.Status != statusFailed {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only failed messages can be retried"))
 		}
 
 		peerIDs, peersErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
@@ -307,7 +472,7 @@ func (s *Service) RetryMessage(
 		if evErr != nil {
 			return evErr
 		}
-		eventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
@@ -317,7 +482,9 @@ func (s *Service) RetryMessage(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 
-	s.store.Broker().Notify(eventID)
+	for _, id := range eventIDs {
+		s.store.Broker().Notify(id)
+	}
 	s.wakeOutbox()
 
 	return connect.NewResponse(&wicketv1.RetryMessageResponse{
@@ -422,6 +589,9 @@ func (s *Service) DeliverMessage(
 			PublicID:     messageID,
 		})
 		if lookupErr == nil {
+			if existing.ConversationID != conv.ID {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("message_id belongs to a different conversation"))
+			}
 			receivedAtMs = existing.CreatedAt
 			return nil
 		}
@@ -496,6 +666,262 @@ func (s *Service) DeliverMessage(
 	return connect.NewResponse(signedResp), nil
 }
 
+// DeliverGroupMessage implements PeerService.DeliverGroupMessage. It verifies
+// the sender's verified key (promoting a Stage 1 referenced peer on demand if
+// needed), verifies the SignedEnvelope, requires the sender to be an active
+// member of an active group conversation, deduplicates by (sender_peer_id,
+// public_id), persists the message and MessageCreated event, and returns a
+// signed response.
+func (s *Service) DeliverGroupMessage(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SignedEnvelope],
+) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	env := req.Msg
+	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing sender envelope authentication"))
+	}
+	if !s.isOwnAudience(env.GetAudience()) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("group message is for another server"))
+	}
+
+	var senderSuiteID string
+	var senderPubKey []byte
+	var senderBaseURL string
+
+	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
+	switch {
+	case err == nil:
+		if peerKey.KeyVerified == 0 {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
+		}
+		senderSuiteID = peerKey.SuiteID
+		senderPubKey = peerKey.PublicKey
+		senderBaseURL = peerKey.BaseUrl
+
+	case errors.Is(err, sql.ErrNoRows):
+		refPeer, refErr := s.store.Reader().GetPeerByExpectedKeyID(ctx, env.GetKeyId())
+		switch {
+		case refErr == nil:
+			promotedPeer, promotedKey, promErr := s.promoteStage1PeerOnDemand(ctx, refPeer)
+			if promErr != nil {
+				return nil, promErr
+			}
+			senderSuiteID = promotedKey.SuiteID
+			senderPubKey = promotedKey.PublicKey
+			senderBaseURL = promotedPeer.BaseUrl
+		case errors.Is(refErr, sql.ErrNoRows):
+			// Re-check peer_keys once in case a concurrent Stage 1 -> Stage 2
+			// promotion completed between the two reader queries.
+			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
+			switch {
+			case recheckErr == nil:
+				if recheckKey.KeyVerified == 0 {
+					return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
+				}
+				senderSuiteID = recheckKey.SuiteID
+				senderPubKey = recheckKey.PublicKey
+				senderBaseURL = recheckKey.BaseUrl
+			case errors.Is(recheckErr, sql.ErrNoRows):
+				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+			default:
+				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("recheck sender key: %w", recheckErr))
+			}
+		default:
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup referenced sender peer: %w", refErr))
+		}
+
+	default:
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
+	}
+
+	if senderSuiteID != env.GetSuiteId() {
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
+	}
+
+	var deliverReq wicketv1.DeliverGroupMessageRequest
+	if verifyErr := s.coder.VerifyAndUnmarshal(
+		env,
+		wicketv1connect.PeerServiceDeliverGroupMessageProcedure,
+		peercrypto.DirectionRequest,
+		senderPubKey,
+		&deliverReq,
+	); verifyErr != nil {
+		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed group message payload"))
+		}
+		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid group message signature"))
+	}
+
+	groupID := strings.TrimSpace(deliverReq.GetGroupId())
+	if groupID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("group_id is required"))
+	}
+	messageID := strings.TrimSpace(deliverReq.GetMessageId())
+	if messageID == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message_id is required"))
+	}
+	if len(messageID) > maxRemoteMessageIDLen {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("message_id must be at most %d bytes", maxRemoteMessageIDLen))
+	}
+	if deliverReq.GetContentType() != ContentTypeTextPlain {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unsupported content_type"))
+	}
+	body := deliverReq.GetBody()
+	if bodyErr := validateMessageBody(body); bodyErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr)
+	}
+
+	localKey, err := s.loadActiveServerKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	nowMs := s.now().UnixMilli()
+	receivedAtMs := nowMs
+	var inserted bool
+	var eventID int64
+
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
+		if keyErr != nil {
+			if errors.Is(keyErr, sql.ErrNoRows) {
+				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+			}
+			return fmt.Errorf("verify sender key in tx: %w", keyErr)
+		}
+		if activeKey.KeyVerified == 0 {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
+		}
+
+		conv, convErr := q.GetConversationByPublicID(ctx, groupID)
+		if convErr != nil {
+			if errors.Is(convErr, sql.ErrNoRows) {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("group conversation not found"))
+			}
+			return fmt.Errorf("lookup group conversation: %w", convErr)
+		}
+		if conv.Kind != "group" {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("conversation is not a group"))
+		}
+		if conv.LeftAt.Valid {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("this server is no longer a member of the group"))
+		}
+
+		isMember, memErr := q.IsConversationMember(ctx, sqlcgen.IsConversationMemberParams{
+			ConversationID: conv.ID,
+			PeerID:         activeKey.PeerID,
+		})
+		if memErr != nil {
+			return fmt.Errorf("check group membership: %w", memErr)
+		}
+		if !isMember {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not an active member of this group"))
+		}
+
+		existing, lookupErr := q.GetPeerMessageByPublicID(ctx, sqlcgen.GetPeerMessageByPublicIDParams{
+			SenderPeerID: sql.NullInt64{Int64: activeKey.PeerID, Valid: true},
+			PublicID:     messageID,
+		})
+		if lookupErr == nil {
+			if existing.ConversationID != conv.ID {
+				return connect.NewError(connect.CodePermissionDenied, errors.New("message_id belongs to a different conversation"))
+			}
+			receivedAtMs = existing.CreatedAt
+			return nil
+		}
+		if !errors.Is(lookupErr, sql.ErrNoRows) {
+			return fmt.Errorf("check duplicate incoming group message: %w", lookupErr)
+		}
+
+		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
+			PublicID:       messageID,
+			ConversationID: conv.ID,
+			SenderPeerID:   sql.NullInt64{Int64: activeKey.PeerID, Valid: true},
+			Direction:      directionIncoming,
+			ContentType:    ContentTypeTextPlain,
+			Body:           body,
+			Status:         statusReceived,
+			ErrorMessage:   "",
+			CreatedAt:      nowMs,
+			UpdatedAt:      nowMs,
+		})
+		if insertErr != nil {
+			return fmt.Errorf("insert incoming group message: %w", insertErr)
+		}
+
+		if touchErr := q.TouchConversation(ctx, sqlcgen.TouchConversationParams{
+			UpdatedAt: nowMs,
+			ID:        conv.ID,
+		}); touchErr != nil {
+			return fmt.Errorf("touch group conversation: %w", touchErr)
+		}
+
+		protoMsg := messageToProto(msgRow, conv.PublicID)
+		protoMsg.SenderPeerId = activeKey.PeerPublicID
+		protoMsg.SenderDisplayName = activeKey.DisplayName
+		protoMsg.SenderBaseUrl = activeKey.BaseUrl
+
+		ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(protoMsg), nowMs)
+		if evErr != nil {
+			return evErr
+		}
+		eventID = ev.ID
+		inserted = true
+		return nil
+	})
+	if err != nil {
+		if _, ok := errors.AsType[*connect.Error](err); ok {
+			return nil, err
+		}
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+
+	if inserted {
+		s.store.Broker().Notify(eventID)
+	}
+
+	deliverResp := &wicketv1.DeliverGroupMessageResponse{
+		MessageId:        messageID,
+		ReceivedAtUnixMs: receivedAtMs,
+	}
+	reqHash, err := peercrypto.RequestHash(env, wicketv1connect.PeerServiceDeliverGroupMessageProcedure)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("hash deliver group message request: %w", err))
+	}
+	signedResp, err := s.coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverGroupMessageProcedure,
+		peercrypto.DirectionResponse,
+		localKey.SuiteID,
+		localKey.KeyID,
+		localKey.PrivateKey,
+		senderBaseURL,
+		reqHash,
+		deliverResp,
+	)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign deliver group message response: %w", err))
+	}
+
+	return connect.NewResponse(signedResp), nil
+}
+
+func (s *Service) promoteStage1PeerOnDemand(ctx context.Context, refPeer sqlcgen.Peer) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	if s.peerKeyVerifier == nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, errors.New("peer key verification unavailable"))
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
+	defer cancel()
+
+	promotedPeer, promotedKey, err := s.peerKeyVerifier.VerifyAndPromotePeerKey(fetchCtx, refPeer)
+	if err != nil {
+		if errors.Is(err, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(err) {
+			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("peer server key verification failed: %w", err))
+		}
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, fmt.Errorf("peer server key temporarily unreachable: %w", err))
+	}
+	return promotedPeer, promotedKey, nil
+}
+
 // ListConversations returns all conversations ordered by latest message
 // timestamp descending (falling back to conversation updated_at/created_at).
 func (s *Service) ListConversations(
@@ -546,12 +972,25 @@ func (s *Service) ListMessages(
 	}
 
 	beforeID := strings.TrimSpace(req.Msg.GetBeforeId())
-	var rows []sqlcgen.Message
+	var messages []*wicketv1.Message
+	hasMore := false
+
 	if beforeID == "" {
-		rows, err = s.store.Reader().ListMessages(ctx, sqlcgen.ListMessagesParams{
+		rows, listErr := s.store.Reader().ListMessages(ctx, sqlcgen.ListMessagesParams{
 			ConversationID: conv.ID,
 			Limit:          int64(limit + 1),
 		})
+		if listErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list messages: %w", listErr))
+		}
+		if len(rows) > limit {
+			hasMore = true
+			rows = rows[:limit]
+		}
+		messages = make([]*wicketv1.Message, 0, len(rows))
+		for _, row := range rows {
+			messages = append(messages, listMessageRowToProto(row, conv.PublicID))
+		}
 	} else {
 		cursorMsg, cursorErr := s.store.Reader().GetMessageByConversationAndPublicID(ctx, sqlcgen.GetMessageByConversationAndPublicIDParams{
 			ConversationID: conv.ID,
@@ -563,25 +1002,22 @@ func (s *Service) ListMessages(
 			}
 			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup before_id cursor: %w", cursorErr))
 		}
-		rows, err = s.store.Reader().ListMessagesBeforeID(ctx, sqlcgen.ListMessagesBeforeIDParams{
+		rows, listErr := s.store.Reader().ListMessagesBeforeID(ctx, sqlcgen.ListMessagesBeforeIDParams{
 			ConversationID: conv.ID,
 			ID:             cursorMsg.ID,
 			Limit:          int64(limit + 1),
 		})
-	}
-	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list messages: %w", err))
-	}
-
-	hasMore := false
-	if len(rows) > limit {
-		hasMore = true
-		rows = rows[:limit]
-	}
-
-	messages := make([]*wicketv1.Message, 0, len(rows))
-	for _, row := range rows {
-		messages = append(messages, messageToProto(row, conv.PublicID))
+		if listErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list messages: %w", listErr))
+		}
+		if len(rows) > limit {
+			hasMore = true
+			rows = rows[:limit]
+		}
+		messages = make([]*wicketv1.Message, 0, len(rows))
+		for _, row := range rows {
+			messages = append(messages, listMessageRowToProto(sqlcgen.ListMessagesRow(row), conv.PublicID))
+		}
 	}
 
 	return connect.NewResponse(&wicketv1.ListMessagesResponse{
@@ -676,6 +1112,27 @@ func messageToProto(row sqlcgen.Message, conversationPublicID string) *wicketv1.
 		Status:          statusToProto(row.Status),
 		ErrorMessage:    row.ErrorMessage,
 		CreatedAtUnixMs: row.CreatedAt,
+		IsSystem:        row.IsSystem == 1,
+	}
+}
+
+func listMessageRowToProto(row sqlcgen.ListMessagesRow, conversationPublicID string) *wicketv1.Message {
+	return &wicketv1.Message{
+		Id:                row.PublicID,
+		ConversationId:    conversationPublicID,
+		Direction:         directionToProto(row.Direction),
+		ContentType:       row.ContentType,
+		Body:              row.Body,
+		Status:            statusToProto(row.Status),
+		ErrorMessage:      row.ErrorMessage,
+		CreatedAtUnixMs:   row.CreatedAt,
+		SenderPeerId:      row.SenderPeerPublicID,
+		SenderDisplayName: row.SenderDisplayName,
+		SenderBaseUrl:     row.SenderBaseUrl,
+		IsSystem:          row.IsSystem == 1,
+		DeliveredCount:    int32(row.DeliveredCount), //nolint:gosec // group member count is bounded by 50
+		PendingCount:      int32(row.PendingCount),   //nolint:gosec // group member count is bounded by 50
+		FailedCount:       int32(row.FailedCount),    //nolint:gosec // group member count is bounded by 50
 	}
 }
 
@@ -703,14 +1160,21 @@ func conversationRowToProto(row sqlcgen.ListConversationsWithDetailsRow) *wicket
 	}
 	if row.LastMessagePublicID.Valid {
 		conv.LastMessage = &wicketv1.Message{
-			Id:              row.LastMessagePublicID.String,
-			ConversationId:  row.PublicID,
-			Direction:       directionToProto(row.LastMessageDirection.String),
-			ContentType:     row.LastMessageContentType.String,
-			Body:            row.LastMessageBody.String,
-			Status:          statusToProto(row.LastMessageStatus.String),
-			ErrorMessage:    row.LastMessageErrorMessage.String,
-			CreatedAtUnixMs: row.LastMessageCreatedAt.Int64,
+			Id:                row.LastMessagePublicID.String,
+			ConversationId:    row.PublicID,
+			Direction:         directionToProto(row.LastMessageDirection.String),
+			ContentType:       row.LastMessageContentType.String,
+			Body:              row.LastMessageBody.String,
+			Status:            statusToProto(row.LastMessageStatus.String),
+			ErrorMessage:      row.LastMessageErrorMessage.String,
+			CreatedAtUnixMs:   row.LastMessageCreatedAt.Int64,
+			SenderPeerId:      row.LastMessageSenderPeerPublicID,
+			SenderDisplayName: row.LastMessageSenderDisplayName,
+			SenderBaseUrl:     row.LastMessageSenderBaseUrl,
+			IsSystem:          row.LastMessageIsSystem == 1,
+			DeliveredCount:    int32(row.LastMessageDeliveredCount), //nolint:gosec // group member count is bounded by 50
+			PendingCount:      int32(row.LastMessagePendingCount),   //nolint:gosec // group member count is bounded by 50
+			FailedCount:       int32(row.LastMessageFailedCount),    //nolint:gosec // group member count is bounded by 50
 		}
 	}
 	return conv

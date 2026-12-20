@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -292,12 +294,12 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 		t.Fatal("Alice missing group_updated event")
 	}
 
-	// SendMessage on group must return CodeUnimplemented until Step 3.
+	// SendMessage on a solo group with no other active members must fail with CodeFailedPrecondition.
 	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
 		ConversationId: groupID,
 		Body:           "hello group",
-	})); connect.CodeOf(sendErr) != connect.CodeUnimplemented {
-		t.Fatalf("SendMessage(group) code = %v, want CodeUnimplemented", connect.CodeOf(sendErr))
+	})); connect.CodeOf(sendErr) != connect.CodeFailedPrecondition {
+		t.Fatalf("SendMessage(solo group) code = %v, want CodeFailedPrecondition", connect.CodeOf(sendErr))
 	}
 
 	// ListConversations must NOT populate Conversation.peer for groups.
@@ -543,6 +545,186 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}
 	if declineResp.Msg.GetInvite().GetStatus() != group.InviteStatusDeclined || declineResp.Msg.GetConversation() != nil {
 		t.Fatalf("unexpected decline response: %+v", declineResp.Msg)
+	}
+
+	// 9. Verify system event messages were recorded on Alice, Bob, and Charlie.
+	aliceMsgs, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		ConversationId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice ListMessages: %v", err)
+	}
+	aliceSysBodies := make([]string, 0, len(aliceMsgs.Msg.GetMessages()))
+	for _, m := range aliceMsgs.Msg.GetMessages() {
+		if !m.GetIsSystem() {
+			t.Fatalf("unexpected non-system message on Alice: %+v", m)
+		}
+		if m.GetDirection() != wicketv1.MessageDirection_MESSAGE_DIRECTION_INCOMING ||
+			m.GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED ||
+			m.GetSenderPeerId() != "" {
+			t.Fatalf("invalid system message shape on Alice: %+v", m)
+		}
+		aliceSysBodies = append(aliceSysBodies, m.GetBody())
+	}
+	for _, want := range []string{
+		"Bob joined",
+		"Bob is now an admin",
+		"You stepped down as admin",
+		"Charlie joined",
+		"Bob left",
+	} {
+		if !slices.Contains(aliceSysBodies, want) {
+			t.Fatalf("Alice system messages = %v, missing %q", aliceSysBodies, want)
+		}
+	}
+	if !hasEventType(t, alice.store, events.TypeMessageCreated) {
+		t.Fatal("Alice missing message_created event for system messages")
+	}
+
+	charlieMsgs, err := charlie.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		ConversationId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Charlie ListMessages: %v", err)
+	}
+	var charlieSysBodies []string
+	for _, m := range charlieMsgs.Msg.GetMessages() {
+		if m.GetIsSystem() {
+			charlieSysBodies = append(charlieSysBodies, m.GetBody())
+		}
+	}
+	for _, want := range []string{"You joined", "You were removed"} {
+		if !slices.Contains(charlieSysBodies, want) {
+			t.Fatalf("Charlie system messages = %v, missing %q", charlieSysBodies, want)
+		}
+	}
+}
+
+func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
+	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
+	aliceBobID := linkContacts(t, alice, bob)
+
+	createResp, err := alice.groupSvc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       "Alpha",
+		ContactIds: []string{aliceBobID},
+	}))
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	groupID := createResp.Msg.GetConversation().GetId()
+
+	var bobInvID string
+	waitFor(t, 3*time.Second, func() bool {
+		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
+		if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+			return false
+		}
+		bobInvID = resp.Msg.GetInvites()[0].GetInviteId()
+		return true
+	}, "Bob receives invite")
+
+	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+		InviteId: bobInvID,
+		Accept:   true,
+	})); err != nil {
+		t.Fatalf("Bob accept invite: %v", err)
+	}
+	waitFor(t, 3*time.Second, func() bool {
+		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		}))
+		return memErr == nil && len(resp.Msg.GetMembers()) == 2
+	}, "Alice sees Bob joined")
+
+	// Send a valid GROUP_RENAMED from Alice to Bob twice with the same event_id.
+	coder := peercrypto.NewEnvelopeCoder()
+	nowMs := time.Now().UnixMilli()
+	renameReq := &wicketv1.DeliverGroupEventRequest{
+		EventId:         "evt-rename-dedup-1",
+		GroupId:         groupID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      alice.key.KeyID,
+		GroupName:       "Beta",
+		TimestampUnixMs: nowMs,
+	}
+	signedRename, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverGroupEventProcedure,
+		peercrypto.DirectionRequest,
+		alice.key.SuiteID,
+		alice.key.KeyID,
+		alice.key.PrivateKey,
+		bob.baseURL,
+		nil,
+		renameReq,
+	)
+	if err != nil {
+		t.Fatalf("sign rename event: %v", err)
+	}
+	if _, err = bob.groupSvc.DeliverGroupEvent(t.Context(), connect.NewRequest(signedRename)); err != nil {
+		t.Fatalf("first DeliverGroupEvent(rename): %v", err)
+	}
+	if _, err = bob.groupSvc.DeliverGroupEvent(t.Context(), connect.NewRequest(signedRename)); err != nil {
+		t.Fatalf("duplicate DeliverGroupEvent(rename): %v", err)
+	}
+
+	// Send a no-op/unauthorized GROUP_RENAMED from Bob (non-admin) to Alice.
+	unauthRename := &wicketv1.DeliverGroupEventRequest{
+		EventId:         "evt-unauth-rename-1",
+		GroupId:         groupID,
+		EventType:       group.EventGroupRenamed,
+		ActorKeyId:      bob.key.KeyID,
+		GroupName:       "Hijacked",
+		TimestampUnixMs: nowMs + 100,
+	}
+	signedUnauth, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverGroupEventProcedure,
+		peercrypto.DirectionRequest,
+		bob.key.SuiteID,
+		bob.key.KeyID,
+		bob.key.PrivateKey,
+		alice.baseURL,
+		nil,
+		unauthRename,
+	)
+	if err != nil {
+		t.Fatalf("sign unauthorized rename: %v", err)
+	}
+	if _, err = alice.groupSvc.DeliverGroupEvent(t.Context(), connect.NewRequest(signedUnauth)); err != nil {
+		t.Fatalf("DeliverGroupEvent(unauth rename): %v", err)
+	}
+
+	// Bob should have exactly one "Alice renamed the group to Beta" message (no duplicate).
+	bobMsgs, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		ConversationId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Bob ListMessages: %v", err)
+	}
+	renameCount := 0
+	for _, m := range bobMsgs.Msg.GetMessages() {
+		if m.GetIsSystem() && m.GetBody() == "Alice renamed the group to Beta" {
+			renameCount++
+		}
+	}
+	if renameCount != 1 {
+		t.Fatalf("Bob rename system message count = %d, want 1", renameCount)
+	}
+
+	// Alice must NOT have any "Hijacked" rename system message.
+	aliceMsgs, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		ConversationId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice ListMessages: %v", err)
+	}
+	for _, m := range aliceMsgs.Msg.GetMessages() {
+		if m.GetIsSystem() && strings.Contains(m.GetBody(), "Hijacked") {
+			t.Fatalf("Alice unexpectedly inserted system message for unauthorized rename: %+v", m)
+		}
 	}
 }
 

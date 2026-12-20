@@ -456,12 +456,27 @@ func (s *Service) DeliverGroupEvent(
 			return fmt.Errorf("insert group event: %w", insErr)
 		}
 
-		convProto, woke, foldErr := s.foldAndMaterializeTx(ctx, q, currentConv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, currentConv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
 		if woke {
 			wakeOutbox = true
+		}
+
+		afterMembers, afterErr := q.ListGroupMembersWithDetails(ctx, currentConv.ID)
+		if afterErr != nil {
+			return fmt.Errorf("list folded group members: %w", afterErr)
+		}
+
+		if folded.AppliedEvents[eventReq.GetEventId()] {
+			if sysBody := remoteEventSystemMessage(&eventReq, members, afterMembers, localKey.KeyID); sysBody != "" {
+				sysEvID, sysErr := insertSystemMessageTx(ctx, q, currentConv.ID, currentConv.PublicID, sysBody, nowMs)
+				if sysErr != nil {
+					return sysErr
+				}
+				brokerEventIDs = append(brokerEventIDs, sysEvID)
+			}
 		}
 
 		ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
@@ -475,10 +490,6 @@ func (s *Service) DeliverGroupEvent(
 			return fmt.Errorf("reload folded group conversation: %w", reloadErr)
 		}
 		if !reloaded.LeftAt.Valid && reloaded.OwnRole == RoleAdmin {
-			afterMembers, afterErr := q.ListGroupMembersWithDetails(ctx, reloaded.ID)
-			if afterErr != nil {
-				return fmt.Errorf("list folded group members: %w", afterErr)
-			}
 			if isActiveGroupMember(afterMembers, env.GetKeyId()) {
 				snap, snapErr := s.buildSignedSnapshotTx(ctx, q, reloaded, localKey, localDisplayName, nowMs)
 				if snapErr != nil {
@@ -1034,7 +1045,7 @@ func (s *Service) reconcileAdminSnapshot(
 			}
 		}
 
-		convProto, woke, foldErr := s.foldAndMaterializeTx(dbCtx, q, conv.ID, dc.LocalKey.KeyID, nowMs)
+		convProto, _, woke, foldErr := s.foldAndMaterializeTx(dbCtx, q, conv.ID, dc.LocalKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
@@ -1085,4 +1096,54 @@ func (s *Service) reconcileAdminSnapshot(
 	if wakeOutbox {
 		s.wakeControlOutbox()
 	}
+}
+
+func remoteEventSystemMessage(
+	ev *wicketv1.DeliverGroupEventRequest,
+	beforeMembers []sqlcgen.ListGroupMembersWithDetailsRow,
+	afterMembers []sqlcgen.ListGroupMembersWithDetailsRow,
+	ownKeyID string,
+) string {
+	switch ev.GetEventType() {
+	case EventMemberJoined:
+		name := cmp.Or(
+			findMemberLabel(afterMembers, ev.GetActorKeyId()),
+			strings.TrimSpace(ev.GetTargetDisplayName()),
+			findMemberLabel(beforeMembers, ev.GetActorKeyId()),
+			strings.TrimSpace(ev.GetTargetBaseUrl()),
+			"A member",
+		)
+		return fmt.Sprintf("%s joined", name)
+	case EventMemberLeft:
+		return fmt.Sprintf("%s left", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"))
+	case EventMemberRemoved:
+		if ev.GetTargetKeyId() == ownKeyID {
+			return "You were removed"
+		}
+		return fmt.Sprintf("%s was removed", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member"))
+	case EventMemberPromoted:
+		if ev.GetTargetKeyId() == ownKeyID {
+			return "You are now an admin"
+		}
+		return fmt.Sprintf("%s is now an admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member"))
+	case EventAdminSteppedDown:
+		return fmt.Sprintf("%s stepped down as admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"))
+	case EventGroupRenamed:
+		name := strings.TrimSpace(ev.GetGroupName())
+		if name == "" {
+			return ""
+		}
+		return fmt.Sprintf("%s renamed the group to %s", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"), name)
+	default:
+		return ""
+	}
+}
+
+func findMemberLabel(members []sqlcgen.ListGroupMembersWithDetailsRow, keyID string) string {
+	for _, m := range members {
+		if m.KeyID == keyID || m.ExpectedKeyID == keyID {
+			return memberDisplayLabel(m.DisplayName, m.BaseUrl)
+		}
+	}
+	return ""
 }
