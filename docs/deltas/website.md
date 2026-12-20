@@ -71,7 +71,7 @@ const docFrontmatter = z.object({
   - Security policy: `security@relevatist.com` and GitHub Security Advisories.
   - Code of conduct: Contributor Covenant 3.0, enforcement contact `hello@relevatist.com`.
   - Roadmap: drafted from current repo alpha state and existing delta plans.
-  - Terms of service: plain-language draft for `wicket.chat` covering "Software, not a service" and Apache 2.0.
+  - Terms of service: plain-language terms for `wicket.chat` covering "Software, not a service", Apache 2.0, names/logos (Apache 2.0 Section 6, unregistered), website acceptable use, privacy/Cloudflare Pages hosting, limitation of liability, severability, and governing law (Ontario, Canada).
 
 Makefile targets:
 
@@ -108,7 +108,6 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
 - CI and audit: add `site/` lint and build to `.github/workflows/ci.yml` (`check` job), add `osv-scanner` scan of `site/package-lock.json` to `make audit`, add `/site` to `.github/dependabot.yml`, and deploy `site/dist` via `wrangler pages deploy` from a SHA-pinned GitHub Actions workflow on `main`.
 
 ## Open questions
-- Terms of service governing jurisdiction and owner/legal review before publishing. (blocks 5)
 - Any additional roadmap items beyond current alpha state, domain migration, and key rotation. (blocks 5)
 
 ## Steps
