@@ -107,9 +107,6 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
 - Repo rules (`AGENTS.md`): "Commit-per-step workflow", "Strict linting", "npm security", "Documentation".
 - CI and audit: add `site/` lint and build to `.github/workflows/ci.yml` (`check` job), add `osv-scanner` scan of `site/package-lock.json` to `make audit`, add `/site` to `.github/dependabot.yml`, and deploy `site/dist` via `wrangler pages deploy` from a SHA-pinned GitHub Actions workflow on `main`.
 
-## Open questions
-- Any additional roadmap items beyond current alpha state, domain migration, and key rotation. (blocks 5)
-
 ## Steps
 - [x] 1. Scaffold `site/` Astro project, design tokens, theme toggle, shared layout, home page, and CI/Makefile checks (MR)
   - Done when: `site/` builds static output with zero lint or type errors; `/` renders the handoff home page with core messaging, self-hosted IBM Plex fonts, SVG illustrations, FOUC-free OS-default light/dark toggle, and collapsible mobile header menu; `make site-lint`, `make site-build`, CI `check`, `make audit`, and `.github/dependabot.yml` include `site/`; `AGENTS.md`, `docs/how-to/develop.md`, and `docs/reference/ci.md` are updated (stories 1, 4, 5).
@@ -128,7 +125,7 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
   - Done when: a SHA-pinned GitHub Actions workflow builds `site/` and deploys `site/dist` to Cloudflare Pages via `wrangler pages deploy` on push to `main`; `docs/reference/ci.md` documents the deploy workflow and its secrets.
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
   - Note: Complete steps 5 and 6 before merging to `main` so the first deploy runs with approved copy and configured secrets.
-- [ ] 5. Review Terms of service and Roadmap before publishing (manual)
+- [x] 5. Review Terms of service and Roadmap before publishing (manual)
   - Needs: 3
   - Done when: owner has reviewed `/terms/` (adding governing jurisdiction if desired) and `/roadmap/` (adding any extra planned items) and confirmed both are ready to publish.
 - [ ] 6. Provision Cloudflare Pages project, custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
