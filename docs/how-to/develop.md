@@ -1,4 +1,8 @@
-# Develop Wicket
+---
+title: Develop Wicket
+description: Set up a local development environment, run checks, and test chat between local servers.
+order: 5
+---
 
 ## Set up
 
@@ -15,7 +19,12 @@ make lint          # Run buf lint, golangci-lint, Biome, and tsc
 make test          # Run Go and frontend unit tests
 make test-e2e      # Build the PWA and run the two-server Go E2E suite
 make build         # Build the PWA and bin/wicket
+make site-lint     # Run website Biome and Astro type checks
+make site-build    # Build the static website in site/dist/
+make site-dev      # Run the local Astro website dev server
 ```
+
+Website dependencies live in `site/` and use `site/.npmrc` (`min-release-age=7` and `ignore-scripts=true`), matching `web/.npmrc`.
 
 ## Run with hot reload
 

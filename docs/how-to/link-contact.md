@@ -1,4 +1,8 @@
-# Link a contact
+---
+title: Link a contact
+description: Create, accept, and revoke single-use invites, remove contacts, and troubleshoot linking errors.
+order: 2
+---
 
 You and your contact each need a Wicket server. One of you creates an invite, and the other accepts it.
 

@@ -1,0 +1,200 @@
+---
+import BrandMark from "./BrandMark.astro";
+
+const isDocs =
+  Astro.url.pathname === "/docs" || Astro.url.pathname.startsWith("/docs/");
+---
+
+<div role="note" class="wk-alpha-bar">
+  <div class="wk-container wk-alpha-bar-inner">
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      style="display: block; flex-shrink: 0"
+    >
+      <path d="M12 4l9 16H3z" />
+      <path d="M12 10v4M12 17v.01" />
+    </svg>
+    <span>Wicket is alpha software. Expect breaking changes.</span>
+    <a href="/#alpha">What alpha means</a>
+  </div>
+</div>
+
+<header class="wk-header" id="site-header">
+  <div class="wk-container wk-header-inner">
+    <div class="wk-brand-group">
+      <BrandMark />
+      <span class="wk-alpha-badge">alpha</span>
+    </div>
+
+    <nav aria-label="Main" class="wk-navlinks">
+      <a href="/#how">How it works</a>
+      <a href="/docs/" aria-current={isDocs ? "page" : undefined}>Docs</a>
+      <a href="https://github.com/wicketorg/wicket">Source code</a>
+    </nav>
+
+    <div class="wk-header-actions">
+      <button
+        type="button"
+        class="wk-icon-btn"
+        id="theme-toggle"
+        aria-label="Switch theme"
+      >
+        <svg
+          class="wk-theme-icon-moon"
+          aria-hidden="true"
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" />
+        </svg>
+        <svg
+          class="wk-theme-icon-sun"
+          aria-hidden="true"
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+        </svg>
+      </button>
+
+      <span class="wk-getbtn">
+        <a href="/docs/how-to/deploy/" class="wk-btn wk-btn-primary">
+          Get Wicket
+        </a>
+      </span>
+
+      <button
+        type="button"
+        class="wk-icon-btn wk-menu-btn"
+        id="mobile-menu-toggle"
+        aria-label="Open menu"
+        aria-expanded="false"
+        aria-controls="mobile-menu"
+      >
+        <svg
+          aria-hidden="true"
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <nav
+    id="mobile-menu"
+    class="wk-mobile-menu"
+    aria-label="Mobile menu"
+    hidden
+  >
+    <div class="wk-container wk-mobile-menu-inner">
+      <a href="/#how" class="wk-mobile-menu-link">How it works</a>
+      <a
+        href="/docs/"
+        class="wk-mobile-menu-link"
+        aria-current={isDocs ? "page" : undefined}
+      >
+        Docs
+      </a>
+      <a
+        href="https://github.com/wicketorg/wicket"
+        class="wk-mobile-menu-link"
+      >
+        Source code
+      </a>
+      <a href="/docs/how-to/deploy/" class="wk-btn wk-btn-primary wk-mobile-menu-cta">
+        Get Wicket
+      </a>
+    </div>
+  </nav>
+</header>
+
+<script is:inline>
+  (() => {
+    const root = document.documentElement;
+    const themeBtn = document.getElementById("theme-toggle");
+    const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+    const getTheme = () =>
+      root.dataset.theme || (darkMedia.matches ? "dark" : "light");
+    const syncThemeLabel = () => {
+      if (!themeBtn) return;
+      const isDark = getTheme() === "dark";
+      themeBtn.setAttribute(
+        "aria-label",
+        isDark ? "Switch to light theme" : "Switch to dark theme",
+      );
+      themeBtn.setAttribute("aria-pressed", String(isDark));
+    };
+    syncThemeLabel();
+    darkMedia.addEventListener("change", syncThemeLabel);
+    themeBtn?.addEventListener("click", () => {
+      const next = getTheme() === "dark" ? "light" : "dark";
+      root.dataset.theme = next;
+      try {
+        localStorage.setItem("wicket-theme", next);
+      } catch {}
+      syncThemeLabel();
+    });
+
+    const header = document.getElementById("site-header");
+    const menuBtn = document.getElementById("mobile-menu-toggle");
+    const menu = document.getElementById("mobile-menu");
+    const setMenuOpen = (open) => {
+      if (!menuBtn || !menu) return;
+      menu.classList.toggle("is-open", open);
+      menu.hidden = !open;
+      menuBtn.setAttribute("aria-expanded", String(open));
+      menuBtn.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    };
+    menuBtn?.addEventListener("click", () => {
+      setMenuOpen(menuBtn.getAttribute("aria-expanded") !== "true");
+    });
+    menu?.querySelectorAll("a").forEach((link) => {
+      link.addEventListener("click", () => setMenuOpen(false));
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menuBtn?.getAttribute("aria-expanded") === "true") {
+        setMenuOpen(false);
+        menuBtn.focus();
+      }
+    });
+    document.addEventListener("click", (event) => {
+      if (
+        menuBtn?.getAttribute("aria-expanded") === "true" &&
+        header &&
+        event.target instanceof Node &&
+        !header.contains(event.target)
+      ) {
+        setMenuOpen(false);
+      }
+    });
+  })();
+</script>

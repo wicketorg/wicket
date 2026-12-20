@@ -1,0 +1,55 @@
+---
+import DocsIcon from "../components/DocsIcon.astro";
+import BaseLayout from "./BaseLayout.astro";
+import "../styles/docs.css";
+import "../styles/prose-page.css";
+
+interface Props {
+  title: string;
+  description: string;
+  heading: string;
+  eyebrow?: string;
+  badges?: readonly string[];
+}
+
+const { title, description, heading, eyebrow, badges = [] } = Astro.props;
+---
+
+<BaseLayout title={title} description={description}>
+  <div class="wk-container wk-page-shell">
+    <article class="wk-page-article">
+      <header class="wk-page-header">
+        {eyebrow && <p class="wk-eyebrow">{eyebrow}</p>}
+        <h1 class="wk-page-h1">{heading}</h1>
+        <p class="wk-page-lead">{description}</p>
+        {
+          badges.length > 0 && (
+            <div class="wk-doc-badges">
+              {badges.map((badge) => (
+                <span class="wk-alpha-badge">{badge}</span>
+              ))}
+            </div>
+          )
+        }
+      </header>
+
+      {
+        Astro.slots.has("callout") && (
+          <div role="note" class="wk-doc-callout">
+            <span class="wk-doc-callout-icon">
+              <DocsIcon
+                paths={["M12 4l9 16H3z", "M12 10v4M12 17v.01"]}
+                size={18}
+              />
+            </span>
+            <slot name="callout" />
+          </div>
+        )
+      }
+
+      <div class="wk-prose">
+        <slot />
+      </div>
+    </article>
+  </div>
+</BaseLayout>

@@ -1,4 +1,8 @@
-# Lifetimes and limits
+---
+title: Lifetimes and limits
+description: Expiration times for sessions, ceremonies, invites, tokens, and message delivery retries.
+order: 2
+---
 
 | Item | Lifetime |
 | --- | --- |

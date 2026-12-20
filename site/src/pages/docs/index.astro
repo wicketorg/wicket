@@ -1,0 +1,93 @@
+---
+import { getCollection } from "astro:content";
+import DocsIcon from "../../components/DocsIcon.astro";
+import DocsSearch from "../../components/DocsSearch.astro";
+import DocsLayout from "../../layouts/DocsLayout.astro";
+import {
+  getDocUrl,
+  groupDocs,
+  INDEX_SECTION_ORDER,
+  SIDEBAR_SECTION_ORDER,
+} from "../../lib/docs";
+
+const entries = await getCollection("docs");
+const sidebarGroups = groupDocs(entries, SIDEBAR_SECTION_ORDER);
+const indexGroups = groupDocs(entries, INDEX_SECTION_ORDER);
+---
+
+<DocsLayout
+  title="Documentation - Wicket"
+  description="Browse Wicket tutorials, how-to guides, reference documentation, and explanations."
+  groups={sidebarGroups}
+  showSidebarSearch={false}
+>
+  <p class="wk-eyebrow">Documentation</p>
+  <h1 class="wk-docs-h1">Learn to run Wicket</h1>
+  <p class="wk-docs-lead">
+    The docs come in four kinds, because what helps depends on what you're
+    doing. A lesson is different from a recipe, and both are different from a
+    list of settings or an explanation of why things work.
+  </p>
+
+  <DocsSearch
+    id="docs-search-index"
+    variant="hero"
+    placeholder="Search all documentation (for example, passkey, mkcert, WICKET_PUBLIC_URL)..."
+  />
+
+  <a href="/docs/tutorials/first-chat/" class="wk-docs-start-banner">
+    <span class="wk-docs-start-badge">New here?</span>
+    <span class="wk-docs-start-label">Start with "Your first chat"</span>
+    <DocsIcon paths={["M5 12h14M13 6l6 6-6 6"]} size={20} />
+  </a>
+
+  <p class="wk-docs-legend">
+    The top row helps you <b>study</b>, the bottom row helps you <b>work</b>.
+    The left column is about <b>doing</b>, the right about <b>knowing</b>.
+  </p>
+
+  <div class="wk-docs-quad">
+    {
+      indexGroups.map(({ section, entries: sectionEntries }) => (
+        <section id={section.id} class="wk-quad-card">
+          <div class="wk-quad-head">
+            <div class="wk-quad-icon">
+              <DocsIcon paths={section.iconPaths} size={20} />
+            </div>
+            <div class="wk-quad-title-wrap">
+              <h2>{section.title}</h2>
+              <span>{section.orientation}</span>
+            </div>
+          </div>
+          <p class="wk-quad-desc">{section.description}</p>
+          <ul class="wk-quad-list">
+            {sectionEntries.map((entry) => (
+              <li>
+                <a href={getDocUrl(entry)}>{entry.data.title}</a>
+                <span>{entry.data.description}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))
+    }
+  </div>
+
+  <div class="wk-docs-operator-note">
+    <span class="wk-docs-operator-icon">
+      <DocsIcon
+        paths={[
+          "M6 4h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+          "M6 13h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2z",
+          "M8 7.5h.01M8 16.5h.01",
+        ]}
+        size={20}
+      />
+    </span>
+    <p>
+      <b>These docs are written for operators.</b> Whoever installs Wicket runs
+      it. Relevatist publishes the software and these guides, but doesn't run
+      servers for anyone, so the steps here are yours to carry out.
+    </p>
+  </div>
+</DocsLayout>

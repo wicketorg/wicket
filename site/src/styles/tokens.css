@@ -1,0 +1,62 @@
+/* Wicket design tokens. Every colour shares hue 238 deg in OKLCH. Light is the default; dark applies via prefers-color-scheme or [data-theme=dark]. */
+:root {
+  color-scheme: light;
+  --wk-bg: #ffffff;
+  --wk-side: #f2f6f9;
+  --wk-raised: #e5ecf1;
+  --wk-line: #d1d9df;
+  --wk-text: #121c23;
+  --wk-muted: #566670;
+  --wk-accent: #23709b;
+  --wk-accent-text: #084868;
+  --wk-own: #23709b;
+  --wk-own-text: #ffffff;
+  --wk-soft: #c9e2f3;
+  --wk-soft-text: #084868;
+  --wk-ok: #3b834e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --wk-bg: #0c151b;
+    --wk-side: #121c23;
+    --wk-raised: #1c2830;
+    --wk-line: #2b3740;
+    --wk-text: #eaeff3;
+    --wk-muted: #a0adb6;
+    --wk-accent: #72b3dd;
+    --wk-accent-text: #8cc6ec;
+    --wk-own: #23709b;
+    --wk-own-text: #ffffff;
+    --wk-soft: #173649;
+    --wk-soft-text: #baddf5;
+    --wk-ok: #73c385;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --wk-bg: #0c151b;
+  --wk-side: #121c23;
+  --wk-raised: #1c2830;
+  --wk-line: #2b3740;
+  --wk-text: #eaeff3;
+  --wk-muted: #a0adb6;
+  --wk-accent: #72b3dd;
+  --wk-accent-text: #8cc6ec;
+  --wk-own: #23709b;
+  --wk-own-text: #ffffff;
+  --wk-soft: #173649;
+  --wk-soft-text: #baddf5;
+  --wk-ok: #73c385;
+}
+
+:root {
+  --wk-font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --wk-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --wk-radius-bubble: 16px;
+  --wk-radius-bubble-tail: 4px;
+  --wk-radius-control: 12px;
+  --wk-target-min: 44px;
+}

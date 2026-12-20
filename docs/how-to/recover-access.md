@@ -1,4 +1,8 @@
-# Recover access
+---
+title: Recover access
+description: Generate a one-time recovery token from the server to regain access when all passkeys are lost.
+order: 4
+---
 
 Use this procedure if you lost all your passkeys. You need shell access to the server.
 

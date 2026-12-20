@@ -1,0 +1,113 @@
+---
+import ProsePageLayout from "../layouts/ProsePageLayout.astro";
+---
+
+<ProsePageLayout
+  title="Security policy - Wicket"
+  description="How to report security vulnerabilities in Wicket privately and what to expect during alpha."
+  heading="Security policy"
+  eyebrow="Security"
+  badges={["alpha"]}
+>
+  <p slot="callout">
+    <b>Do not report security vulnerabilities publicly.</b> Use a private
+    GitHub Security Advisory or email{" "}
+    <a href="mailto:security@relevatist.com">security@relevatist.com</a>.
+  </p>
+
+  <h2 id="report">Report a vulnerability</h2>
+  <p>
+    If you find a security issue in Wicket, please report it privately using
+    either channel below:
+  </p>
+  <ul>
+    <li>
+      <b>Preferred:</b> open a private report through{" "}
+      <a href="https://github.com/wicketorg/wicket/security/advisories/new">
+        GitHub Security Advisories
+      </a>
+      . You can also view existing advisories on the{" "}
+      <a href="https://github.com/wicketorg/wicket/security/advisories">
+        repository security page
+      </a>
+      .
+    </li>
+    <li>
+      <b>Email:</b> send details to{" "}
+      <a href="mailto:security@relevatist.com">security@relevatist.com</a>.
+    </li>
+  </ul>
+  <p>
+    Please do not open public GitHub issues, pull requests, or discussions for
+    suspected security vulnerabilities.
+  </p>
+
+  <h2 id="scope">Scope</h2>
+  <p>This policy covers:</p>
+  <ul>
+    <li>
+      The Wicket Go server and CLI in{" "}
+      <a href="https://github.com/wicketorg/wicket">
+        github.com/wicketorg/wicket
+      </a>
+      .
+    </li>
+    <li>The embedded React 19 web app (PWA) shipped in the Wicket binary.</li>
+    <li>
+      The informational and documentation website at{" "}
+      <a href="/">wicket.chat</a>.
+    </li>
+  </ul>
+  <p>
+    Self-hosted Wicket instances are operated independently by the people who
+    install them. Misconfigurations, hosting issues, or compromises on a
+    specific operator&apos;s server are outside our control.
+  </p>
+
+  <h2 id="what-to-include">What to include</h2>
+  <p>
+    To help us investigate quickly, please include as much of the following as
+    you can:
+  </p>
+  <ul>
+    <li>A clear description of the vulnerability and its potential impact.</li>
+    <li>
+      Steps to reproduce the issue, a proof of concept, or affected file paths.
+    </li>
+    <li>
+      Relevant configuration, environment details, or logs with private keys,
+      tokens, and personal data removed.
+    </li>
+    <li>A suggested fix or mitigation, if you have one.</li>
+  </ul>
+
+  <h2 id="what-to-expect">What to expect</h2>
+  <ul>
+    <li>
+      We review private reports as a small team and aim to acknowledge your
+      report promptly.
+    </li>
+    <li>
+      We will investigate the issue, share updates as we confirm or rule out
+      impact, and work on a fix where needed.
+    </li>
+    <li>
+      Please give us reasonable time to investigate and resolve a confirmed
+      issue before disclosing it publicly.
+    </li>
+    <li>We do not offer a paid bug bounty program at this time.</li>
+  </ul>
+
+  <h2 id="alpha-expectations">Alpha-stage expectations</h2>
+  <p>
+    Wicket is alpha software under active development. It has not undergone a
+    formal third-party security audit, and breaking changes are expected. Do not
+    rely on alpha software for high-stakes or safety-critical communication.
+  </p>
+  <p>
+    Each server operator is responsible for keeping their server, operating
+    system, TLS setup, and backups up to date. For an overview of Wicket&apos;s
+    security model, read{" "}
+    <a href="/docs/explanation/how-wicket-works/">How Wicket works</a>.
+  </p>
+</ProsePageLayout>

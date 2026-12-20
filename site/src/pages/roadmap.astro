@@ -1,0 +1,102 @@
+---
+import ProsePageLayout from "../layouts/ProsePageLayout.astro";
+---
+
+<ProsePageLayout
+  title="Roadmap - Wicket"
+  description="What works in Wicket today and what is planned next during alpha."
+  heading="Roadmap"
+  eyebrow="Project"
+  badges={["alpha"]}
+>
+  <p slot="callout">
+    <b>Alpha roadmap.</b> Wicket is in alpha and priorities may change based
+    on testing and feedback. No timelines are promised here.
+  </p>
+
+  <h2 id="working-today">Working today</h2>
+  <p>
+    The current alpha codebase supports private 1-on-1 chat between personal
+    Wicket servers:
+  </p>
+  <ul>
+    <li>
+      <b>Single-binary server and embedded PWA:</b> a Go server with an
+      installable React 19 web app built into one static binary.
+    </li>
+    <li>
+      <b>Zero-CGO SQLite storage:</b> pure-Go SQLite stored in one data
+      directory, with no external database or background service required.
+    </li>
+    <li>
+      <b>Passkey login:</b> WebAuthn authentication for a single account per
+      server, with recent passkey checks for sensitive actions and CLI recovery
+      when a passkey is lost.
+    </li>
+    <li>
+      <b>Out-of-band contact linking:</b> single-use invite links carry the
+      token and server key fingerprint in the URL fragment so servers pin each
+      other&apos;s keys without a central directory.
+    </li>
+    <li>
+      <b>Hybrid post-quantum peer authentication:</b> server-to-server
+      envelopes are signed with <code>mldsa65-ed25519-v1</code> (ML-DSA-65
+      paired with Ed25519), and messages signed by an unexpected key are
+      refused.
+    </li>
+    <li>
+      <b>Offline delivery queue:</b> messages are stored in a local outbox and
+      retried with backoff when a contact&apos;s server is temporarily offline.
+    </li>
+  </ul>
+  <p>
+    For details on how these pieces fit together, read{" "}
+    <a href="/docs/explanation/how-wicket-works/">How Wicket works</a>.
+  </p>
+
+  <h2 id="planned-next">Planned next</h2>
+  <p>
+    Two draft plans describe the main identity and addressability improvements
+    planned next:
+  </p>
+  <ul>
+    <li>
+      <b>Server domain migration:</b> move a server from an old domain to a new
+      domain using the same signing key, without requiring contacts to link
+      again. The server will send a signed migration statement to contacts,
+      contacts will confirm the new domain serves the pinned key and update the
+      address in place, and the server will accept envelopes addressed to the
+      old URL during a grace period. Today, a known key at a different URL is
+      refused.
+    </li>
+    <li>
+      <b>Peer and server key rotation:</b> replace a server&apos;s signing key
+      (routinely or after a suspected leak) without requiring contacts to link
+      again. Contacts will accept a new key only with proof signed by both the
+      old and new keys, keep the old key valid during a grace period for
+      in-flight messages, catch up if they were offline, and show a verified
+      key-change event in chat. Today, a changed key is refused until you remove
+      the contact and link again.
+    </li>
+  </ul>
+
+  <h2 id="follow-along">Priorities and contributing</h2>
+  <p>
+    Because Wicket is alpha software, scope, designs, and ordering may change as
+    we test real-world deployments and address issues. To follow ongoing work,
+    report bugs, or contribute code and documentation:
+  </p>
+  <ul>
+    <li>
+      Browse the source and open issues in the{" "}
+      <a href="https://github.com/wicketorg/wicket">
+        Wicket GitHub repository
+      </a>
+      .
+    </li>
+    <li>
+      Read the local setup guide in{" "}
+      <a href="/docs/how-to/develop/">Develop Wicket</a>.
+    </li>
+  </ul>
+</ProsePageLayout>

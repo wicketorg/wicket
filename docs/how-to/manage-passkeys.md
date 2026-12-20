@@ -1,4 +1,8 @@
-# Manage passkeys
+---
+title: Manage passkeys
+description: Add or delete passkeys and sign out of other devices from Settings.
+order: 3
+---
 
 Open Settings to manage passkeys and sessions. Some actions need a recent passkey sign-in. If Wicket asks, select "Confirm with your passkey" and then do the action again.
 

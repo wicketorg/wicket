@@ -1,0 +1,251 @@
+---
+interface Props {
+  id: string;
+  label?: string;
+  placeholder?: string;
+  variant?: "sidebar" | "hero";
+}
+
+const {
+  id,
+  label = "Search documentation",
+  placeholder = "Search docs...",
+  variant = "sidebar",
+} = Astro.props;
+const resultsId = `${id}-results`;
+const statusId = `${id}-status`;
+---
+
+<div class:list={["wk-search", `wk-search-${variant}`]} data-docs-search>
+  <label class="wk-sr-only" for={id}>{label}</label>
+  <div class="wk-search-field">
+    <svg
+      class="wk-search-icon"
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <path d="M20 20l-3.5-3.5" />
+    </svg>
+    <input
+      id={id}
+      type="search"
+      class="wk-search-input"
+      placeholder={placeholder}
+      autocomplete="off"
+      spellcheck="false"
+      aria-controls={resultsId}
+      data-search-input
+    />
+  </div>
+  <p
+    id={statusId}
+    class="wk-sr-only"
+    role="status"
+    aria-live="polite"
+    data-search-status
+  ></p>
+  <div
+    id={resultsId}
+    class="wk-search-results"
+    hidden
+    data-search-results
+  ></div>
+</div>
+
+<script>
+  interface PagefindResultData {
+    url: string;
+    meta?: { title?: string };
+    excerpt?: string;
+  }
+
+  interface PagefindResultEntry {
+    data: () => Promise<PagefindResultData>;
+  }
+
+  interface PagefindModule {
+    init: () => Promise<void>;
+    search: (query: string) => Promise<{ results: PagefindResultEntry[] }>;
+  }
+
+  const pagefindUrl = "/pagefind/pagefind.js";
+  let pagefindPromise: Promise<PagefindModule> | null = null;
+
+  const loadPagefind = (): Promise<PagefindModule> => {
+    if (!pagefindPromise) {
+      pagefindPromise = (
+        import(/* @vite-ignore */ pagefindUrl) as Promise<PagefindModule>
+      )
+        .then(async (mod) => {
+          await mod.init();
+          return mod;
+        })
+        .catch((err: unknown) => {
+          pagefindPromise = null;
+          throw err;
+        });
+    }
+    return pagefindPromise;
+  };
+
+  const appendExcerptNodes = (parent: HTMLElement, excerpt: string): void => {
+    const parsed = new DOMParser().parseFromString(excerpt, "text/html");
+    const walk = (node: Node, target: HTMLElement): void => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        target.appendChild(document.createTextNode(node.textContent ?? ""));
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const el = node as Element;
+      if (el.tagName === "MARK") {
+        const mark = document.createElement("mark");
+        mark.textContent = el.textContent ?? "";
+        target.appendChild(mark);
+        return;
+      }
+      for (const child of el.childNodes) {
+        walk(child, target);
+      }
+    };
+    for (const child of parsed.body.childNodes) {
+      walk(child, parent);
+    }
+  };
+
+  const bindSearchWidget = (root: Element): void => {
+    const input = root.querySelector<HTMLInputElement>("[data-search-input]");
+    const results = root.querySelector<HTMLElement>("[data-search-results]");
+    const status = root.querySelector<HTMLElement>("[data-search-status]");
+    if (!input || !results) return;
+
+    let activeToken = 0;
+    let timer = 0;
+
+    const setOpen = (open: boolean): void => {
+      results.hidden = !open;
+    };
+
+    const renderMessage = (text: string): void => {
+      results.textContent = "";
+      const msg = document.createElement("p");
+      msg.className = "wk-search-empty";
+      msg.textContent = text;
+      results.appendChild(msg);
+      if (status) status.textContent = text;
+      setOpen(true);
+    };
+
+    const runSearch = async (): Promise<void> => {
+      const query = input.value.trim();
+      const token = ++activeToken;
+      if (!query) {
+        results.textContent = "";
+        if (status) status.textContent = "";
+        setOpen(false);
+        return;
+      }
+
+      let pf: PagefindModule;
+      try {
+        pf = await loadPagefind();
+      } catch {
+        if (token !== activeToken) return;
+        renderMessage(
+          "Search index is unavailable until the site is built with make site-build.",
+        );
+        return;
+      }
+
+      if (token !== activeToken) return;
+      let items: PagefindResultData[];
+      try {
+        const searchResult = await pf.search(query);
+        if (token !== activeToken) return;
+        items = await Promise.all(
+          searchResult.results.slice(0, 8).map((r) => r.data()),
+        );
+      } catch {
+        if (token !== activeToken) return;
+        renderMessage("Could not search documentation. Try again.");
+        return;
+      }
+
+      if (token !== activeToken) return;
+      results.textContent = "";
+      if (items.length === 0) {
+        renderMessage(`No results for "${query}".`);
+        return;
+      }
+
+      const list = document.createElement("ul");
+      list.className = "wk-search-list";
+      for (const item of items) {
+        const li = document.createElement("li");
+        const link = document.createElement("a");
+        link.className = "wk-search-hit";
+        link.href = item.url;
+
+        const title = document.createElement("span");
+        title.className = "wk-search-hit-title";
+        title.textContent = item.meta?.title || item.url;
+        link.appendChild(title);
+
+        if (item.excerpt) {
+          const excerpt = document.createElement("span");
+          excerpt.className = "wk-search-hit-excerpt";
+          appendExcerptNodes(excerpt, item.excerpt);
+          link.appendChild(excerpt);
+        }
+
+        li.appendChild(link);
+        list.appendChild(li);
+      }
+      results.appendChild(list);
+      if (status) {
+        status.textContent = `${items.length} result${items.length === 1 ? "" : "s"} for ${query}`;
+      }
+      setOpen(true);
+    };
+
+    input.addEventListener("focus", () => {
+      if (input.value.trim()) {
+        void runSearch();
+      }
+    });
+
+    input.addEventListener("input", () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void runSearch();
+      }, 120);
+    });
+
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        if (!results.hidden) {
+          event.stopPropagation();
+        }
+        setOpen(false);
+        input.blur();
+      }
+    });
+
+    document.addEventListener("click", (event) => {
+      if (event.target instanceof Node && !root.contains(event.target)) {
+        setOpen(false);
+      }
+    });
+  };
+
+  for (const widget of document.querySelectorAll("[data-docs-search]")) {
+    bindSearchWidget(widget);
+  }
+</script>
