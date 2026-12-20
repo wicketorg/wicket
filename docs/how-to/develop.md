@@ -1,4 +1,8 @@
-# Develop Wicket
+---
+title: Develop Wicket
+description: Set up a local development environment, run checks, and test chat between local servers.
+order: 5
+---
 
 ## Set up
 

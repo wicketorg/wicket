@@ -1,0 +1,223 @@
+---
+import type { MarkdownHeading } from "astro";
+import DocsIcon from "../components/DocsIcon.astro";
+import DocsSearch from "../components/DocsSearch.astro";
+import { type GroupedDocs, getDocUrl } from "../lib/docs";
+import BaseLayout from "./BaseLayout.astro";
+import "../styles/docs.css";
+
+interface Props {
+  title: string;
+  description?: string;
+  groups: readonly GroupedDocs[];
+  currentId?: string;
+  headings?: readonly MarkdownHeading[];
+  showSidebarSearch?: boolean;
+}
+
+const {
+  title,
+  description,
+  groups,
+  currentId,
+  headings = [],
+  showSidebarSearch = true,
+} = Astro.props;
+
+const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const hasToc = tocHeadings.length > 0;
+---
+
+<BaseLayout title={title} description={description}>
+  <div class="wk-docs-shell">
+    <nav aria-label="Documentation" class="wk-docnav">
+      {
+        showSidebarSearch && (
+          <div class="wk-docnav-search">
+            <DocsSearch id="docs-search-sidebar" />
+          </div>
+        )
+      }
+
+      {
+        groups.map(({ section, entries }) => (
+          <div class="wk-docnav-group">
+            <h2>
+              <span class="wk-docnav-icon">
+                <DocsIcon paths={section.iconPaths} size={16} />
+              </span>
+              {section.title}
+            </h2>
+            <ul>
+              {entries.map((entry) => {
+                const isActive = currentId === entry.id;
+                return (
+                  <li>
+                    <a
+                      href={getDocUrl(entry)}
+                      aria-current={isActive ? "page" : undefined}
+                      class:list={["wk-docnav-link", isActive && "is-active"]}
+                    >
+                      {entry.data.title}
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))
+      }
+    </nav>
+
+    <div class="wk-docs-main">
+      <div
+        class:list={["wk-docs-content", currentId ? "is-article" : "is-index"]}
+      >
+        <div class="wk-docmenu-wrap" id="docmenu-wrap">
+          <button
+            type="button"
+            class="wk-docmenu"
+            id="docmenu-toggle"
+            aria-expanded="false"
+            aria-controls="docmenu-panel"
+          >
+            <span class="wk-docmenu-label">
+              <DocsIcon
+                paths={[
+                  "M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z",
+                  "M4 21a2 2 0 0 1 2-2h13",
+                ]}
+                size={18}
+              />
+              Documentation menu
+            </span>
+            <DocsIcon
+              paths={[
+                "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
+              ]}
+              size={18}
+            />
+          </button>
+
+          <div
+            id="docmenu-panel"
+            class="wk-docmenu-panel"
+            hidden
+          >
+            {
+              showSidebarSearch && (
+                <div class="wk-docmenu-search">
+                  <DocsSearch id="docs-search-mobile" />
+                </div>
+              )
+            }
+
+            {
+              hasToc && (
+                <div class="wk-docmenu-section">
+                  <h2>On this page</h2>
+                  <ul class="wk-docmenu-toc">
+                    {tocHeadings.map((heading) => (
+                      <li class:list={[heading.depth === 3 && "is-sub"]}>
+                        <a href={`#${heading.slug}`}>{heading.text}</a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )
+            }
+
+            {
+              groups.map(({ section, entries }) => (
+                <div class="wk-docmenu-section">
+                  <h2>
+                    <span class="wk-docnav-icon">
+                      <DocsIcon paths={section.iconPaths} size={16} />
+                    </span>
+                    {section.title}
+                  </h2>
+                  <ul>
+                    {entries.map((entry) => {
+                      const isActive = currentId === entry.id;
+                      return (
+                        <li>
+                          <a
+                            href={getDocUrl(entry)}
+                            aria-current={isActive ? "page" : undefined}
+                            class:list={[
+                              "wk-docmenu-link",
+                              isActive && "is-active",
+                            ]}
+                          >
+                            {entry.data.title}
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))
+            }
+          </div>
+        </div>
+
+        <slot />
+      </div>
+    </div>
+
+    {
+      hasToc && (
+        <aside aria-label="On this page" class="wk-toc">
+          <h2>On this page</h2>
+          <ul>
+            {tocHeadings.map((heading) => (
+              <li class:list={[heading.depth === 3 && "is-sub"]}>
+                <a href={`#${heading.slug}`}>{heading.text}</a>
+              </li>
+            ))}
+          </ul>
+        </aside>
+      )
+    }
+  </div>
+
+  <script is:inline>
+    (() => {
+      const wrap = document.getElementById("docmenu-wrap");
+      const btn = document.getElementById("docmenu-toggle");
+      const panel = document.getElementById("docmenu-panel");
+      if (!wrap || !btn || !panel) return;
+
+      const setOpen = (open) => {
+        panel.hidden = !open;
+        panel.classList.toggle("is-open", open);
+        btn.setAttribute("aria-expanded", String(open));
+      };
+
+      btn.addEventListener("click", () => {
+        setOpen(btn.getAttribute("aria-expanded") !== "true");
+      });
+
+      panel.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => setOpen(false));
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && btn.getAttribute("aria-expanded") === "true") {
+          setOpen(false);
+          btn.focus();
+        }
+      });
+
+      document.addEventListener("click", (event) => {
+        if (
+          btn.getAttribute("aria-expanded") === "true" &&
+          event.target instanceof Node &&
+          !wrap.contains(event.target)
+        ) {
+          setOpen(false);
+        }
+      });
+    })();
+  </script>
+</BaseLayout>

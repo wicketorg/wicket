@@ -1,4 +1,8 @@
-# Your first chat
+---
+title: Your first chat
+description: Run two local Wicket servers, link them with an invite, and send your first message.
+order: 1
+---
 
 In this tutorial, you run two Wicket servers on your computer, one for Alice and one for Bob. You link them with an invite and send a message. It takes approximately 15 minutes.
 

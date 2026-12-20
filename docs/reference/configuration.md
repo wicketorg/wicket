@@ -1,4 +1,8 @@
-# Command line and configuration
+---
+title: Command line and configuration
+description: Commands, flags, environment variables, data directory layout, and HTTP endpoints.
+order: 1
+---
 
 ## Commands
 

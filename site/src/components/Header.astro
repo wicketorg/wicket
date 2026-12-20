@@ -1,5 +1,8 @@
 ---
 import BrandMark from "./BrandMark.astro";
+
+const isDocs =
+  Astro.url.pathname === "/docs" || Astro.url.pathname.startsWith("/docs/");
 ---
 
 <div role="note" class="wk-alpha-bar">
@@ -33,7 +36,7 @@ import BrandMark from "./BrandMark.astro";
 
     <nav aria-label="Main" class="wk-navlinks">
       <a href="/#how">How it works</a>
-      <a href="/docs/">Docs</a>
+      <a href="/docs/" aria-current={isDocs ? "page" : undefined}>Docs</a>
       <a href="https://github.com/wicketchat/wicket">Source code</a>
     </nav>
 
@@ -114,7 +117,13 @@ import BrandMark from "./BrandMark.astro";
   >
     <div class="wk-container wk-mobile-menu-inner">
       <a href="/#how" class="wk-mobile-menu-link">How it works</a>
-      <a href="/docs/" class="wk-mobile-menu-link">Docs</a>
+      <a
+        href="/docs/"
+        class="wk-mobile-menu-link"
+        aria-current={isDocs ? "page" : undefined}
+      >
+        Docs
+      </a>
       <a
         href="https://github.com/wicketchat/wicket"
         class="wk-mobile-menu-link"

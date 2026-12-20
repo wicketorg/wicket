@@ -173,6 +173,12 @@ a:hover {
   color: var(--wk-text);
 }
 
+.wk-navlinks a[aria-current="page"],
+.wk-mobile-menu-link[aria-current="page"] {
+  color: var(--wk-text);
+  font-weight: 600;
+}
+
 .wk-footer-col a:hover {
   color: var(--wk-text);
 }

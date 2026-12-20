@@ -1,4 +1,8 @@
-# How Wicket works
+---
+title: How Wicket works
+description: Personal servers, passkeys, invite fingerprints, hybrid post-quantum signatures, and offline delivery.
+order: 1
+---
 
 ## One server for each person
 

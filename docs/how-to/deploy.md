@@ -1,4 +1,8 @@
-# Deploy Wicket
+---
+title: Deploy Wicket
+description: Run Wicket as a binary, behind a reverse proxy, with Docker Compose, or on Fly.io.
+order: 1
+---
 
 Wicket runs as one static binary with one data directory. Your server must have a public HTTPS URL that your contacts' servers can reach.
 

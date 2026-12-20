@@ -1,0 +1,123 @@
+---
+import { getCollection, render } from "astro:content";
+import DocsIcon from "../../components/DocsIcon.astro";
+import DocsLayout from "../../layouts/DocsLayout.astro";
+import {
+  DOC_SECTIONS,
+  type DocEntry,
+  flattenGroupedDocs,
+  getDocSection,
+  getDocUrl,
+  groupDocs,
+  SIDEBAR_SECTION_ORDER,
+} from "../../lib/docs";
+
+export async function getStaticPaths() {
+  const entries = await getCollection("docs");
+  const groups = groupDocs(entries, SIDEBAR_SECTION_ORDER);
+  const ordered = flattenGroupedDocs(groups);
+
+  return ordered.map((entry, index) => ({
+    params: { slug: entry.id },
+    props: {
+      entry,
+      groups,
+      prevEntry: index > 0 ? ordered[index - 1] : undefined,
+      nextEntry: index < ordered.length - 1 ? ordered[index + 1] : undefined,
+    },
+  }));
+}
+
+interface Props {
+  entry: DocEntry;
+  groups: ReturnType<typeof groupDocs>;
+  prevEntry?: DocEntry;
+  nextEntry?: DocEntry;
+}
+
+const { entry, groups, prevEntry, nextEntry } = Astro.props;
+const { Content, headings } = await render(entry);
+const section = DOC_SECTIONS[getDocSection(entry)];
+const isTutorial = section.id === "tutorials";
+---
+
+<DocsLayout
+  title={`${entry.data.title} - Wicket docs`}
+  description={entry.data.description}
+  groups={groups}
+  currentId={entry.id}
+  headings={headings}
+>
+  <article class="wk-doc-article" data-pagefind-body>
+    <nav aria-label="Breadcrumb" class="wk-doc-breadcrumb" data-pagefind-ignore>
+      <a href="/docs/">Docs</a>
+      <span aria-hidden="true">/</span>
+      <a href={`/docs/#${section.id}`}>{section.title}</a>
+    </nav>
+
+    <header class="wk-doc-header">
+      <div class="wk-doc-badges" data-pagefind-ignore>
+        <span class="wk-alpha-badge">{section.badge}</span>
+        <span class="wk-alpha-badge">alpha</span>
+      </div>
+      <h1 class="wk-docs-h1">{entry.data.title}</h1>
+      <p class="wk-docs-lead">{entry.data.description}</p>
+    </header>
+
+    {
+      isTutorial && (
+        <div role="note" class="wk-doc-callout">
+          <span class="wk-doc-callout-icon">
+            <DocsIcon
+              paths={[
+                "M6 4h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+                "M6 13h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2z",
+                "M8 7.5h.01M8 16.5h.01",
+              ]}
+              size={18}
+            />
+          </span>
+          <p>
+            <b>You'll be the operator.</b> The server you set up here is yours:
+            you look after its updates, backups, and security. Relevatist
+            provides the software, not the server, and has no access to it.
+          </p>
+        </div>
+      )
+    }
+
+    <div class="wk-prose">
+      <Content />
+    </div>
+
+    {
+      (prevEntry || nextEntry) && (
+        <nav aria-label="Adjacent documentation" class="wk-doc-pager" data-pagefind-ignore>
+          {prevEntry && (
+            <a href={getDocUrl(prevEntry)} class="wk-doc-pager-link">
+              <span class="wk-doc-pager-label">
+                Previous &middot; {DOC_SECTIONS[getDocSection(prevEntry)].badge}
+              </span>
+              <span class="wk-doc-pager-title">
+                &larr; {prevEntry.data.title}
+              </span>
+            </a>
+          )}
+          {nextEntry && (
+            <a
+              href={getDocUrl(nextEntry)}
+              class="wk-doc-pager-link is-next"
+            >
+              <span class="wk-doc-pager-label">
+                Next &middot; {DOC_SECTIONS[getDocSection(nextEntry)].badge}
+              </span>
+              <span class="wk-doc-pager-title">
+                {nextEntry.data.title} &rarr;
+              </span>
+            </a>
+          )}
+        </nav>
+      )
+    }
+  </article>
+</DocsLayout>

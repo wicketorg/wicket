@@ -1,4 +1,8 @@
-# Continuous integration
+---
+title: Continuous integration
+description: GitHub Actions triggers, CI jobs, security settings, and Dependabot configuration.
+order: 3
+---
 
 GitHub Actions runs CI from `.github/workflows/ci.yml`. Dependabot is configured in `.github/dependabot.yml`.
 
