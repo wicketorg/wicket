@@ -7,7 +7,7 @@ require (
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/pressly/goose/v3 v3.30.2
 	golang.org/x/crypto v0.61.0
-	golang.org/x/time v0.15.0
+	golang.org/x/time v0.16.0
 	google.golang.org/protobuf v1.37.0-rc.1
 	modernc.org/sqlite v1.64.0
 )
