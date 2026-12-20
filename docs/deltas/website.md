@@ -128,7 +128,7 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Workers with Static Asse
 - [x] 5. Review Terms of service and Roadmap before publishing (manual)
   - Needs: 3
   - Done when: owner has reviewed `/terms/` (adding governing jurisdiction if desired) and `/roadmap/` (adding any extra planned items) and confirmed both are ready to publish.
-- [ ] 6. Provision Cloudflare Worker (`wicket-chat`), custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
+- [x] 6. Provision Cloudflare Worker (`wicket-chat`), custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
   - Done when: `wicket-chat` Worker with Static Assets exists with `wicket.chat` custom domain and `www.wicket.chat` -> `wicket.chat` redirect configured, and `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit) and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub Actions secrets.
 - [ ] 7. Verify live site at `https://wicket.chat` on desktop and mobile (manual)
   - Needs: 4 deployed, 5, 6
