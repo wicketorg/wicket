@@ -890,11 +890,10 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 		"dm_requests",
 		"message_deliveries",
 		"control_outbox",
+		"group_pending_peers",
 	}
 	newCols := [][2]string{
 		{"peers", "is_contact"},
-		{"peers", "key_verified"},
-		{"peers", "expected_key_id"},
 		{"peers", "consecutive_failures"},
 		{"conversations", "name"},
 		{"conversations", "own_role"},
@@ -927,13 +926,13 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("insert contact peer: %v", err)
 	}
-	groupOnlyPeer, err := st.Writer().InsertReferencedPeer(ctx, sqlcgen.InsertReferencedPeerParams{
-		PublicID:      uuid.NewV7().String(),
-		BaseUrl:       "https://group-only.example.com",
-		DisplayName:   "GroupOnly",
-		ExpectedKeyID: "group-only-key",
-		CreatedAt:     now,
-		UpdatedAt:     now,
+	groupOnlyPeer, err := st.Writer().InsertVerifiedGroupPeer(ctx, sqlcgen.InsertVerifiedGroupPeerParams{
+		PublicID:        uuid.NewV7().String(),
+		BaseUrl:         "https://group-only.example.com",
+		DisplayName:     "GroupOnly",
+		SupportedSuites: "mldsa65-ed25519-v1",
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	})
 	if err != nil {
 		t.Fatalf("insert group-only peer: %v", err)
@@ -1029,7 +1028,9 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL(legacy): %v", err)
 	}
-	if legacyPeer.IsContact != 1 || legacyPeer.KeyVerified != 1 || legacyPeer.ExpectedKeyID != "" || legacyPeer.ConsecutiveFailures != 0 {
+	if legacyPeer.IsContact != 1 || legacyPeer.ConsecutiveFailures != 0 {
 		t.Fatalf("unexpected defaults on migrated peer: %+v", legacyPeer)
 	}
+	assertColumnExists("peers", "key_verified", false)
+	assertColumnExists("peers", "expected_key_id", false)
 }

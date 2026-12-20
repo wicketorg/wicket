@@ -23,6 +23,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/peercrypto"
 )
 
 const (
@@ -80,12 +81,24 @@ type Config struct {
 
 	// DialContext overrides the underlying socket dialer inside the SSRF-checked dialer.
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// Registry provides supported cryptographic suites for GetServerKey proof
+	// verification. Defaults to peercrypto.DefaultRegistry().
+	Registry *peercrypto.Registry
+
+	// Now overrides time.Now for the GetServerKey negative cache.
+	Now func() time.Time
+
+	// NegativeCacheTTL sets how long failed GetServerKey fetches are cached.
+	// Defaults to DefaultNegativeCacheTTL (30s).
+	NegativeCacheTTL time.Duration
 }
 
 // Client is a shared, bounded, SSRF-checked HTTPS-only client for PeerService RPCs.
 type Client struct {
 	httpClient       *http.Client
 	maxResponseBytes int64
+	serverKeys       *serverKeyFetcher
 }
 
 // New constructs a new peer Client from cfg.
@@ -134,10 +147,12 @@ func New(cfg Config) *Client {
 		},
 	}
 
-	return &Client{
+	c := &Client{
 		httpClient:       httpClient,
 		maxResponseBytes: maxResp,
 	}
+	c.serverKeys = newServerKeyFetcher(c, cfg, timeout)
+	return c
 }
 
 // HTTPClient returns the underlying guarded *http.Client.

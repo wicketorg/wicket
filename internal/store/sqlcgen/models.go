@@ -113,6 +113,16 @@ type GroupInvite struct {
 	UpdatedAt          int64
 }
 
+type GroupPendingPeer struct {
+	ConversationID int64
+	ExpectedKeyID  string
+	BaseUrl        string
+	DisplayName    string
+	Attempts       int64
+	NextAttemptAt  int64
+	CreatedAt      int64
+}
+
 type Invite struct {
 	ID               int64
 	PublicID         string
@@ -179,8 +189,6 @@ type Peer struct {
 	CreatedAt           int64
 	UpdatedAt           int64
 	IsContact           int64
-	KeyVerified         int64
-	ExpectedKeyID       string
 	ConsecutiveFailures int64
 }
 

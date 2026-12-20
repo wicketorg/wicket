@@ -1,8 +1,6 @@
 -- +goose Up
 
 ALTER TABLE peers ADD COLUMN is_contact INTEGER NOT NULL DEFAULT 1 CHECK (is_contact IN (0, 1));
-ALTER TABLE peers ADD COLUMN key_verified INTEGER NOT NULL DEFAULT 1 CHECK (key_verified IN (0, 1));
-ALTER TABLE peers ADD COLUMN expected_key_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE peers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
 
 ALTER TABLE conversations ADD COLUMN name TEXT NOT NULL DEFAULT '';
@@ -117,7 +115,23 @@ CREATE TABLE control_outbox (
 CREATE INDEX idx_control_outbox_next_attempt_at ON control_outbox (next_attempt_at);
 CREATE INDEX idx_control_outbox_peer_id ON control_outbox (peer_id);
 
+CREATE TABLE group_pending_peers (
+    conversation_id INTEGER NOT NULL REFERENCES conversations (id) ON DELETE CASCADE,
+    expected_key_id TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (conversation_id, expected_key_id)
+);
+
+CREATE INDEX idx_group_pending_peers_next_attempt_at ON group_pending_peers (next_attempt_at);
+CREATE INDEX idx_group_pending_peers_expected_key_id ON group_pending_peers (expected_key_id);
+
 -- +goose Down
+
+DROP TABLE IF EXISTS group_pending_peers;
 
 DROP TABLE IF EXISTS control_outbox;
 DROP TABLE IF EXISTS message_deliveries;
@@ -136,6 +150,4 @@ ALTER TABLE conversations DROP COLUMN base_snapshot;
 ALTER TABLE conversations DROP COLUMN own_role;
 ALTER TABLE conversations DROP COLUMN name;
 ALTER TABLE peers DROP COLUMN consecutive_failures;
-ALTER TABLE peers DROP COLUMN expected_key_id;
-ALTER TABLE peers DROP COLUMN key_verified;
 ALTER TABLE peers DROP COLUMN is_contact;

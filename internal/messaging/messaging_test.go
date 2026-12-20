@@ -317,14 +317,13 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	}
 
 	worker, err := messaging.NewOutboxWorker(st, messaging.OutboxConfig{
-		PeerClient:      pc,
-		PeerKeyVerifier: controlWorker,
-		IsOwnAudience:   peerSvc.IsOwnAudience,
-		MaxWorkers:      opt.maxWorkers,
-		MaxRetryWindow:  opt.maxRetryWindow,
-		PollInterval:    pollInterval,
-		Now:             clock.Now,
-		Backoff:         opt.backoff,
+		PeerClient:     pc,
+		IsOwnAudience:  peerSvc.IsOwnAudience,
+		MaxWorkers:     opt.maxWorkers,
+		MaxRetryWindow: opt.maxRetryWindow,
+		PollInterval:   pollInterval,
+		Now:            clock.Now,
+		Backoff:        opt.backoff,
 	})
 	if err != nil {
 		t.Fatalf("NewOutboxWorker for %s: %v", name, err)
@@ -1441,7 +1440,7 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 
 	nowMs := clock.Now().UnixMilli()
 
-	// 1. Stage 2 verified group-only peer (is_contact = 0, key_verified = 1, valid peer_keys).
+	// 1. Verified group-only peer (is_contact = 0, valid peer_keys entry).
 	if err := alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		p, txErr := q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
 			PublicID:        "group-only-bob",
@@ -1487,36 +1486,33 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 		t.Fatalf("DeliverMessage with bad signature from group-only peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
 	}
 
-	// 2. Unverified peer (key_verified = 0, is_contact = 0, even if a peer_keys row exists).
-	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
-		p, txErr := q.InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
-			PublicID:      "unverified-carol",
-			BaseUrl:       carol.server.URL,
-			DisplayName:   "Carol",
-			ExpectedKeyID: carol.key.KeyID,
-			CreatedAt:     nowMs,
-			UpdatedAt:     nowMs,
-		})
-		if txErr != nil {
-			return txErr
-		}
-		_, txErr = q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
-			PeerID:    p.ID,
-			SuiteID:   carol.key.SuiteID,
-			KeyID:     carol.key.KeyID,
-			PublicKey: carol.key.PublicKey,
-			CreatedAt: nowMs,
-		})
-		return txErr
+	// 2. Unverified pending peer (in group_pending_peers, NOT in peers).
+	conv, err := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:  "grp-pending-carol",
+		Name:      "Pending Carol Group",
+		OwnRole:   "member",
+		CreatedAt: nowMs,
+		UpdatedAt: nowMs,
+	})
+	if err != nil {
+		t.Fatalf("insert group conv: %v", err)
+	}
+	if _, err = alice.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  carol.key.KeyID,
+		BaseUrl:        carol.server.URL,
+		DisplayName:    "Carol",
+		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:      nowMs,
 	}); err != nil {
-		t.Fatalf("seed unverified carol: %v", err)
+		t.Fatalf("seed pending carol: %v", err)
 	}
 
 	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
 		signDeliver(carol, alice.server.URL, "msg-from-unverified", "hi"),
 	))
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("DeliverMessage from unverified peer code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("DeliverMessage from unverified pending peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
 	}
 
 	// 3. Linked contact downgraded via RemoveContact while in a group conversation.

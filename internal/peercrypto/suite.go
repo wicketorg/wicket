@@ -79,7 +79,12 @@ func (r *Registry) SupportedIDs() []string {
 	return slices.Sorted(maps.Keys(r.suites))
 }
 
-func KeyID(canonicalPubKey []byte) string {
-	sum := sha256.Sum256(canonicalPubKey)
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+// KeyID derives the canonical key identifier binding suiteID and canonicalPubKey:
+// base64url(SHA-256(suiteID || "\x00" || canonicalPubKey)).
+func KeyID(suiteID string, canonicalPubKey []byte) string {
+	h := sha256.New()
+	h.Write([]byte(suiteID))
+	h.Write([]byte{0})
+	h.Write(canonicalPubKey)
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil))
 }

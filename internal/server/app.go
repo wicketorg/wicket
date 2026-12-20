@@ -213,6 +213,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize control outbox worker: %w", err)
 	}
+	peerSvc.SetPendingPeerMaterializer(controlOutboxWorker.MaterializePendingPeersTx, controlOutboxWorker.Wake)
 
 	var outboxCfg messaging.OutboxConfig
 	if cfg.OutboxConfig != nil {
@@ -226,9 +227,6 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	}
 	if outboxCfg.Coder == nil {
 		outboxCfg.Coder = coder
-	}
-	if outboxCfg.PeerKeyVerifier == nil {
-		outboxCfg.PeerKeyVerifier = controlOutboxWorker
 	}
 	if outboxCfg.IsOwnAudience == nil {
 		outboxCfg.IsOwnAudience = peerSvc.IsOwnAudience

@@ -25,6 +25,21 @@ func (q *Queries) DeleteConversationMember(ctx context.Context, arg DeleteConver
 	return err
 }
 
+const deleteGroupPendingPeer = `-- name: DeleteGroupPendingPeer :exec
+DELETE FROM group_pending_peers
+WHERE conversation_id = ? AND expected_key_id = ?
+`
+
+type DeleteGroupPendingPeerParams struct {
+	ConversationID int64
+	ExpectedKeyID  string
+}
+
+func (q *Queries) DeleteGroupPendingPeer(ctx context.Context, arg DeleteGroupPendingPeerParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGroupPendingPeer, arg.ConversationID, arg.ExpectedKeyID)
+	return err
+}
+
 const getGroupEventByEventID = `-- name: GetGroupEventByEventID :one
 SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, timestamp_unix_ms, received_at
 FROM group_events
@@ -82,6 +97,69 @@ func (q *Queries) GetGroupInviteByInviteID(ctx context.Context, inviteID string)
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getGroupPendingPeer = `-- name: GetGroupPendingPeer :one
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE conversation_id = ? AND expected_key_id = ?
+`
+
+type GetGroupPendingPeerParams struct {
+	ConversationID int64
+	ExpectedKeyID  string
+}
+
+func (q *Queries) GetGroupPendingPeer(ctx context.Context, arg GetGroupPendingPeerParams) (GroupPendingPeer, error) {
+	row := q.db.QueryRowContext(ctx, getGroupPendingPeer, arg.ConversationID, arg.ExpectedKeyID)
+	var i GroupPendingPeer
+	err := row.Scan(
+		&i.ConversationID,
+		&i.ExpectedKeyID,
+		&i.BaseUrl,
+		&i.DisplayName,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getGroupPendingPeerByKeyID = `-- name: GetGroupPendingPeerByKeyID :one
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE expected_key_id = ?
+ORDER BY created_at ASC, conversation_id ASC
+LIMIT 1
+`
+
+func (q *Queries) GetGroupPendingPeerByKeyID(ctx context.Context, expectedKeyID string) (GroupPendingPeer, error) {
+	row := q.db.QueryRowContext(ctx, getGroupPendingPeerByKeyID, expectedKeyID)
+	var i GroupPendingPeer
+	err := row.Scan(
+		&i.ConversationID,
+		&i.ExpectedKeyID,
+		&i.BaseUrl,
+		&i.DisplayName,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getNextGroupPendingPeerAttemptAt = `-- name: GetNextGroupPendingPeerAttemptAt :one
+SELECT next_attempt_at
+FROM group_pending_peers
+ORDER BY next_attempt_at ASC
+LIMIT 1
+`
+
+func (q *Queries) GetNextGroupPendingPeerAttemptAt(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getNextGroupPendingPeerAttemptAt)
+	var next_attempt_at int64
+	err := row.Scan(&next_attempt_at)
+	return next_attempt_at, err
 }
 
 const insertGroupConsumedInvite = `-- name: InsertGroupConsumedInvite :exec
@@ -323,6 +401,68 @@ func (q *Queries) IsGroupInviteConsumed(ctx context.Context, arg IsGroupInviteCo
 	return consumed, err
 }
 
+const listDueGroupPendingPeers = `-- name: ListDueGroupPendingPeers :many
+SELECT
+    CAST(MIN(conversation_id) AS INTEGER) AS conversation_id,
+    expected_key_id,
+    base_url,
+    CAST(MAX(display_name) AS TEXT) AS display_name,
+    CAST(MIN(attempts) AS INTEGER) AS attempts,
+    CAST(MIN(next_attempt_at) AS INTEGER) AS next_attempt_at,
+    CAST(MIN(created_at) AS INTEGER) AS created_at
+FROM group_pending_peers
+WHERE next_attempt_at <= ?
+GROUP BY expected_key_id, base_url
+ORDER BY MIN(next_attempt_at) ASC, MIN(created_at) ASC
+LIMIT ?
+`
+
+type ListDueGroupPendingPeersParams struct {
+	NextAttemptAt int64
+	Limit         int64
+}
+
+type ListDueGroupPendingPeersRow struct {
+	ConversationID int64
+	ExpectedKeyID  string
+	BaseUrl        string
+	DisplayName    string
+	Attempts       int64
+	NextAttemptAt  int64
+	CreatedAt      int64
+}
+
+func (q *Queries) ListDueGroupPendingPeers(ctx context.Context, arg ListDueGroupPendingPeersParams) ([]ListDueGroupPendingPeersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueGroupPendingPeers, arg.NextAttemptAt, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDueGroupPendingPeersRow{}
+	for rows.Next() {
+		var i ListDueGroupPendingPeersRow
+		if err := rows.Scan(
+			&i.ConversationID,
+			&i.ExpectedKeyID,
+			&i.BaseUrl,
+			&i.DisplayName,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroupEventIDsByGroupID = `-- name: ListGroupEventIDsByGroupID :many
 SELECT event_id
 FROM group_events
@@ -454,8 +594,6 @@ SELECT
     p.base_url,
     p.display_name,
     p.is_contact,
-    p.key_verified,
-    p.expected_key_id,
     p.consecutive_failures,
     CAST(COALESCE((
         SELECT pk.key_id
@@ -478,8 +616,6 @@ type ListGroupMembersWithDetailsRow struct {
 	BaseUrl             string
 	DisplayName         string
 	IsContact           int64
-	KeyVerified         int64
-	ExpectedKeyID       string
 	ConsecutiveFailures int64
 	KeyID               string
 }
@@ -501,10 +637,84 @@ func (q *Queries) ListGroupMembersWithDetails(ctx context.Context, conversationI
 			&i.BaseUrl,
 			&i.DisplayName,
 			&i.IsContact,
-			&i.KeyVerified,
-			&i.ExpectedKeyID,
 			&i.ConsecutiveFailures,
 			&i.KeyID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupPendingPeersByConversationID = `-- name: ListGroupPendingPeersByConversationID :many
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE conversation_id = ?
+ORDER BY created_at ASC, expected_key_id ASC
+`
+
+func (q *Queries) ListGroupPendingPeersByConversationID(ctx context.Context, conversationID int64) ([]GroupPendingPeer, error) {
+	rows, err := q.db.QueryContext(ctx, listGroupPendingPeersByConversationID, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupPendingPeer{}
+	for rows.Next() {
+		var i GroupPendingPeer
+		if err := rows.Scan(
+			&i.ConversationID,
+			&i.ExpectedKeyID,
+			&i.BaseUrl,
+			&i.DisplayName,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupPendingPeersByKeyID = `-- name: ListGroupPendingPeersByKeyID :many
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE expected_key_id = ?
+ORDER BY conversation_id ASC
+`
+
+func (q *Queries) ListGroupPendingPeersByKeyID(ctx context.Context, expectedKeyID string) ([]GroupPendingPeer, error) {
+	rows, err := q.db.QueryContext(ctx, listGroupPendingPeersByKeyID, expectedKeyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupPendingPeer{}
+	for rows.Next() {
+		var i GroupPendingPeer
+		if err := rows.Scan(
+			&i.ConversationID,
+			&i.ExpectedKeyID,
+			&i.BaseUrl,
+			&i.DisplayName,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -647,6 +857,29 @@ func (q *Queries) UpdateGroupInviteStatus(ctx context.Context, arg UpdateGroupIn
 	return i, err
 }
 
+const updateGroupPendingPeerRetry = `-- name: UpdateGroupPendingPeerRetry :exec
+UPDATE group_pending_peers
+SET attempts = ?, next_attempt_at = ?
+WHERE conversation_id = ? AND expected_key_id = ?
+`
+
+type UpdateGroupPendingPeerRetryParams struct {
+	Attempts       int64
+	NextAttemptAt  int64
+	ConversationID int64
+	ExpectedKeyID  string
+}
+
+func (q *Queries) UpdateGroupPendingPeerRetry(ctx context.Context, arg UpdateGroupPendingPeerRetryParams) error {
+	_, err := q.db.ExecContext(ctx, updateGroupPendingPeerRetry,
+		arg.Attempts,
+		arg.NextAttemptAt,
+		arg.ConversationID,
+		arg.ExpectedKeyID,
+	)
+	return err
+}
+
 const upsertConversationMemberRole = `-- name: UpsertConversationMemberRole :exec
 INSERT INTO conversation_members (conversation_id, peer_id, role, created_at)
 VALUES (?, ?, ?, ?)
@@ -669,4 +902,54 @@ func (q *Queries) UpsertConversationMemberRole(ctx context.Context, arg UpsertCo
 		arg.CreatedAt,
 	)
 	return err
+}
+
+const upsertGroupPendingPeer = `-- name: UpsertGroupPendingPeer :one
+INSERT INTO group_pending_peers (
+    conversation_id,
+    expected_key_id,
+    base_url,
+    display_name,
+    attempts,
+    next_attempt_at,
+    created_at
+)
+VALUES (?, ?, ?, ?, 0, ?, ?)
+ON CONFLICT (conversation_id, expected_key_id) DO UPDATE SET
+    display_name = CASE
+        WHEN group_pending_peers.display_name = '' THEN excluded.display_name
+        ELSE group_pending_peers.display_name
+    END
+RETURNING conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+`
+
+type UpsertGroupPendingPeerParams struct {
+	ConversationID int64
+	ExpectedKeyID  string
+	BaseUrl        string
+	DisplayName    string
+	NextAttemptAt  int64
+	CreatedAt      int64
+}
+
+func (q *Queries) UpsertGroupPendingPeer(ctx context.Context, arg UpsertGroupPendingPeerParams) (GroupPendingPeer, error) {
+	row := q.db.QueryRowContext(ctx, upsertGroupPendingPeer,
+		arg.ConversationID,
+		arg.ExpectedKeyID,
+		arg.BaseUrl,
+		arg.DisplayName,
+		arg.NextAttemptAt,
+		arg.CreatedAt,
+	)
+	var i GroupPendingPeer
+	err := row.Scan(
+		&i.ConversationID,
+		&i.ExpectedKeyID,
+		&i.BaseUrl,
+		&i.DisplayName,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }

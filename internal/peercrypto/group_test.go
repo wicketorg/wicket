@@ -33,9 +33,9 @@ func TestGroupInviteProofSignAndVerify(t *testing.T) {
 		InviteId:        "inv-1",
 		GroupId:         "grp-1",
 		SuiteId:         suite.ID(),
-		InviterKeyId:    peercrypto.KeyID(pub),
+		InviterKeyId:    peercrypto.KeyID(suite.ID(), pub),
 		InviteeBaseUrl:  "https://bob.example.com",
-		InviteeKeyId:    peercrypto.KeyID(otherPub),
+		InviteeKeyId:    peercrypto.KeyID(suite.ID(), otherPub),
 		ExpiresAtUnixMs: 1700000000000,
 	}
 
@@ -88,10 +88,10 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 		GroupName:        "Engineering",
 		SnapshotAtUnixMs: 1700000000000,
 		SuiteId:          suite.ID(),
-		SignerKeyId:      peercrypto.KeyID(pub),
+		SignerKeyId:      peercrypto.KeyID(suite.ID(), pub),
 		Roster: []*wicketv1.GroupMemberRef{
 			{BaseUrl: "https://charlie.example.com", DisplayName: "Charlie", KeyId: "key-c", Role: "member"},
-			{BaseUrl: "https://alice.example.com", DisplayName: "Alice", KeyId: peercrypto.KeyID(pub), Role: "admin"},
+			{BaseUrl: "https://alice.example.com", DisplayName: "Alice", KeyId: peercrypto.KeyID(suite.ID(), pub), Role: "admin"},
 			{BaseUrl: "https://bob.example.com", DisplayName: "Bob", KeyId: "key-b", Role: "member"},
 		},
 		IncludedEventIds:  []string{"ev-2", "ev-1", "ev-2"},
@@ -131,7 +131,7 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 		keyID := fmt.Sprintf("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%02d", i)
 		if i == 0 {
 			role = "admin"
-			keyID = peercrypto.KeyID(pub)
+			keyID = peercrypto.KeyID(suite.ID(), pub)
 		}
 		roster50 = append(roster50, &wicketv1.GroupMemberRef{
 			BaseUrl:     fmt.Sprintf("https://member-%02d.chat.example.com", i),
@@ -145,7 +145,7 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 		GroupName:         "Fifty Member Group",
 		SnapshotAtUnixMs:  1700000000000,
 		SuiteId:           suite.ID(),
-		SignerKeyId:       peercrypto.KeyID(pub),
+		SignerKeyId:       peercrypto.KeyID(suite.ID(), pub),
 		Roster:            roster50,
 		IncludedEventIds:  []string{"0195a3d4-0000-7000-8000-000000000002"},
 		ConsumedInviteIds: []string{"0195a3d4-0000-7000-8000-000000000003"},

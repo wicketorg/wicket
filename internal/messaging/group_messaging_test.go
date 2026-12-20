@@ -17,8 +17,9 @@ import (
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
 )
 
-func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole string, leftAt sql.NullInt64, peerIDs []int64, nowMs int64) {
+func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole string, leftAt sql.NullInt64, peerIDs []int64, nowMs int64) sqlcgen.Conversation {
 	t.Helper()
+	var created sqlcgen.Conversation
 	if err := node.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		conv, err := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:     groupID,
@@ -32,6 +33,7 @@ func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole 
 		if err != nil {
 			return err
 		}
+		created = conv
 		for _, pid := range peerIDs {
 			if err := q.UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
 				ConversationID: conv.ID,
@@ -46,6 +48,7 @@ func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole 
 	}); err != nil {
 		t.Fatalf("seedGroupConversation(%s): %v", node.name, err)
 	}
+	return created
 }
 
 func insertVerifiedGroupPeer(t *testing.T, host, remote *testNode, nowMs int64) sqlcgen.Peer {
@@ -80,20 +83,18 @@ func insertVerifiedGroupPeer(t *testing.T, host, remote *testNode, nowMs int64) 
 	return peerRow
 }
 
-func insertStage1Peer(t *testing.T, host, remote *testNode, expectedKeyID string, nowMs int64) sqlcgen.Peer {
+func insertPendingPeer(t *testing.T, host, remote *testNode, convID int64, expectedKeyID string, nowMs int64) {
 	t.Helper()
-	p, err := host.store.Writer().InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
-		PublicID:      "stage1-" + remote.name,
-		BaseUrl:       remote.server.URL,
-		DisplayName:   remote.name,
-		ExpectedKeyID: expectedKeyID,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
-	})
-	if err != nil {
-		t.Fatalf("insertStage1Peer(%s->%s): %v", host.name, remote.name, err)
+	if _, err := host.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: convID,
+		ExpectedKeyID:  expectedKeyID,
+		BaseUrl:        remote.server.URL,
+		DisplayName:    remote.name,
+		NextAttemptAt:  nowMs,
+		CreatedAt:      nowMs,
+	}); err != nil {
+		t.Fatalf("insertPendingPeer(%s->%s): %v", host.name, remote.name, err)
 	}
-	return p
 }
 
 func listStoredEvents(t *testing.T, node *testNode) []*wicketv1.SubscribeEventsResponse {
@@ -435,17 +436,44 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 	nowMs := clock.Now().UnixMilli()
 	groupID := "grp-stage1-1"
 
-	// On Alice: Bob is Stage 1 (key_verified = 0, expected_key_id = bob.key.KeyID),
-	// Carol is Stage 1 with a WRONG expected_key_id (must fail permanently!).
-	bobStage1OnAlice := insertStage1Peer(t, alice, bob, bob.key.KeyID, nowMs)
-	carolBadStage1OnAlice := insertStage1Peer(t, alice, carol, "wrong-key-id", nowMs)
+	// On Alice: Bob is in group_pending_peers with the right expected_key_id;
+	// Carol is in group_pending_peers with a WRONG expected_key_id (must be deleted permanently!).
+	aliceConv := seedGroupConversation(t, alice, groupID, "Stage1 Group", "admin", sql.NullInt64{}, nil, nowMs)
+	bobConv := seedGroupConversation(t, bob, groupID, "Stage1 Group", "member", sql.NullInt64{}, nil, nowMs)
+	insertPendingPeer(t, alice, bob, aliceConv.ID, bob.key.KeyID, nowMs)
+	insertPendingPeer(t, alice, carol, aliceConv.ID, "wrong-key-id", nowMs)
 
-	// On Bob: Alice is ALSO Stage 1 (key_verified = 0, expected_key_id = alice.key.KeyID),
-	// so inbound DeliverGroupMessage exercises on-demand Stage 1 promotion too!
-	aliceStage1OnBob := insertStage1Peer(t, bob, alice, alice.key.KeyID, nowMs)
+	// On Bob: Alice is ALSO in group_pending_peers, so inbound DeliverGroupMessage
+	// exercises on-demand promotion too!
+	insertPendingPeer(t, bob, alice, bobConv.ID, alice.key.KeyID, nowMs+int64(time.Hour/time.Millisecond))
 
-	seedGroupConversation(t, alice, groupID, "Stage1 Group", "admin", sql.NullInt64{}, []int64{bobStage1OnAlice.ID, carolBadStage1OnAlice.ID}, nowMs)
-	seedGroupConversation(t, bob, groupID, "Stage1 Group", "member", sql.NullInt64{}, []int64{aliceStage1OnBob.ID}, nowMs)
+	// Start Alice's control_outbox worker to promote Bob and delete Carol.
+	ctrlCtx, ctrlCancel := context.WithCancel(t.Context())
+	ctrlDone := make(chan struct{})
+	go func() {
+		defer close(ctrlDone)
+		alice.controlOutbox.Run(ctrlCtx)
+	}()
+	t.Cleanup(func() {
+		ctrlCancel()
+		<-ctrlDone
+	})
+
+	// Wait for Bob to be promoted into peers + conversation_members and Carol to be deleted.
+	waitFor(t, "Bob promoted from group_pending_peers and Carol deleted on key mismatch", func() bool {
+		_, bobErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+		if bobErr != nil {
+			return false
+		}
+		_, carolPendErr := alice.store.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
+			ConversationID: aliceConv.ID,
+			ExpectedKeyID:  "wrong-key-id",
+		})
+		return errors.Is(carolPendErr, sql.ErrNoRows)
+	})
+	if _, carolPeerErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), carol.server.URL); !errors.Is(carolPeerErr, sql.ErrNoRows) {
+		t.Fatalf("mismatched Carol should never enter peers table, err=%v", carolPeerErr)
+	}
 
 	alice.startWorker(t)
 
@@ -458,37 +486,28 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 	}
 	msgID := sendResp.Msg.GetMessage().GetId()
 
-	// Wait for Bob to be promoted & delivered, and Carol to fail permanently due to key mismatch.
-	waitFor(t, "Bob promoted and delivered, Carol permanently failed on key mismatch", func() bool {
+	// Wait for delivery to Bob (which triggers on-demand promotion of Alice on Bob!).
+	waitFor(t, "Bob promoted and delivered message", func() bool {
 		resp, delivErr := alice.msgSvc.GetMessageDeliveries(t.Context(), connect.NewRequest(&wicketv1.GetMessageDeliveriesRequest{
 			MessageId: msgID,
 		}))
 		if delivErr != nil {
 			return false
 		}
-		var bobSent, carolFailed bool
 		for _, d := range resp.Msg.GetDeliveries() {
-			if d.GetPeerId() == bobStage1OnAlice.PublicID && d.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT {
-				bobSent = true
-			}
-			if d.GetPeerId() == carolBadStage1OnAlice.PublicID && d.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_FAILED {
-				carolFailed = true
+			if d.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT {
+				return true
 			}
 		}
-		return bobSent && carolFailed
+		return false
 	})
 
-	// Both Alice's view of Bob and Bob's view of Alice must now be key_verified = 1.
-	bobAfter, err := alice.store.Reader().GetPeerByID(t.Context(), bobStage1OnAlice.ID)
-	if err != nil || bobAfter.KeyVerified != 1 || bobAfter.ExpectedKeyID != "" {
-		t.Fatalf("Alice's Bob peer after promotion = (verified=%d, expected=%q), err=%v", bobAfter.KeyVerified, bobAfter.ExpectedKeyID, err)
-	}
-	aliceAfter, err := bob.store.Reader().GetPeerByID(t.Context(), aliceStage1OnBob.ID)
-	if err != nil || aliceAfter.KeyVerified != 1 || aliceAfter.ExpectedKeyID != "" {
-		t.Fatalf("Bob's Alice peer after inbound promotion = (verified=%d, expected=%q), err=%v", aliceAfter.KeyVerified, aliceAfter.ExpectedKeyID, err)
+	// Bob's view of Alice must now be promoted into peers.
+	if _, err = bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.server.URL); err != nil {
+		t.Fatalf("Bob's Alice peer after inbound promotion err=%v", err)
 	}
 
-	// Overall message status on Alice is FAILED (delivered=1, pending=0, failed=1).
+	// Overall message status on Alice is SENT (delivered=1, pending=0, failed=0).
 	aliceMsgs, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
 		ConversationId: groupID,
 	}))
@@ -496,8 +515,8 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 		t.Fatalf("Alice ListMessages: %v", err)
 	}
 	m := aliceMsgs.Msg.GetMessages()[0]
-	if m.GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_FAILED ||
-		m.GetDeliveredCount() != 1 || m.GetPendingCount() != 0 || m.GetFailedCount() != 1 {
+	if m.GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_SENT ||
+		m.GetDeliveredCount() != 1 || m.GetPendingCount() != 0 || m.GetFailedCount() != 0 {
 		t.Fatalf("unexpected Alice message state: status=%v counts=(%d,%d,%d)",
 			m.GetStatus(), m.GetDeliveredCount(), m.GetPendingCount(), m.GetFailedCount())
 	}

@@ -20,7 +20,6 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -64,9 +63,6 @@ type OutboxConfig struct {
 	// Coder signs outbound requests and verifies signed responses.
 	Coder *peercrypto.EnvelopeCoder
 
-	// PeerKeyVerifier verifies and promotes Stage 1 referenced peers inline before delivery.
-	PeerKeyVerifier PeerKeyVerifier
-
 	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
 	IsOwnAudience func(audience string) bool
 
@@ -107,7 +103,6 @@ type OutboxWorker struct {
 	store           *store.Store
 	peerClient      *peerclient.Client
 	coder           *peercrypto.EnvelopeCoder
-	peerKeyVerifier PeerKeyVerifier
 	isOwnAudience   func(string) bool
 	logger          *slog.Logger
 	maxWorkers      int
@@ -200,7 +195,6 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		store:           st,
 		peerClient:      pc,
 		coder:           coder,
-		peerKeyVerifier: cfg.PeerKeyVerifier,
 		isOwnAudience:   cfg.IsOwnAudience,
 		logger:          logger,
 		maxWorkers:      maxWorkers,
@@ -372,40 +366,17 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
 	defer cancel()
 
-	var peerKey sqlcgen.PeerKey
-	if peerRow.KeyVerified == 0 {
-		if peerRow.ExpectedKeyID == "" {
-			return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
+	peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, row.PeerID)
+	if keysErr != nil {
+		if parentCtx.Err() == nil {
+			w.logger.Error("outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", row.PeerID, "error", keysErr)
 		}
-		if w.peerKeyVerifier == nil {
-			return w.scheduleRetryOrFail(parentCtx, row, msg, conv, "peer key verification pending")
-		}
-		promotedPeer, promotedKey, verifyErr := w.peerKeyVerifier.VerifyAndPromotePeerKey(callCtx, peerRow)
-		if verifyErr != nil {
-			if parentCtx.Err() != nil {
-				return false
-			}
-			errMsg := truncateErrorMessage(verifyErr.Error())
-			if errors.Is(verifyErr, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(verifyErr) {
-				return w.markFailed(parentCtx, row, msg, conv, errMsg)
-			}
-			return w.scheduleRetryOrFail(parentCtx, row, msg, conv, errMsg)
-		}
-		peerRow = promotedPeer
-		peerKey = promotedKey
-	} else {
-		peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, row.PeerID)
-		if keysErr != nil {
-			if parentCtx.Err() == nil {
-				w.logger.Error("outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", row.PeerID, "error", keysErr)
-			}
-			return false
-		}
-		if len(peerKeys) == 0 {
-			return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
-		}
-		peerKey = peerKeys[len(peerKeys)-1]
+		return false
 	}
+	if len(peerKeys) == 0 {
+		return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
+	}
+	peerKey := peerKeys[len(peerKeys)-1]
 
 	localKey, err := w.store.Reader().GetActiveServerKey(parentCtx)
 	if err != nil {

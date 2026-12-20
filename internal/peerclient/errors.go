@@ -11,7 +11,9 @@ import (
 func IsPermanentPeerError(err error) bool {
 	if errors.Is(err, ErrInsecureScheme) ||
 		errors.Is(err, ErrInvalidPeerURL) ||
-		errors.Is(err, ErrBlockedAddress) {
+		errors.Is(err, ErrBlockedAddress) ||
+		errors.Is(err, ErrServerKeyVerification) ||
+		errors.Is(err, ErrServerKeyMismatch) {
 		return true
 	}
 

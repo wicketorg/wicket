@@ -47,14 +47,6 @@ func (s *Service) SendDMRequest(
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup peer: %w", err))
 	}
 
-	if peerRow.KeyVerified == 0 {
-		promotedPeer, _, promErr := s.promoteStage1PeerOnDemand(ctx, peerRow)
-		if promErr != nil {
-			return nil, promErr
-		}
-		peerRow = promotedPeer
-	}
-
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
 	if err != nil {
 		return nil, err
@@ -74,9 +66,6 @@ func (s *Service) SendDMRequest(
 				return connect.NewError(connect.CodeNotFound, errors.New("peer not found"))
 			}
 			return fmt.Errorf("reload peer: %w", lookupErr)
-		}
-		if currentPeer.KeyVerified == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("peer key is not verified"))
 		}
 
 		shared, sharedErr := q.HasActiveSharedGroup(ctx, sqlcgen.HasActiveSharedGroupParams{
@@ -309,9 +298,6 @@ func (s *Service) RespondDMRequest(
 		}
 
 		if req.Msg.GetAccept() {
-			if peerRow.KeyVerified == 0 {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("peer key is not verified"))
-			}
 			contact, convID, dmErr := promotePeerAndEnsureDMTx(ctx, q, peerRow, nowMs)
 			if dmErr != nil {
 				return dmErr
@@ -439,9 +425,6 @@ func (s *Service) RequestDirectMessage(
 				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
-		}
-		if activeKey.KeyVerified == 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
 		}
 
 		senderPeer, peerErr := q.GetPeerByID(ctx, activeKey.PeerID)
@@ -685,9 +668,6 @@ func (s *Service) RespondDirectMessage(
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
-		if activeKey.KeyVerified == 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
-		}
 
 		senderPeer, peerErr := q.GetPeerByID(ctx, activeKey.PeerID)
 		if peerErr != nil {
@@ -785,9 +765,6 @@ func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.S
 	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	switch {
 	case err == nil:
-		if peerKey.KeyVerified == 0 {
-			return verifiedPeerSender{}, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
-		}
 		sender = verifiedPeerSender{
 			suiteID:   peerKey.SuiteID,
 			publicKey: peerKey.PublicKey,
@@ -795,10 +772,10 @@ func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.S
 		}
 
 	case errors.Is(err, sql.ErrNoRows):
-		refPeer, refErr := s.store.Reader().GetPeerByExpectedKeyID(ctx, env.GetKeyId())
+		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
 		switch {
-		case refErr == nil:
-			promotedPeer, promotedKey, promErr := s.promoteStage1PeerOnDemand(ctx, refPeer)
+		case pendErr == nil:
+			promotedPeer, promotedKey, promErr := s.promotePendingPeerOnDemand(ctx, env.GetKeyId())
 			if promErr != nil {
 				return verifiedPeerSender{}, promErr
 			}
@@ -807,15 +784,12 @@ func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.S
 				publicKey: promotedKey.PublicKey,
 				baseURL:   promotedPeer.BaseUrl,
 			}
-		case errors.Is(refErr, sql.ErrNoRows):
-			// Re-check peer_keys once in case a concurrent Stage 1 -> Stage 2
-			// promotion completed between the two reader queries.
+		case errors.Is(pendErr, sql.ErrNoRows):
+			// Re-check peer_keys once in case a concurrent promotion completed
+			// between the two reader queries.
 			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 			switch {
 			case recheckErr == nil:
-				if recheckKey.KeyVerified == 0 {
-					return verifiedPeerSender{}, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
-				}
 				sender = verifiedPeerSender{
 					suiteID:   recheckKey.SuiteID,
 					publicKey: recheckKey.PublicKey,
@@ -827,7 +801,7 @@ func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.S
 				return verifiedPeerSender{}, connect.NewError(connect.CodeInternal, fmt.Errorf("recheck sender key: %w", recheckErr))
 			}
 		default:
-			return verifiedPeerSender{}, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup referenced sender peer: %w", refErr))
+			return verifiedPeerSender{}, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending sender peer: %w", pendErr))
 		}
 
 	default:
@@ -982,9 +956,6 @@ func promotePeerAndEnsureDMTx(
 	peerRow sqlcgen.Peer,
 	nowMs int64,
 ) (*wicketv1.Contact, string, error) {
-	if peerRow.KeyVerified == 0 {
-		return nil, "", connect.NewError(connect.CodeFailedPrecondition, errors.New("peer key is not verified"))
-	}
 	keys, err := q.ListPeerKeysByPeerID(ctx, peerRow.ID)
 	if err != nil {
 		return nil, "", fmt.Errorf("list peer keys: %w", err)

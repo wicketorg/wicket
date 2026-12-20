@@ -187,7 +187,7 @@ Edit the unreleased group-chat migration (`00002_group_chat.sql`) in place:
 - Repo rules (`AGENTS.md`): "Strict linting", "No-CGO SQLite", "Codegen", "npm security", "Commit-per-step workflow", "Documentation".
 
 ## Steps
-- [ ] 1. Identity, `GetServerKey` proof-of-possession, and unverified roster isolation (MR)
+- [x] 1. Identity, `GetServerKey` proof-of-possession, and unverified roster isolation (MR)
   - Done when: `KeyID` binds `suite_id`, `GetServerKey` requires a 32-byte nonce and verified signature matching the dialed URL everywhere, `singleflight` + 30 s negative cache deduplicate lookups, and unverified group roster entries live in `group_pending_peers` until verified (stories 1, 6).
   - Checks: `make gen && make lint && make test`
 - [ ] 2. Event integrity, fold authorization, ranked roles, and snapshot compaction (MR)

@@ -27,7 +27,7 @@ func TestEnvelopeSignAndVerifyMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 
 	req := &wicketv1.DeliverMessageRequest{
 		MessageId:    "01950000-0000-7000-8000-000000000001",
@@ -85,7 +85,7 @@ func TestEnvelopeUnmarshalAndVerifySelfSigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 
 	req := &wicketv1.AcceptInviteRequest{
 		Token:           "dG9rZW4",
@@ -176,7 +176,7 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 	payload := []byte("signed payload bytes")
 
 	validEnv, err := coder.SignEnvelope(
@@ -341,8 +341,8 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 		env := proto.CloneOf(validEnv)
 		env.SuiteId = aliasSuite.id
 		err := customCoder.VerifyEnvelope(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub)
-		if !errors.Is(err, peercrypto.ErrInvalidSignature) {
-			t.Fatalf("got %v, want ErrInvalidSignature", err)
+		if !errors.Is(err, peercrypto.ErrKeyIDMismatch) {
+			t.Fatalf("got %v, want ErrKeyIDMismatch", err)
 		}
 	})
 
@@ -376,7 +376,7 @@ func TestEnvelopeReplayWindowBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 
 	signer := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(func() time.Time { return baseTime }))
 	env, err := signer.SignEnvelope(
@@ -450,7 +450,7 @@ func TestEnvelopeResponseRequestHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 	proc := wicketv1connect.PeerServiceDeliverMessageProcedure
 
 	req, err := coder.SignEnvelope(proc, peercrypto.DirectionRequest, suite.ID(), keyID, priv, testAudience, nil, []byte("request"))
@@ -502,7 +502,7 @@ func TestEnvelopeV1SignatureDoesNotVerify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 	proc := wicketv1connect.PeerServiceDeliverMessageProcedure
 	payload := []byte("payload")
 

@@ -2,6 +2,7 @@ package group_test
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
@@ -108,11 +110,19 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 	// Wait for Alice and Charlie to see all 3 members and verify each other's keys.
 	waitFor(t, 5*time.Second, func() bool {
 		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
-		if pErr != nil || p.KeyVerified != 1 {
+		if pErr != nil {
+			return false
+		}
+		k1, k1Err := alice.store.Reader().ListPeerKeysByPeerID(t.Context(), p.ID)
+		if k1Err != nil || len(k1) == 0 {
 			return false
 		}
 		p2, p2Err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
-		return p2Err == nil && p2.KeyVerified == 1
+		if p2Err != nil {
+			return false
+		}
+		k2, k2Err := charlie.store.Reader().ListPeerKeysByPeerID(t.Context(), p2.ID)
+		return k2Err == nil && len(k2) > 0
 	}, "Alice and Charlie to verify each other's keys via group membership")
 
 	return alice, bob, charlie, groupID
@@ -678,37 +688,47 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 		t.Fatalf("RespondDirectMessage unknown key: got %v, want Unauthenticated", err)
 	}
 
-	// Insert Bob on Alice as a Stage 1 referenced peer (key_verified = 0, no peer_keys row)
-	// in an active shared group, and send RequestDirectMessage from Bob -> Alice.
+	// Seed Bob on Alice as a pending group peer (in group_pending_peers, NOT peers)
+	// with a signed base_snapshot containing Alice and Bob, and send RequestDirectMessage from Bob -> Alice.
 	nowMs := time.Now().UnixMilli()
-	refBob, err := alice.store.Writer().InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
-		PublicID:      "ref-bob",
-		BaseUrl:       bob.baseURL,
-		DisplayName:   bob.displayName,
-		ExpectedKeyID: bob.key.KeyID,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
-	})
+	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
+		GroupId:          "grp-stage1",
+		GroupName:        "Stage1 Group",
+		SnapshotAtUnixMs: nowMs,
+		SuiteId:          alice.key.SuiteID,
+		SignerKeyId:      alice.key.KeyID,
+		Roster: []*wicketv1.GroupMemberRef{
+			{BaseUrl: alice.baseURL, DisplayName: alice.displayName, KeyId: alice.key.KeyID, Role: group.RoleAdmin},
+			{BaseUrl: bob.baseURL, DisplayName: bob.displayName, KeyId: bob.key.KeyID, Role: group.RoleMember},
+		},
+	}, alice.key.PrivateKey)
 	if err != nil {
-		t.Fatalf("InsertReferencedPeer(Bob): %v", err)
+		t.Fatalf("SignGroupSnapshot: %v", err)
+	}
+	snapBytes, err := proto.Marshal(snap)
+	if err != nil {
+		t.Fatalf("proto.Marshal(snap): %v", err)
 	}
 	conv, err := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-		PublicID:  "grp-stage1",
-		Name:      "Stage1 Group",
-		OwnRole:   group.RoleMember,
-		CreatedAt: nowMs,
-		UpdatedAt: nowMs,
+		PublicID:     "grp-stage1",
+		Name:         "Stage1 Group",
+		OwnRole:      group.RoleAdmin,
+		BaseSnapshot: snapBytes,
+		CreatedAt:    nowMs,
+		UpdatedAt:    nowMs,
 	})
 	if err != nil {
 		t.Fatalf("InsertGroupConversation: %v", err)
 	}
-	if err = alice.store.Writer().UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
+	if _, err = alice.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
 		ConversationID: conv.ID,
-		PeerID:         refBob.ID,
-		Role:           group.RoleMember,
+		ExpectedKeyID:  bob.key.KeyID,
+		BaseUrl:        bob.baseURL,
+		DisplayName:    bob.displayName,
+		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
 		CreatedAt:      nowMs,
 	}); err != nil {
-		t.Fatalf("UpsertConversationMemberRole: %v", err)
+		t.Fatalf("UpsertGroupPendingPeer(Bob): %v", err)
 	}
 
 	reqEnv, err := bob.coder.SignMessage(
@@ -730,36 +750,41 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 		t.Fatalf("SignMessage RequestDirectMessage: %v", err)
 	}
 	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(reqEnv)); err != nil {
-		t.Fatalf("RequestDirectMessage from Stage 1 peer should promote on demand, got: %v", err)
+		t.Fatalf("RequestDirectMessage from pending peer should promote on demand, got: %v", err)
 	}
-	promotedBob, err := alice.store.Reader().GetPeerByID(t.Context(), refBob.ID)
-	if err != nil || promotedBob.KeyVerified != 1 {
-		t.Fatalf("expected Bob to be promoted to key_verified=1 on Alice, got %+v (err=%v)", promotedBob, err)
+	if _, err = alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.baseURL); err != nil {
+		t.Fatalf("expected Bob to be promoted into peers on Alice, err=%v", err)
+	}
+	if _, err = alice.store.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  bob.key.KeyID,
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected Bob removed from group_pending_peers, err=%v", err)
 	}
 
-	// Now test RespondDirectMessage on-demand Stage 1 promotion: insert Alice on Bob as
-	// Stage 1 referenced peer with a pending outgoing DM request, then deliver RespondDirectMessage.
-	refAlice, err := bob.store.Writer().InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
-		PublicID:      "ref-alice",
-		BaseUrl:       alice.baseURL,
-		DisplayName:   alice.displayName,
-		ExpectedKeyID: alice.key.KeyID,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
+	// Now test RespondDirectMessage on-demand promotion: insert Alice on Bob as a
+	// pending group peer; RespondDirectMessage must promote Alice on-demand before
+	// checking the DM request (returning NotFound rather than Unauthenticated).
+	bobConv, err := bob.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:     "grp-stage1",
+		Name:         "Stage1 Group",
+		OwnRole:      group.RoleMember,
+		BaseSnapshot: snapBytes,
+		CreatedAt:    nowMs,
+		UpdatedAt:    nowMs,
 	})
 	if err != nil {
-		t.Fatalf("InsertReferencedPeer(Alice): %v", err)
+		t.Fatalf("InsertGroupConversation(Bob): %v", err)
 	}
-	if _, err = bob.store.Writer().InsertDMRequest(t.Context(), sqlcgen.InsertDMRequestParams{
-		RequestID:     "out-req-stage1-alice",
-		PeerID:        refAlice.ID,
-		SharedGroupID: conv.PublicID,
-		Direction:     "outgoing",
-		Status:        group.DMRequestStatusPending,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
+	if _, err = bob.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: bobConv.ID,
+		ExpectedKeyID:  alice.key.KeyID,
+		BaseUrl:        alice.baseURL,
+		DisplayName:    alice.displayName,
+		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:      nowMs,
 	}); err != nil {
-		t.Fatalf("InsertDMRequest: %v", err)
+		t.Fatalf("UpsertGroupPendingPeer(Alice): %v", err)
 	}
 
 	respEnv, err := alice.coder.SignMessage(
@@ -771,19 +796,18 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 		bob.baseURL,
 		nil,
 		&wicketv1.RespondDirectMessageRequest{
-			RequestId: "out-req-stage1-alice",
+			RequestId: "missing-out-req",
 			Accepted:  true,
 		},
 	)
 	if err != nil {
 		t.Fatalf("SignMessage RespondDirectMessage: %v", err)
 	}
-	if _, err = bob.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(respEnv)); err != nil {
-		t.Fatalf("RespondDirectMessage from Stage 1 peer should promote on demand, got: %v", err)
+	if _, err = bob.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(respEnv)); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("RespondDirectMessage from pending peer code = %v, want NotFound (err=%v)", connect.CodeOf(err), err)
 	}
-	promotedAlice, err := bob.store.Reader().GetPeerByID(t.Context(), refAlice.ID)
-	if err != nil || promotedAlice.KeyVerified != 1 || promotedAlice.IsContact != 1 {
-		t.Fatalf("expected Alice to be verified and promoted to contact on Bob, got %+v (err=%v)", promotedAlice, err)
+	if _, err = bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL); err != nil {
+		t.Fatalf("expected Alice to be promoted into peers on Bob, err=%v", err)
 	}
 }
 

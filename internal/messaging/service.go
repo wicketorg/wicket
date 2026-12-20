@@ -52,9 +52,9 @@ type OutboxWaker interface {
 	Wake()
 }
 
-// PeerKeyVerifier verifies and promotes a Stage 1 referenced peer via GetServerKey.
+// PeerKeyVerifier verifies and promotes a pending group peer via GetServerKey.
 type PeerKeyVerifier interface {
-	VerifyAndPromotePeerKey(ctx context.Context, peerRow sqlcgen.Peer) (sqlcgen.Peer, sqlcgen.PeerKey, error)
+	PromotePendingPeerByKeyID(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error)
 }
 
 // Config configures the messaging Service.
@@ -68,7 +68,7 @@ type Config struct {
 	// Waker is notified after SendMessage or RetryMessage commits an outbox row.
 	Waker OutboxWaker
 
-	// PeerKeyVerifier verifies and promotes Stage 1 referenced peers on demand.
+	// PeerKeyVerifier verifies and promotes pending group peers on demand.
 	PeerKeyVerifier PeerKeyVerifier
 
 	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
@@ -516,9 +516,6 @@ func (s *Service) DeliverMessage(
 		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
 	}
-	if peerKey.KeyVerified == 0 {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
-	}
 	if peerKey.SuiteID != env.GetSuiteId() {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
 	}
@@ -575,7 +572,7 @@ func (s *Service) DeliverMessage(
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
-		if activeKey.IsContact == 0 || activeKey.KeyVerified == 0 {
+		if activeKey.IsContact == 0 {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
 		}
 
@@ -667,11 +664,11 @@ func (s *Service) DeliverMessage(
 }
 
 // DeliverGroupMessage implements PeerService.DeliverGroupMessage. It verifies
-// the sender's verified key (promoting a Stage 1 referenced peer on demand if
-// needed), verifies the SignedEnvelope, requires the sender to be an active
-// member of an active group conversation, deduplicates by (sender_peer_id,
-// public_id), persists the message and MessageCreated event, and returns a
-// signed response.
+// the sender's verified key (promoting a pending group peer from
+// group_pending_peers on demand if needed), verifies the SignedEnvelope,
+// requires the sender to be an active member of an active group conversation,
+// deduplicates by (sender_peer_id, public_id), persists the message and
+// MessageCreated event, and returns a signed response.
 //
 // DeliverGroupMessage is separate from DeliverMessage so older servers return
 // Unimplemented instead of misrouting group messages into 1-on-1 DMs. Group
@@ -696,33 +693,27 @@ func (s *Service) DeliverGroupMessage(
 	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	switch {
 	case err == nil:
-		if peerKey.KeyVerified == 0 {
-			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
-		}
 		senderSuiteID = peerKey.SuiteID
 		senderPubKey = peerKey.PublicKey
 		senderBaseURL = peerKey.BaseUrl
 
 	case errors.Is(err, sql.ErrNoRows):
-		refPeer, refErr := s.store.Reader().GetPeerByExpectedKeyID(ctx, env.GetKeyId())
+		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
 		switch {
-		case refErr == nil:
-			promotedPeer, promotedKey, promErr := s.promoteStage1PeerOnDemand(ctx, refPeer)
+		case pendErr == nil:
+			promotedPeer, promotedKey, promErr := s.promotePendingPeerOnDemand(ctx, env.GetKeyId())
 			if promErr != nil {
 				return nil, promErr
 			}
 			senderSuiteID = promotedKey.SuiteID
 			senderPubKey = promotedKey.PublicKey
 			senderBaseURL = promotedPeer.BaseUrl
-		case errors.Is(refErr, sql.ErrNoRows):
-			// Re-check peer_keys once in case a concurrent Stage 1 -> Stage 2
-			// promotion completed between the two reader queries.
+		case errors.Is(pendErr, sql.ErrNoRows):
+			// Re-check peer_keys once in case a concurrent promotion completed
+			// between the two reader queries.
 			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 			switch {
 			case recheckErr == nil:
-				if recheckKey.KeyVerified == 0 {
-					return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
-				}
 				senderSuiteID = recheckKey.SuiteID
 				senderPubKey = recheckKey.PublicKey
 				senderBaseURL = recheckKey.BaseUrl
@@ -732,7 +723,7 @@ func (s *Service) DeliverGroupMessage(
 				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("recheck sender key: %w", recheckErr))
 			}
 		default:
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup referenced sender peer: %w", refErr))
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending sender peer: %w", pendErr))
 		}
 
 	default:
@@ -793,9 +784,6 @@ func (s *Service) DeliverGroupMessage(
 				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
-		}
-		if activeKey.KeyVerified == 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
 		}
 
 		conv, convErr := q.GetConversationByPublicID(ctx, groupID)
@@ -910,15 +898,27 @@ func (s *Service) DeliverGroupMessage(
 	return connect.NewResponse(signedResp), nil
 }
 
-func (s *Service) promoteStage1PeerOnDemand(ctx context.Context, refPeer sqlcgen.Peer) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
 	if s.peerKeyVerifier == nil {
 		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, errors.New("peer key verification unavailable"))
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
 	defer cancel()
 
-	promotedPeer, promotedKey, err := s.peerKeyVerifier.VerifyAndPromotePeerKey(fetchCtx, refPeer)
+	promotedPeer, promotedKey, err := s.peerKeyVerifier.PromotePendingPeerByKeyID(fetchCtx, expectedKeyID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if existing, lookupErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, expectedKeyID); lookupErr == nil {
+				peerRow, pErr := s.store.Reader().GetPeerByID(ctx, existing.PeerID)
+				if pErr == nil {
+					pk, pkErr := s.store.Reader().GetPeerKeyByKeyID(ctx, expectedKeyID)
+					if pkErr == nil {
+						return peerRow, pk, nil
+					}
+				}
+			}
+			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+		}
 		if errors.Is(err, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(err) {
 			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("peer server key verification failed: %w", err))
 		}

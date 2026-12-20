@@ -1,8 +1,9 @@
 // Package controloutbox provides a durable retry worker for outbound signed
-// peer control RPCs and background GetServerKey verification tasks.
+// peer control RPCs and background group_pending_peers key verification.
 package controloutbox
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
@@ -47,8 +49,9 @@ const (
 	// DefaultPollInterval is the upper bound between idle outbox checks.
 	DefaultPollInterval = 5 * time.Second
 
-	// RPCTypeVerifyPeerKey verifies a Stage 1 referenced peer's key via GetServerKey.
-	RPCTypeVerifyPeerKey = "verify_peer_key"
+	// DefaultMaxPendingPeerAttempts bounds retries for a group_pending_peers row
+	// before it is deleted.
+	DefaultMaxPendingPeerAttempts = 10
 
 	// RPCTypeDeliverGroupInvite sends PeerService.DeliverGroupInvite.
 	RPCTypeDeliverGroupInvite = "deliver_group_invite"
@@ -112,6 +115,10 @@ type Config struct {
 	// Defaults to DefaultPollInterval (5s).
 	PollInterval time.Duration
 
+	// MaxPendingPeerAttempts caps transient verification retries for a
+	// group_pending_peers row before deletion. Defaults to DefaultMaxPendingPeerAttempts (10).
+	MaxPendingPeerAttempts int
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -132,11 +139,23 @@ type DeliveryContext struct {
 	LocalKey sqlcgen.ServerKey
 }
 
+// PendingPeerMaterializer materializes a newly verified peer into convID's
+// conversation_members using the group's authoritative folded state.
+// It returns broker event IDs to notify after commit and whether to wake the
+// control_outbox worker.
+type PendingPeerMaterializer func(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	convID int64,
+	peerID int64,
+	keyID string,
+	nowMs int64,
+) (brokerEventIDs []int64, wakeOutbox bool, err error)
+
 // Handler executes one outbound control_outbox task type.
 type Handler struct {
-	// RequiresPeerKey specifies whether the target peer must be key_verified = 1
-	// before Deliver is called. When true and the peer is Stage 1 (key_verified = 0),
-	// the worker runs inline GetServerKey verification first.
+	// RequiresPeerKey specifies whether the target peer's signing key and the
+	// local server key must be loaded before Deliver is called.
 	RequiresPeerKey bool
 
 	// Deliver executes one delivery attempt. Returning nil deletes the task and
@@ -148,33 +167,52 @@ type Handler struct {
 	OnPermanentFailure func(ctx context.Context, row sqlcgen.ControlOutbox, errMsg string)
 }
 
-// Worker asynchronously processes SQLite control_outbox rows with bounded
-// concurrency, per-delivery timeouts, Stage 1 inline key verification, and
-// 7-day exponential backoff with equal jitter.
+type pendingInFlightKey struct {
+	expectedKeyID string
+	baseURL       string
+}
+
+func makePendingInFlightKey(expectedKeyID, rawBaseURL string) pendingInFlightKey {
+	normURL, err := peerclient.NormalizeBaseURL(rawBaseURL)
+	if err != nil {
+		normURL = rawBaseURL
+	}
+	return pendingInFlightKey{
+		expectedKeyID: expectedKeyID,
+		baseURL:       normURL,
+	}
+}
+
+// Worker asynchronously processes SQLite control_outbox rows and
+// group_pending_peers verification rows with bounded concurrency, per-delivery
+// timeouts, and 7-day exponential backoff with equal jitter.
 type Worker struct {
-	store           *store.Store
-	peerClient      *peerclient.Client
-	registry        *peercrypto.Registry
-	coder           *peercrypto.EnvelopeCoder
-	isOwnAudience   func(string) bool
-	logger          *slog.Logger
-	maxWorkers      int
-	deliveryTimeout time.Duration
-	baseBackoff     time.Duration
-	maxBackoff      time.Duration
-	maxRetryWindow  time.Duration
-	pollInterval    time.Duration
-	now             func() time.Time
-	backoffFn       func(attempt int64) time.Duration
+	store                  *store.Store
+	peerClient             *peerclient.Client
+	registry               *peercrypto.Registry
+	coder                  *peercrypto.EnvelopeCoder
+	isOwnAudience          func(string) bool
+	logger                 *slog.Logger
+	maxWorkers             int
+	deliveryTimeout        time.Duration
+	baseBackoff            time.Duration
+	maxBackoff             time.Duration
+	maxRetryWindow         time.Duration
+	pollInterval           time.Duration
+	maxPendingPeerAttempts int
+	now                    func() time.Time
+	backoffFn              func(attempt int64) time.Duration
 
 	wakeCh chan struct{}
 	doneCh chan struct{}
 
-	handlersMu sync.RWMutex
-	handlers   map[string]Handler
+	handlersMu   sync.RWMutex
+	handlers     map[string]Handler
+	materializer PendingPeerMaterializer
 
-	mu       sync.Mutex
-	inFlight map[int64]struct{}
+	mu              sync.Mutex
+	inFlight        map[int64]struct{}
+	pendingInFlight map[pendingInFlightKey]struct{}
 }
 
 // NewWorker constructs a control_outbox Worker backed by st.
@@ -242,29 +280,36 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		pollInterval = DefaultPollInterval
 	}
 
+	maxPendingAttempts := cfg.MaxPendingPeerAttempts
+	if maxPendingAttempts <= 0 {
+		maxPendingAttempts = DefaultMaxPendingPeerAttempts
+	}
+
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
 
 	w := &Worker{
-		store:           st,
-		peerClient:      pc,
-		registry:        registry,
-		coder:           coder,
-		isOwnAudience:   cfg.IsOwnAudience,
-		logger:          logger,
-		maxWorkers:      maxWorkers,
-		deliveryTimeout: deliveryTimeout,
-		baseBackoff:     baseBackoff,
-		maxBackoff:      maxBackoff,
-		maxRetryWindow:  maxRetryWindow,
-		pollInterval:    pollInterval,
-		now:             nowFn,
-		wakeCh:          make(chan struct{}, 1),
-		doneCh:          make(chan struct{}, 1),
-		handlers:        make(map[string]Handler),
-		inFlight:        make(map[int64]struct{}, maxWorkers),
+		store:                  st,
+		peerClient:             pc,
+		registry:               registry,
+		coder:                  coder,
+		isOwnAudience:          cfg.IsOwnAudience,
+		logger:                 logger,
+		maxWorkers:             maxWorkers,
+		deliveryTimeout:        deliveryTimeout,
+		baseBackoff:            baseBackoff,
+		maxBackoff:             maxBackoff,
+		maxRetryWindow:         maxRetryWindow,
+		pollInterval:           pollInterval,
+		maxPendingPeerAttempts: maxPendingAttempts,
+		now:                    nowFn,
+		wakeCh:                 make(chan struct{}, 1),
+		doneCh:                 make(chan struct{}, 1),
+		handlers:               make(map[string]Handler),
+		inFlight:               make(map[int64]struct{}, maxWorkers),
+		pendingInFlight:        make(map[pendingInFlightKey]struct{}),
 	}
 	if cfg.Backoff != nil {
 		w.backoffFn = cfg.Backoff
@@ -272,18 +317,15 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		w.backoffFn = w.defaultBackoff
 	}
 
-	w.Register(RPCTypeVerifyPeerKey, Handler{
-		RequiresPeerKey: false,
-		Deliver: func(ctx context.Context, dc DeliveryContext) error {
-			if dc.Peer.KeyVerified == 1 {
-				return nil
-			}
-			_, _, err := w.VerifyAndPromotePeerKey(ctx, dc.Peer)
-			return err
-		},
-	})
-
 	return w, nil
+}
+
+// SetPendingPeerMaterializer registers fn to materialize promoted
+// group_pending_peers rows into conversation_members using folded group state.
+func (w *Worker) SetPendingPeerMaterializer(fn PendingPeerMaterializer) {
+	w.handlersMu.Lock()
+	w.materializer = fn
+	w.handlersMu.Unlock()
 }
 
 // Register binds rpcType to h. It may be called during application setup before Run.
@@ -366,96 +408,319 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 }
 
-// VerifyAndPromotePeerKey fetches GetServerKey from peerRow.BaseUrl, verifies
-// KeyID(public_key) == peerRow.ExpectedKeyID, and promotes the peer to
-// key_verified = 1 with a populated peer_keys row.
-// Unreachable or transient errors are returned as retryable; key mismatches and
-// invalid/blocked URLs are returned as permanent errors.
-func (w *Worker) VerifyAndPromotePeerKey(ctx context.Context, peerRow sqlcgen.Peer) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
-	if peerRow.ExpectedKeyID == "" {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(errors.New("referenced peer has empty expected_key_id"))
-	}
-
-	remoteClient, err := w.peerClient.PeerServiceClient(peerRow.BaseUrl)
-	if err != nil {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, fmt.Errorf("create peer client: %w", err)
-	}
-
-	resp, err := remoteClient.GetServerKey(ctx, connect.NewRequest(&wicketv1.GetServerKeyRequest{}))
+// PromotePendingPeerByKeyID verifies a pending group peer's server key via
+// proof-of-possession GetServerKey and promotes all matching pending rows into
+// peers, peer_keys, and conversation_members. It tries candidate rows
+// deduplicated by normalized base_url until one succeeds, and falls back to an
+// already-promoted peer when no pending row remains.
+func (w *Worker) PromotePendingPeerByKeyID(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	rows, err := w.store.Reader().ListGroupPendingPeersByKeyID(ctx, expectedKeyID)
 	if err != nil {
 		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
 	}
 
-	suiteID := resp.Msg.GetSuiteId()
-	pubKey := resp.Msg.GetPublicKey()
-	if suiteID == "" || len(pubKey) == 0 {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(errors.New("peer returned empty server key"))
-	}
-	if _, suiteErr := w.registry.Get(suiteID); suiteErr != nil {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(fmt.Errorf("peer returned unsupported suite %q: %w", suiteID, suiteErr))
+	seenURLs := make(map[string]struct{}, len(rows))
+	var lastTransientErr error
+	var lastPermErr error
+	for _, row := range rows {
+		urlKey := makePendingInFlightKey(row.ExpectedKeyID, row.BaseUrl).baseURL
+		if _, dup := seenURLs[urlKey]; dup {
+			continue
+		}
+		seenURLs[urlKey] = struct{}{}
+
+		peerRow, pk, promErr := w.promotePendingPeerRow(ctx, row)
+		if promErr == nil {
+			return peerRow, pk, nil
+		}
+		if errors.Is(promErr, sql.ErrNoRows) {
+			continue
+		}
+		if errors.Is(promErr, ErrPermanent) || peerclient.IsPermanentPeerError(promErr) {
+			lastPermErr = promErr
+		} else {
+			lastTransientErr = promErr
+		}
 	}
 
-	gotKeyID := peercrypto.KeyID(pubKey)
-	if subtle.ConstantTimeCompare([]byte(gotKeyID), []byte(peerRow.ExpectedKeyID)) != 1 {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(fmt.Errorf("peer server key mismatch: got %q, want %q", gotKeyID, peerRow.ExpectedKeyID))
+	if peerRow, pk, lookupErr := w.lookupPromotedPeer(ctx, expectedKeyID); lookupErr == nil {
+		return peerRow, pk, nil
+	} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, lookupErr
+	}
+	if lastTransientErr != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, lastTransientErr
+	}
+	if lastPermErr != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, lastPermErr
+	}
+	return sqlcgen.Peer{}, sqlcgen.PeerKey{}, sql.ErrNoRows
+}
+
+// PromotePendingPeerForConversation verifies the pending peer row scoped to
+// convID and expectedKeyID, falling back to an already-promoted peer when the
+// pending row has already been cleared.
+func (w *Worker) PromotePendingPeerForConversation(ctx context.Context, convID int64, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	row, err := w.store.Reader().GetGroupPendingPeer(ctx, sqlcgen.GetGroupPendingPeerParams{
+		ConversationID: convID,
+		ExpectedKeyID:  expectedKeyID,
+	})
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return w.lookupPromotedPeer(ctx, expectedKeyID)
+		}
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
+	}
+
+	peerRow, pk, promErr := w.promotePendingPeerRow(ctx, row)
+	if errors.Is(promErr, sql.ErrNoRows) {
+		return w.lookupPromotedPeer(ctx, expectedKeyID)
+	}
+	return peerRow, pk, promErr
+}
+
+// MaterializePendingPeersTx materializes any group_pending_peers rows matching
+// keyID and baseURL inside an active transaction using the registered
+// materializer, then deletes those pending rows.
+func (w *Worker) MaterializePendingPeersTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	peerID int64,
+	keyID string,
+	baseURL string,
+	nowMs int64,
+) ([]int64, bool, error) {
+	w.handlersMu.RLock()
+	materializer := w.materializer
+	w.handlersMu.RUnlock()
+	if materializer == nil {
+		return nil, false, nil
+	}
+
+	normURL, err := peerclient.NormalizeBaseURL(baseURL)
+	if err != nil {
+		return nil, false, nil //nolint:nilerr // invalid base URL cannot match pending rows
+	}
+	pendingRows, err := q.ListGroupPendingPeersByKeyID(ctx, keyID)
+	if err != nil {
+		return nil, false, err
+	}
+	matching := filterPendingByBaseURL(pendingRows, normURL)
+	if len(matching) == 0 {
+		return nil, false, nil
+	}
+	return w.materializeMatchingPendingRowsTx(ctx, q, materializer, matching, peerID, keyID, nowMs)
+}
+
+func (w *Worker) lookupPromotedPeer(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	existing, err := w.store.Reader().GetPeerWithKeyByKeyID(ctx, expectedKeyID)
+	if err != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
+	}
+	peerRow, err := w.store.Reader().GetPeerByID(ctx, existing.PeerID)
+	if err != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
+	}
+	pk, err := w.store.Reader().GetPeerKeyByKeyID(ctx, expectedKeyID)
+	if err != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
+	}
+	return peerRow, pk, nil
+}
+
+func filterPendingByBaseURL(rows []sqlcgen.GroupPendingPeer, normBaseURL string) []sqlcgen.GroupPendingPeer {
+	matching := make([]sqlcgen.GroupPendingPeer, 0, len(rows))
+	for _, pRow := range rows {
+		normURL, normErr := peerclient.NormalizeBaseURL(pRow.BaseUrl)
+		if normErr == nil && normURL == normBaseURL {
+			matching = append(matching, pRow)
+		}
+	}
+	return matching
+}
+
+func (w *Worker) materializeMatchingPendingRowsTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	materializer PendingPeerMaterializer,
+	matching []sqlcgen.GroupPendingPeer,
+	peerID int64,
+	keyID string,
+	nowMs int64,
+) ([]int64, bool, error) {
+	var brokerEventIDs []int64
+	wakeOutbox := false
+	for _, pRow := range matching {
+		if materializer != nil {
+			evIDs, woke, matErr := materializer(ctx, q, pRow.ConversationID, peerID, keyID, nowMs)
+			if matErr != nil {
+				return nil, false, matErr
+			}
+			brokerEventIDs = append(brokerEventIDs, evIDs...)
+			if woke {
+				wakeOutbox = true
+			}
+		} else {
+			if upErr := q.UpsertConversationMemberRole(ctx, sqlcgen.UpsertConversationMemberRoleParams{
+				ConversationID: pRow.ConversationID,
+				PeerID:         peerID,
+				Role:           "member",
+				CreatedAt:      nowMs,
+			}); upErr != nil {
+				return nil, false, fmt.Errorf("upsert conversation member: %w", upErr)
+			}
+		}
+		if delErr := q.DeleteGroupPendingPeer(ctx, sqlcgen.DeleteGroupPendingPeerParams{
+			ConversationID: pRow.ConversationID,
+			ExpectedKeyID:  pRow.ExpectedKeyID,
+		}); delErr != nil {
+			return nil, false, fmt.Errorf("delete promoted pending peer: %w", delErr)
+		}
+	}
+	return brokerEventIDs, wakeOutbox, nil
+}
+
+func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPendingPeer) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	if row.ExpectedKeyID == "" {
+		w.deletePendingPeerRow(ctx, row)
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(errors.New("pending peer has empty expected_key_id"))
+	}
+
+	verified, err := w.peerClient.FetchVerifiedServerKey(ctx, row.BaseUrl, row.ExpectedKeyID)
+	if err != nil {
+		if errors.Is(err, ErrPermanent) || peerclient.IsPermanentPeerError(err) {
+			w.deletePendingPeerRow(ctx, row)
+			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(err)
+		}
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
 	}
 
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeDBTimeout)
 	defer cancel()
 
+	w.handlersMu.RLock()
+	materializer := w.materializer
+	w.handlersMu.RUnlock()
+
 	nowMs := w.now().UnixMilli()
 	var promotedPeer sqlcgen.Peer
 	var promotedKey sqlcgen.PeerKey
+	var brokerEventIDs []int64
+	wakeOutbox := false
+	var conflictMsg string
 
 	txErr := w.store.WithTx(dbCtx, func(q *sqlcgen.Queries) error {
-		current, lookupErr := q.GetPeerByID(dbCtx, peerRow.ID)
-		if lookupErr != nil {
-			return lookupErr
+		pendingRows, listErr := q.ListGroupPendingPeersByKeyID(dbCtx, verified.KeyID)
+		if listErr != nil {
+			return listErr
 		}
-		if current.KeyVerified == 1 {
-			keys, keysErr := q.ListPeerKeysByPeerID(dbCtx, current.ID)
-			if keysErr != nil {
-				return keysErr
+		matching := filterPendingByBaseURL(pendingRows, verified.BaseURL)
+
+		existingKey, keyErr := q.GetPeerWithKeyByKeyID(dbCtx, verified.KeyID)
+		switch {
+		case keyErr == nil:
+			if existingKey.BaseUrl != verified.BaseURL {
+				for _, pRow := range matching {
+					if delErr := q.DeleteGroupPendingPeer(dbCtx, sqlcgen.DeleteGroupPendingPeerParams{
+						ConversationID: pRow.ConversationID,
+						ExpectedKeyID:  pRow.ExpectedKeyID,
+					}); delErr != nil {
+						return fmt.Errorf("delete conflicting pending peer: %w", delErr)
+					}
+				}
+				conflictMsg = "key_id is already pinned to a different base_url"
+				return nil
 			}
-			if len(keys) == 0 {
-				return Permanent(errors.New("verified peer has no peer_keys row"))
+			peerRow, pErr := q.GetPeerByID(dbCtx, existingKey.PeerID)
+			if pErr != nil {
+				return pErr
 			}
-			promotedPeer = current
-			promotedKey = keys[len(keys)-1]
-			return nil
-		}
-		if current.ExpectedKeyID != gotKeyID {
-			return Permanent(errors.New("peer expected_key_id changed during verification"))
+			pk, pkErr := q.GetPeerKeyByKeyID(dbCtx, verified.KeyID)
+			if pkErr != nil {
+				return pkErr
+			}
+			promotedPeer = peerRow
+			promotedKey = pk
+
+		case errors.Is(keyErr, sql.ErrNoRows):
+			if len(matching) == 0 {
+				return sql.ErrNoRows
+			}
+			if _, urlErr := q.GetPeerByBaseURL(dbCtx, verified.BaseURL); urlErr == nil {
+				for _, pRow := range matching {
+					if delErr := q.DeleteGroupPendingPeer(dbCtx, sqlcgen.DeleteGroupPendingPeerParams{
+						ConversationID: pRow.ConversationID,
+						ExpectedKeyID:  pRow.ExpectedKeyID,
+					}); delErr != nil {
+						return fmt.Errorf("delete conflicting pending peer: %w", delErr)
+					}
+				}
+				conflictMsg = "base_url is already pinned to a different key"
+				return nil
+			} else if !errors.Is(urlErr, sql.ErrNoRows) {
+				return urlErr
+			}
+
+			displayName := strings.TrimSpace(row.DisplayName)
+			if displayName == "" {
+				for _, pRow := range matching {
+					if name := strings.TrimSpace(pRow.DisplayName); name != "" {
+						displayName = name
+						break
+					}
+				}
+			}
+
+			createdPeer, insErr := q.InsertVerifiedGroupPeer(dbCtx, sqlcgen.InsertVerifiedGroupPeerParams{
+				PublicID:        uuid.NewV7().String(),
+				BaseUrl:         verified.BaseURL,
+				DisplayName:     cmp.Or(displayName, verified.BaseURL),
+				SupportedSuites: verified.SuiteID,
+				CreatedAt:       nowMs,
+				UpdatedAt:       nowMs,
+			})
+			if insErr != nil {
+				return fmt.Errorf("insert verified group peer: %w", insErr)
+			}
+			pk, pkErr := q.UpsertPeerKey(dbCtx, sqlcgen.UpsertPeerKeyParams{
+				PeerID:    createdPeer.ID,
+				SuiteID:   verified.SuiteID,
+				KeyID:     verified.KeyID,
+				PublicKey: verified.PublicKey,
+				CreatedAt: nowMs,
+			})
+			if pkErr != nil {
+				return fmt.Errorf("insert verified peer key: %w", pkErr)
+			}
+			promotedPeer = createdPeer
+			promotedKey = pk
+
+		default:
+			return keyErr
 		}
 
-		pk, pkErr := q.UpsertPeerKey(dbCtx, sqlcgen.UpsertPeerKeyParams{
-			PeerID:    current.ID,
-			SuiteID:   suiteID,
-			KeyID:     gotKeyID,
-			PublicKey: pubKey,
-			CreatedAt: nowMs,
-		})
-		if pkErr != nil {
-			return fmt.Errorf("insert verified peer key: %w", pkErr)
+		evIDs, woke, matErr := w.materializeMatchingPendingRowsTx(dbCtx, q, materializer, matching, promotedPeer.ID, verified.KeyID, nowMs)
+		if matErr != nil {
+			return matErr
 		}
-		if promErr := q.PromoteReferencedPeer(dbCtx, sqlcgen.PromoteReferencedPeerParams{
-			SupportedSuites: suiteID,
-			UpdatedAt:       nowMs,
-			ID:              current.ID,
-		}); promErr != nil {
-			return fmt.Errorf("promote referenced peer: %w", promErr)
+		brokerEventIDs = append(brokerEventIDs, evIDs...)
+		if woke {
+			wakeOutbox = true
 		}
-
-		updated, reloadErr := q.GetPeerByID(dbCtx, current.ID)
-		if reloadErr != nil {
-			return reloadErr
-		}
-		promotedPeer = updated
-		promotedKey = pk
 		return nil
 	})
 	if txErr != nil {
 		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, txErr
+	}
+	if conflictMsg != "" {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(errors.New(conflictMsg))
+	}
+
+	for _, id := range brokerEventIDs {
+		w.store.Broker().Notify(id)
+	}
+	if wakeOutbox {
+		w.Wake()
 	}
 
 	return promotedPeer, promotedKey, nil
@@ -529,7 +794,7 @@ func (w *Worker) SignedPeerCall(
 
 func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 	w.mu.Lock()
-	inFlightCount := len(w.inFlight)
+	inFlightCount := len(w.inFlight) + len(w.pendingInFlight)
 	w.mu.Unlock()
 
 	if inFlightCount >= w.maxWorkers {
@@ -554,7 +819,7 @@ func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 		}
 
 		w.mu.Lock()
-		if len(w.inFlight) >= w.maxWorkers {
+		if len(w.inFlight)+len(w.pendingInFlight) >= w.maxWorkers {
 			w.mu.Unlock()
 			return
 		}
@@ -581,11 +846,172 @@ func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 			progressed = w.deliverOne(ctx, row)
 		})
 	}
+
+	w.dispatchDuePendingPeers(ctx, wg)
+}
+
+func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup) {
+	w.mu.Lock()
+	inFlightCount := len(w.inFlight) + len(w.pendingInFlight)
+	w.mu.Unlock()
+
+	if inFlightCount >= w.maxWorkers {
+		return
+	}
+
+	limit := int64(w.maxWorkers + inFlightCount)
+	rows, err := w.store.Reader().ListDueGroupPendingPeers(ctx, sqlcgen.ListDueGroupPendingPeersParams{
+		NextAttemptAt: w.now().UnixMilli(),
+		Limit:         limit,
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			w.logger.Error("control_outbox: list due group_pending_peers failed", "error", err)
+		}
+		return
+	}
+
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return
+		}
+
+		key := makePendingInFlightKey(row.ExpectedKeyID, row.BaseUrl)
+		w.mu.Lock()
+		if len(w.inFlight)+len(w.pendingInFlight) >= w.maxWorkers {
+			w.mu.Unlock()
+			return
+		}
+		if _, busy := w.pendingInFlight[key]; busy {
+			w.mu.Unlock()
+			continue
+		}
+		w.pendingInFlight[key] = struct{}{}
+		w.mu.Unlock()
+
+		wg.Go(func() {
+			progressed := false
+			defer func() {
+				w.mu.Lock()
+				delete(w.pendingInFlight, key)
+				w.mu.Unlock()
+				if progressed {
+					select {
+					case w.doneCh <- struct{}{}:
+					default:
+					}
+				}
+			}()
+			progressed = w.processPendingPeer(ctx, row)
+		})
+	}
+}
+
+func (w *Worker) processPendingPeer(parentCtx context.Context, row sqlcgen.ListDueGroupPendingPeersRow) bool {
+	currentRow, reloadErr := w.store.Reader().GetGroupPendingPeer(parentCtx, sqlcgen.GetGroupPendingPeerParams{
+		ConversationID: row.ConversationID,
+		ExpectedKeyID:  row.ExpectedKeyID,
+	})
+	if reloadErr != nil {
+		if errors.Is(reloadErr, sql.ErrNoRows) {
+			return false
+		}
+		if parentCtx.Err() == nil {
+			w.logger.Error("control_outbox: reload group_pending_peers failed", "conversation_id", row.ConversationID, "expected_key_id", row.ExpectedKeyID, "error", reloadErr)
+		}
+		return false
+	}
+	if currentRow.NextAttemptAt > w.now().UnixMilli() {
+		return false
+	}
+
+	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
+	defer cancel()
+
+	_, _, err := w.promotePendingPeerRow(callCtx, currentRow)
+	if err == nil {
+		return true
+	}
+	if parentCtx.Err() != nil || errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	if errors.Is(err, ErrPermanent) || peerclient.IsPermanentPeerError(err) {
+		return true
+	}
+
+	nowMs := w.now().UnixMilli()
+	negTTL := max(w.peerClient.NegativeCacheTTL(), 0)
+	maxRetryUntil := currentRow.CreatedAt + w.maxRetryWindow.Milliseconds()
+
+	if errors.Is(err, peerclient.ErrServerKeyCached) {
+		nextAttemptMs := nowMs + negTTL.Milliseconds()
+		if nextAttemptMs > maxRetryUntil {
+			w.deletePendingPeerRow(parentCtx, currentRow)
+			return true
+		}
+		dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
+		defer dbCancel()
+		if updErr := w.store.Writer().UpdateGroupPendingPeerRetry(dbCtx, sqlcgen.UpdateGroupPendingPeerRetryParams{
+			Attempts:       currentRow.Attempts,
+			NextAttemptAt:  nextAttemptMs,
+			ConversationID: currentRow.ConversationID,
+			ExpectedKeyID:  currentRow.ExpectedKeyID,
+		}); updErr != nil {
+			w.logger.Error("control_outbox: reschedule cached group_pending_peers failed", "conversation_id", currentRow.ConversationID, "expected_key_id", currentRow.ExpectedKeyID, "error", updErr)
+			return false
+		}
+		return true
+	}
+
+	nextAttempts := currentRow.Attempts + 1
+	delay := max(w.backoffFn(nextAttempts), negTTL)
+	nextAttemptMs := nowMs + delay.Milliseconds()
+
+	if nextAttempts >= int64(w.maxPendingPeerAttempts) || nextAttemptMs > maxRetryUntil {
+		w.deletePendingPeerRow(parentCtx, currentRow)
+		return true
+	}
+
+	dbCtx, dbCancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
+	defer dbCancel()
+	if updErr := w.store.Writer().UpdateGroupPendingPeerRetry(dbCtx, sqlcgen.UpdateGroupPendingPeerRetryParams{
+		Attempts:       nextAttempts,
+		NextAttemptAt:  nextAttemptMs,
+		ConversationID: currentRow.ConversationID,
+		ExpectedKeyID:  currentRow.ExpectedKeyID,
+	}); updErr != nil {
+		w.logger.Error("control_outbox: update group_pending_peers retry failed", "conversation_id", currentRow.ConversationID, "expected_key_id", currentRow.ExpectedKeyID, "error", updErr)
+		return false
+	}
+	return true
+}
+
+func (w *Worker) deletePendingPeerRow(parentCtx context.Context, row sqlcgen.GroupPendingPeer) {
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
+	defer cancel()
+	if err := w.store.Writer().DeleteGroupPendingPeer(dbCtx, sqlcgen.DeleteGroupPendingPeerParams{
+		ConversationID: row.ConversationID,
+		ExpectedKeyID:  row.ExpectedKeyID,
+	}); err != nil {
+		w.logger.Error("control_outbox: delete group_pending_peers row failed", "conversation_id", row.ConversationID, "expected_key_id", row.ExpectedKeyID, "error", err)
+	}
 }
 
 func (w *Worker) nextSleepDelay(ctx context.Context) time.Duration {
-	nextAttemptMs, err := w.store.Reader().GetNextControlOutboxAttemptAt(ctx)
-	if err != nil {
+	var nextAttemptMs int64
+	hasNext := false
+
+	if outboxNext, err := w.store.Reader().GetNextControlOutboxAttemptAt(ctx); err == nil {
+		nextAttemptMs = outboxNext
+		hasNext = true
+	}
+	if pendingNext, err := w.store.Reader().GetNextGroupPendingPeerAttemptAt(ctx); err == nil {
+		if !hasNext || pendingNext < nextAttemptMs {
+			nextAttemptMs = pendingNext
+			hasNext = true
+		}
+	}
+	if !hasNext {
 		return w.pollInterval
 	}
 
@@ -645,29 +1071,17 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 	}
 
 	if handler.RequiresPeerKey {
-		if peerRow.KeyVerified == 0 {
-			promotedPeer, promotedKey, verifyErr := w.VerifyAndPromotePeerKey(callCtx, peerRow)
-			if verifyErr != nil {
-				if parentCtx.Err() != nil {
-					return false
-				}
-				return w.handleFailure(parentCtx, row, handler, verifyErr)
+		peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, peerRow.ID)
+		if keysErr != nil {
+			if parentCtx.Err() == nil {
+				w.logger.Error("control_outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", peerRow.ID, "error", keysErr)
 			}
-			dc.Peer = promotedPeer
-			dc.PeerKey = promotedKey
-		} else {
-			peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, peerRow.ID)
-			if keysErr != nil {
-				if parentCtx.Err() == nil {
-					w.logger.Error("control_outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", peerRow.ID, "error", keysErr)
-				}
-				return false
-			}
-			if len(peerKeys) == 0 {
-				return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("peer has no verified signing key")))
-			}
-			dc.PeerKey = peerKeys[len(peerKeys)-1]
+			return false
 		}
+		if len(peerKeys) == 0 {
+			return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("peer has no verified signing key")))
+		}
+		dc.PeerKey = peerKeys[len(peerKeys)-1]
 
 		localKey, keyErr := w.store.Reader().GetActiveServerKey(parentCtx)
 		if keyErr != nil {

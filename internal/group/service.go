@@ -150,6 +150,7 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 			RequiresPeerKey: true,
 			Deliver:         s.deliverRespondDirectMessageTask,
 		})
+		s.controlOutbox.SetPendingPeerMaterializer(s.materializePromotedPeerTx)
 	}
 
 	return s, nil
@@ -237,7 +238,7 @@ func (s *Service) CreateGroup(
 				}
 				return fmt.Errorf("lookup contact %q: %w", contactID, lookupErr)
 			}
-			if p.IsContact == 0 || p.KeyVerified == 0 {
+			if p.IsContact == 0 {
 				return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("peer %q is not a verified 1-on-1 contact", contactID))
 			}
 			keys, keysErr := q.ListPeerKeysByPeerID(ctx, p.ID)
@@ -354,16 +355,15 @@ func (s *Service) ListGroupMembers(
 		})
 	}
 	for _, r := range rows {
-		keyID := cmp.Or(r.KeyID, r.ExpectedKeyID)
 		members = append(members, &wicketv1.GroupMember{
 			PeerId:              r.PeerPublicID,
 			DisplayName:         r.DisplayName,
 			BaseUrl:             r.BaseUrl,
-			KeyId:               keyID,
+			KeyId:               r.KeyID,
 			Role:                r.Role,
 			IsSelf:              false,
 			IsContact:           r.IsContact == 1,
-			KeyVerified:         r.KeyVerified == 1,
+			KeyVerified:         true,
 			ConsecutiveFailures: int32(r.ConsecutiveFailures), //nolint:gosec // bounded failure counter
 			JoinedAtUnixMs:      r.JoinedAt,
 		})
@@ -507,7 +507,7 @@ func (s *Service) InviteToGroup(
 			}
 			return fmt.Errorf("lookup contact: %w", lookupErr)
 		}
-		if targetPeer.IsContact == 0 || targetPeer.KeyVerified == 0 {
+		if targetPeer.IsContact == 0 {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only verified 1-on-1 contacts can be invited"))
 		}
 		keys, keysErr := q.ListPeerKeysByPeerID(ctx, targetPeer.ID)
@@ -528,7 +528,14 @@ func (s *Service) InviteToGroup(
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("contact is already a member of this group"))
 			}
 		}
-		if 1+len(members) >= MaxGroupMembers {
+		rosterSize, alreadyInRoster, sizeErr := groupRosterStateTx(ctx, q, conv, members, localKey.KeyID, targetKey.KeyID, nowMs)
+		if sizeErr != nil {
+			return sizeErr
+		}
+		if alreadyInRoster {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New("contact is already a member of this group"))
+		}
+		if rosterSize >= MaxGroupMembers {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("group has reached the %d-member limit", MaxGroupMembers))
 		}
 
@@ -678,9 +685,6 @@ func (s *Service) RespondGroupInvite(
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("inviter key is no longer trusted"))
 			}
 			return fmt.Errorf("lookup inviter key: %w", keyErr)
-		}
-		if inviterKey.KeyVerified == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("inviter key is not verified"))
 		}
 		if verifyErr := peercrypto.VerifyGroupInviteProof(s.registry, &proof, inviterKey.PublicKey); verifyErr != nil {
 			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("invalid invite proof signature: %w", verifyErr))
@@ -880,7 +884,7 @@ func (s *Service) PromoteGroupMember(
 		if !found {
 			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
 		}
-		targetKeyID := cmp.Or(target.KeyID, target.ExpectedKeyID)
+		targetKeyID := target.KeyID
 		if targetKeyID == "" {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
 		}
@@ -1075,7 +1079,7 @@ func (s *Service) RemoveGroupMember(
 		if target.Role == RoleAdmin {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("admins cannot be removed"))
 		}
-		targetKeyID := cmp.Or(target.KeyID, target.ExpectedKeyID)
+		targetKeyID := target.KeyID
 		if targetKeyID == "" {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
 		}
@@ -1187,7 +1191,7 @@ func (s *Service) LeaveGroup(
 			if !found {
 				return connect.NewError(connect.CodeNotFound, errors.New("successor is not an active member of this group"))
 			}
-			successorKeyID = cmp.Or(succ.KeyID, succ.ExpectedKeyID)
+			successorKeyID = succ.KeyID
 			if successorKeyID == "" {
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("successor has no key_id"))
 			}
@@ -1196,7 +1200,7 @@ func (s *Service) LeaveGroup(
 			if !found {
 				return connect.NewError(connect.CodeNotFound, errors.New("successor is not an active member of this group"))
 			}
-			successorKeyID = cmp.Or(succ.KeyID, succ.ExpectedKeyID)
+			successorKeyID = succ.KeyID
 		}
 
 		recipients := memberPeerIDs(members)
@@ -1336,6 +1340,75 @@ func (s *Service) createAndEnqueueInviteTx(
 	return groupInviteRowToProto(invRow, nowMs), nil
 }
 
+func foldConversationTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	conv sqlcgen.Conversation,
+	ownKeyID string,
+	fallbackLeftAtMs int64,
+) (*FoldedState, error) {
+	if len(conv.BaseSnapshot) == 0 {
+		return nil, errors.New("group conversation has no base_snapshot")
+	}
+
+	var baseSnap wicketv1.GroupSnapshot
+	if unmErr := proto.Unmarshal(conv.BaseSnapshot, &baseSnap); unmErr != nil {
+		return nil, fmt.Errorf("unmarshal base_snapshot: %w", unmErr)
+	}
+
+	evRows, err := q.ListGroupEventsByGroupID(ctx, conv.PublicID)
+	if err != nil {
+		return nil, fmt.Errorf("list group events: %w", err)
+	}
+
+	if conv.LeftAt.Valid {
+		fallbackLeftAtMs = conv.LeftAt.Int64
+	}
+	folded, err := Fold(&baseSnap, evRows, ownKeyID, fallbackLeftAtMs)
+	if err != nil {
+		return nil, fmt.Errorf("fold group state: %w", err)
+	}
+	return folded, nil
+}
+
+func groupRosterStateTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	conv sqlcgen.Conversation,
+	members []sqlcgen.ListGroupMembersWithDetailsRow,
+	ownKeyID string,
+	checkKeyID string,
+	nowMs int64,
+) (size int, containsCheck bool, err error) {
+	if len(conv.BaseSnapshot) > 0 {
+		folded, foldErr := foldConversationTx(ctx, q, conv, ownKeyID, nowMs)
+		if foldErr != nil {
+			return 0, false, foldErr
+		}
+		_, containsCheck = folded.Roster[checkKeyID]
+		return len(folded.Roster), containsCheck, nil
+	}
+
+	pending, pendErr := q.ListGroupPendingPeersByConversationID(ctx, conv.ID)
+	if pendErr != nil {
+		return 0, false, fmt.Errorf("list group pending peers: %w", pendErr)
+	}
+	keys := make(map[string]struct{}, 1+len(members)+len(pending))
+	keys[ownKeyID] = struct{}{}
+	for _, m := range members {
+		if m.KeyID != "" {
+			keys[m.KeyID] = struct{}{}
+		}
+	}
+	for _, p := range pending {
+		if p.ExpectedKeyID != "" {
+			keys[p.ExpectedKeyID] = struct{}{}
+		}
+	}
+	_, containsCheck = keys[checkKeyID]
+	return len(keys), containsCheck, nil
+}
+
 func (s *Service) foldAndMaterializeTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
@@ -1347,27 +1420,10 @@ func (s *Service) foldAndMaterializeTx(
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("reload group conversation: %w", err)
 	}
-	if len(conv.BaseSnapshot) == 0 {
-		return nil, nil, false, errors.New("group conversation has no base_snapshot")
-	}
 
-	var baseSnap wicketv1.GroupSnapshot
-	if unmErr := proto.Unmarshal(conv.BaseSnapshot, &baseSnap); unmErr != nil {
-		return nil, nil, false, fmt.Errorf("unmarshal base_snapshot: %w", unmErr)
-	}
-
-	evRows, err := q.ListGroupEventsByGroupID(ctx, conv.PublicID)
+	folded, err := foldConversationTx(ctx, q, conv, ownKeyID, nowMs)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("list group events: %w", err)
-	}
-
-	fallbackLeftAt := nowMs
-	if conv.LeftAt.Valid {
-		fallbackLeftAt = conv.LeftAt.Int64
-	}
-	folded, err := Fold(&baseSnap, evRows, ownKeyID, fallbackLeftAt)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("fold group state: %w", err)
+		return nil, nil, false, err
 	}
 
 	var leftAt sql.NullInt64
@@ -1396,6 +1452,7 @@ func (s *Service) foldAndMaterializeTx(
 	}
 
 	desiredPeerIDs := make(map[int64]struct{}, len(folded.Roster))
+	desiredPendingKeyIDs := make(map[string]struct{})
 	enqueuedVerify := false
 
 	// Sort roster by key_id for deterministic peer insertion order.
@@ -1410,13 +1467,18 @@ func (s *Service) foldAndMaterializeTx(
 		return cmp.Compare(a.KeyID, b.KeyID)
 	})
 
+	allowPending := !updatedConv.LeftAt.Valid
 	for _, m := range sortedMembers {
-		peerID, queued, peerErr := s.ensureRosterPeerTx(ctx, q, m, nowMs)
+		peerID, pendingKeyID, queued, peerErr := s.ensureRosterPeerTx(ctx, q, conv.ID, m, allowPending, nowMs)
 		if peerErr != nil {
 			return nil, nil, false, peerErr
 		}
 		if queued {
 			enqueuedVerify = true
+		}
+		if pendingKeyID != "" {
+			desiredPendingKeyIDs[pendingKeyID] = struct{}{}
+			continue
 		}
 		if peerID == 0 {
 			// Mismatched key_id for an already-pinned base_url: ignored per trust boundary.
@@ -1440,6 +1502,21 @@ func (s *Service) foldAndMaterializeTx(
 				PeerID:         existingPeerID,
 			}); err != nil {
 				return nil, nil, false, fmt.Errorf("delete departed conversation member: %w", err)
+			}
+		}
+	}
+
+	existingPending, pendErr := q.ListGroupPendingPeersByConversationID(ctx, conv.ID)
+	if pendErr != nil {
+		return nil, nil, false, fmt.Errorf("list existing group pending peers: %w", pendErr)
+	}
+	for _, ep := range existingPending {
+		if _, keep := desiredPendingKeyIDs[ep.ExpectedKeyID]; !keep {
+			if delErr := q.DeleteGroupPendingPeer(ctx, sqlcgen.DeleteGroupPendingPeerParams{
+				ConversationID: conv.ID,
+				ExpectedKeyID:  ep.ExpectedKeyID,
+			}); delErr != nil {
+				return nil, nil, false, fmt.Errorf("delete stale group pending peer: %w", delErr)
 			}
 		}
 	}
@@ -1509,19 +1586,18 @@ func memberDisplayLabel(displayName, baseURL string) string {
 	return cmp.Or(strings.TrimSpace(displayName), strings.TrimSpace(baseURL), "A member")
 }
 
-// ensureRosterPeerTx resolves a remote FoldedMember to a local peer_id.
-// It enforces two hard invariants:
-//  1. Never overwrites display_name of an existing is_contact = 1 peer.
-//  2. Never overwrites an existing key_verified = 1 peer (ignores mismatched key_id).
-//
-// Unknown peers are inserted as Stage 1 referenced peers (is_contact = 0,
-// key_verified = 0, expected_key_id = m.KeyID) and queued for verify_peer_key.
+// ensureRosterPeerTx resolves a remote FoldedMember to a verified local peer_id
+// or records it in group_pending_peers until GetServerKey proof-of-possession
+// succeeds. It never inserts unverified entries into peers or overwrites an
+// existing verified peer (or a 1-on-1 contact's display_name).
 func (s *Service) ensureRosterPeerTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	convID int64,
 	m *FoldedMember,
+	allowPending bool,
 	nowMs int64,
-) (peerID int64, queuedVerify bool, err error) {
+) (peerID int64, pendingKeyID string, queuedPending bool, err error) {
 	if pk, lookupErr := q.GetPeerWithKeyByKeyID(ctx, m.KeyID); lookupErr == nil {
 		if pk.IsContact == 0 && m.DisplayName != "" && pk.DisplayName == "" {
 			if updErr := q.UpdateGroupPeerDisplayName(ctx, sqlcgen.UpdateGroupPeerDisplayNameParams{
@@ -1529,73 +1605,162 @@ func (s *Service) ensureRosterPeerTx(
 				UpdatedAt:   nowMs,
 				ID:          pk.PeerID,
 			}); updErr != nil {
-				return 0, false, fmt.Errorf("update group peer display name: %w", updErr)
+				return 0, "", false, fmt.Errorf("update group peer display name: %w", updErr)
 			}
 		}
-		return pk.PeerID, false, nil
+		return pk.PeerID, "", false, nil
 	} else if !errors.Is(lookupErr, sql.ErrNoRows) {
-		return 0, false, fmt.Errorf("lookup peer by key_id: %w", lookupErr)
+		return 0, "", false, fmt.Errorf("lookup peer by key_id: %w", lookupErr)
 	}
 
-	if ref, lookupErr := q.GetPeerByExpectedKeyID(ctx, m.KeyID); lookupErr == nil {
-		if ref.IsContact == 0 && m.DisplayName != "" && ref.DisplayName == "" {
-			if updErr := q.UpdateGroupPeerDisplayName(ctx, sqlcgen.UpdateGroupPeerDisplayNameParams{
-				DisplayName: m.DisplayName,
-				UpdatedAt:   nowMs,
-				ID:          ref.ID,
-			}); updErr != nil {
-				return 0, false, fmt.Errorf("update referenced peer display name: %w", updErr)
-			}
-		}
-		return ref.ID, false, nil
-	} else if !errors.Is(lookupErr, sql.ErrNoRows) {
-		return 0, false, fmt.Errorf("lookup peer by expected_key_id: %w", lookupErr)
+	if !allowPending {
+		return 0, "", false, nil
 	}
 
 	normURL, normErr := peerclient.NormalizeBaseURL(m.BaseURL)
 	if normErr != nil {
-		return 0, false, nil //nolint:nilerr // invalid remote roster base_url is skipped rather than aborting fold
+		return 0, "", false, nil //nolint:nilerr // invalid remote roster base_url is skipped rather than aborting fold
 	}
 
-	if existing, lookupErr := q.GetPeerByBaseURL(ctx, normURL); lookupErr == nil {
-		// Never overwrite an existing verified peer or a referenced peer with a different expected_key_id.
-		if existing.KeyVerified == 1 {
-			return 0, false, nil
-		}
-		if existing.ExpectedKeyID != "" && existing.ExpectedKeyID != m.KeyID {
-			return 0, false, nil
-		}
-		return existing.ID, false, nil
+	// Never overwrite an existing verified peer pinned to a different key.
+	if _, lookupErr := q.GetPeerByBaseURL(ctx, normURL); lookupErr == nil {
+		return 0, "", false, nil
 	} else if !errors.Is(lookupErr, sql.ErrNoRows) {
-		return 0, false, fmt.Errorf("lookup peer by base_url: %w", lookupErr)
+		return 0, "", false, fmt.Errorf("lookup peer by base_url: %w", lookupErr)
 	}
 
-	created, insErr := q.InsertReferencedPeer(ctx, sqlcgen.InsertReferencedPeerParams{
-		PublicID:      uuid.NewV7().String(),
-		BaseUrl:       normURL,
-		DisplayName:   strings.TrimSpace(m.DisplayName),
-		ExpectedKeyID: m.KeyID,
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
+	if _, lookupErr := q.GetGroupPendingPeer(ctx, sqlcgen.GetGroupPendingPeerParams{
+		ConversationID: convID,
+		ExpectedKeyID:  m.KeyID,
+	}); lookupErr == nil {
+		return 0, m.KeyID, false, nil
+	} else if !errors.Is(lookupErr, sql.ErrNoRows) {
+		return 0, "", false, fmt.Errorf("lookup group pending peer: %w", lookupErr)
+	}
+
+	if _, insErr := q.UpsertGroupPendingPeer(ctx, sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: convID,
+		ExpectedKeyID:  m.KeyID,
+		BaseUrl:        normURL,
+		DisplayName:    strings.TrimSpace(m.DisplayName),
+		NextAttemptAt:  nowMs,
+		CreatedAt:      nowMs,
+	}); insErr != nil {
+		return 0, "", false, fmt.Errorf("upsert group pending peer: %w", insErr)
+	}
+	return 0, m.KeyID, true, nil
+}
+
+// materializePromotedPeerTx is invoked by controloutbox.Worker inside the
+// promotion transaction once a group_pending_peers row has verified its key.
+func (s *Service) materializePromotedPeerTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	convID int64,
+	peerID int64,
+	_ string,
+	nowMs int64,
+) ([]int64, bool, error) {
+	conv, err := q.GetConversationByID(ctx, convID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("load conversation for promoted peer: %w", err)
+	}
+	if conv.Kind != "group" || conv.LeftAt.Valid {
+		return nil, false, nil
+	}
+
+	localKey, err := q.GetActiveServerKey(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("load active server key for promoted peer: %w", err)
+	}
+
+	beforeMembers, err := q.ListGroupMembersWithDetails(ctx, conv.ID)
+	if err != nil {
+		return nil, false, fmt.Errorf("list members before promoted peer fold: %w", err)
+	}
+	wasMember := slices.ContainsFunc(beforeMembers, func(m sqlcgen.ListGroupMembersWithDetailsRow) bool {
+		return m.PeerID == peerID
 	})
-	if insErr != nil {
-		return 0, false, fmt.Errorf("insert referenced peer: %w", insErr)
+
+	convProto, _, wakeOutbox, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+	if foldErr != nil {
+		return nil, false, foldErr
 	}
 
-	if _, enqErr := controloutbox.EnqueueTx(
-		ctx,
-		q,
-		controloutbox.RPCTypeVerifyPeerKey,
-		created.ID,
-		m.KeyID,
-		nil,
-		nowMs,
-		s.controlRetryWindow(),
-	); enqErr != nil {
-		return 0, false, fmt.Errorf("enqueue verify_peer_key: %w", enqErr)
+	eventIDs := make([]int64, 0, 1)
+	if !wasMember {
+		afterMembers, afterErr := q.ListGroupMembersWithDetails(ctx, conv.ID)
+		if afterErr != nil {
+			return nil, false, fmt.Errorf("list members after promoted peer fold: %w", afterErr)
+		}
+		isNowMember := slices.ContainsFunc(afterMembers, func(m sqlcgen.ListGroupMembersWithDetailsRow) bool {
+			return m.PeerID == peerID
+		})
+		if isNowMember {
+			enqueued, enqErr := s.enqueueOwnJoinEventIfActiveTx(ctx, q, conv.PublicID, localKey.KeyID, peerID, nowMs)
+			if enqErr != nil {
+				return nil, false, enqErr
+			}
+			if enqueued {
+				wakeOutbox = true
+			}
+		}
 	}
 
-	return created.ID, true, nil
+	ev, evErr := events.InsertTx(ctx, q, events.GroupUpdated(convProto), nowMs)
+	if evErr != nil {
+		return nil, false, evErr
+	}
+	eventIDs = append(eventIDs, ev.ID)
+	return eventIDs, wakeOutbox, nil
+}
+
+func (s *Service) enqueueOwnJoinEventIfActiveTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	groupID string,
+	ownKeyID string,
+	peerID int64,
+	nowMs int64,
+) (bool, error) {
+	evRows, err := q.ListGroupEventsByGroupID(ctx, groupID)
+	if err != nil {
+		return false, fmt.Errorf("list group events for own join: %w", err)
+	}
+	var latestJoin *sqlcgen.GroupEvent
+	for i := len(evRows) - 1; i >= 0; i-- {
+		if evRows[i].EventType == EventMemberJoined && evRows[i].ActorKeyID == ownKeyID {
+			latestJoin = &evRows[i]
+			break
+		}
+	}
+	if latestJoin == nil || len(latestJoin.InviteProof) == 0 {
+		return false, nil
+	}
+	var proof wicketv1.GroupInviteProof
+	if unmErr := proto.Unmarshal(latestJoin.InviteProof, &proof); unmErr != nil || proof.GetExpiresAtUnixMs() <= nowMs {
+		return false, nil //nolint:nilerr // malformed or expired stored invite proof simply skips re-fanout
+	}
+	joinReq := &wicketv1.DeliverGroupEventRequest{
+		EventId:           latestJoin.EventID,
+		GroupId:           latestJoin.GroupID,
+		EventType:         latestJoin.EventType,
+		ActorKeyId:        latestJoin.ActorKeyID,
+		TargetKeyId:       latestJoin.TargetKeyID,
+		TargetBaseUrl:     latestJoin.TargetBaseUrl,
+		TargetDisplayName: latestJoin.TargetDisplayName,
+		GroupName:         latestJoin.GroupName,
+		SuccessorKeyId:    latestJoin.SuccessorKeyID,
+		InviteProof:       &proof,
+		TimestampUnixMs:   latestJoin.TimestampUnixMs,
+	}
+	if err := s.enqueueGroupEventFanoutTx(ctx, q, joinReq, []int64{peerID}, nowMs); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Service) buildSignedSnapshotTx(
@@ -1610,52 +1775,98 @@ func (s *Service) buildSignedSnapshotTx(
 	if err != nil {
 		return nil, fmt.Errorf("list group members for snapshot: %w", err)
 	}
-
-	roster := make([]*wicketv1.GroupMemberRef, 0, len(members)+1)
-	roster = append(roster, &wicketv1.GroupMemberRef{
-		BaseUrl:     s.publicURL,
-		DisplayName: localDisplayName,
-		KeyId:       localKey.KeyID,
-		Role:        conv.OwnRole,
-	})
+	membersByKeyID := make(map[string]sqlcgen.ListGroupMembersWithDetailsRow, len(members))
 	for _, m := range members {
-		keyID := cmp.Or(m.KeyID, m.ExpectedKeyID)
-		if keyID == "" {
-			continue
+		if m.KeyID != "" {
+			membersByKeyID[m.KeyID] = m
 		}
-		roster = append(roster, &wicketv1.GroupMemberRef{
-			BaseUrl:     m.BaseUrl,
-			DisplayName: m.DisplayName,
-			KeyId:       keyID,
-			Role:        m.Role,
-		})
 	}
 
-	includedSet := make(map[string]struct{})
+	var roster []*wicketv1.GroupMemberRef
+	var included []string
+
 	if len(conv.BaseSnapshot) > 0 {
-		var prevSnap wicketv1.GroupSnapshot
-		if proto.Unmarshal(conv.BaseSnapshot, &prevSnap) == nil {
-			for _, id := range prevSnap.GetIncludedEventIds() {
-				if id != "" {
-					includedSet[id] = struct{}{}
-				}
+		folded, foldErr := foldConversationTx(ctx, q, conv, localKey.KeyID, nowMs)
+		if foldErr != nil {
+			return nil, foldErr
+		}
+
+		ownRole := conv.OwnRole
+		if self, ok := folded.Roster[localKey.KeyID]; ok {
+			ownRole = self.Role
+		}
+		roster = make([]*wicketv1.GroupMemberRef, 0, len(folded.Roster))
+		roster = append(roster, &wicketv1.GroupMemberRef{
+			BaseUrl:     s.publicURL,
+			DisplayName: localDisplayName,
+			KeyId:       localKey.KeyID,
+			Role:        ownRole,
+		})
+
+		remotes := make([]*FoldedMember, 0, len(folded.Roster))
+		for _, m := range folded.Roster {
+			if m.KeyID == localKey.KeyID || m.KeyID == "" {
+				continue
+			}
+			remotes = append(remotes, m)
+		}
+		slices.SortFunc(remotes, func(a, b *FoldedMember) int {
+			return cmp.Compare(a.KeyID, b.KeyID)
+		})
+		for _, m := range remotes {
+			baseURL := m.BaseURL
+			displayName := m.DisplayName
+			if verified, ok := membersByKeyID[m.KeyID]; ok {
+				baseURL = cmp.Or(verified.BaseUrl, baseURL)
+				displayName = cmp.Or(verified.DisplayName, displayName)
+			}
+			roster = append(roster, &wicketv1.GroupMemberRef{
+				BaseUrl:     baseURL,
+				DisplayName: displayName,
+				KeyId:       m.KeyID,
+				Role:        m.Role,
+			})
+		}
+
+		included = make([]string, 0, len(folded.IncludedEvents))
+		for id := range folded.IncludedEvents {
+			if id != "" {
+				included = append(included, id)
 			}
 		}
-	}
-	eventIDs, err := q.ListGroupEventIDsByGroupID(ctx, conv.PublicID)
-	if err != nil {
-		return nil, fmt.Errorf("list group event IDs: %w", err)
-	}
-	for _, id := range eventIDs {
-		if id != "" {
-			includedSet[id] = struct{}{}
+		slices.Sort(included)
+	} else {
+		roster = make([]*wicketv1.GroupMemberRef, 0, len(members)+1)
+		roster = append(roster, &wicketv1.GroupMemberRef{
+			BaseUrl:     s.publicURL,
+			DisplayName: localDisplayName,
+			KeyId:       localKey.KeyID,
+			Role:        conv.OwnRole,
+		})
+		for _, m := range members {
+			if m.KeyID == "" {
+				continue
+			}
+			roster = append(roster, &wicketv1.GroupMemberRef{
+				BaseUrl:     m.BaseUrl,
+				DisplayName: m.DisplayName,
+				KeyId:       m.KeyID,
+				Role:        m.Role,
+			})
 		}
+
+		eventIDs, evErr := q.ListGroupEventIDsByGroupID(ctx, conv.PublicID)
+		if evErr != nil {
+			return nil, fmt.Errorf("list group event IDs: %w", evErr)
+		}
+		included = make([]string, 0, len(eventIDs))
+		for _, id := range eventIDs {
+			if id != "" {
+				included = append(included, id)
+			}
+		}
+		slices.Sort(included)
 	}
-	included := make([]string, 0, len(includedSet))
-	for id := range includedSet {
-		included = append(included, id)
-	}
-	slices.Sort(included)
 
 	consumed, err := q.ListUnexpiredConsumedInviteIDs(ctx, sqlcgen.ListUnexpiredConsumedInviteIDsParams{
 		GroupID:   conv.PublicID,

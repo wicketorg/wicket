@@ -262,7 +262,7 @@ func verifyEnvelopeWithKey(
 	if len(pubKey) == 0 {
 		return fmt.Errorf("%w: empty public key", ErrInvalidKey)
 	}
-	derivedKeyID := KeyID(pubKey)
+	derivedKeyID := KeyID(env.GetSuiteId(), pubKey)
 	if subtle.ConstantTimeCompare([]byte(env.GetKeyId()), []byte(derivedKeyID)) != 1 {
 		return fmt.Errorf("%w: envelope key_id %q does not match public key", ErrKeyIDMismatch, env.GetKeyId())
 	}

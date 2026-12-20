@@ -1,37 +1,30 @@
 -- name: UpsertPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, 1, 1, '', ?, ?)
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, created_at, updated_at)
+VALUES (?, ?, ?, ?, 1, ?, ?)
 ON CONFLICT (base_url) DO UPDATE SET
     display_name = excluded.display_name,
     supported_suites = excluded.supported_suites,
     is_contact = 1,
-    key_verified = 1,
-    expected_key_id = '',
     updated_at = excluded.updated_at
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures;
-
--- name: InsertReferencedPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
-VALUES (?, ?, ?, '', 0, 0, ?, ?, ?)
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures;
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures;
 
 -- name: GetPeerByID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
 FROM peers
 WHERE id = ?;
 
 -- name: GetPeerByPublicID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
 FROM peers
 WHERE public_id = ?;
 
 -- name: GetPeerByBaseURL :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
 FROM peers
 WHERE base_url = ?;
 
 -- name: ListPeers :many
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures
 FROM peers
 ORDER BY created_at DESC, id DESC;
 
@@ -106,7 +99,6 @@ SELECT
     p.display_name,
     p.supported_suites,
     p.is_contact,
-    p.key_verified,
     pk.id AS peer_key_id,
     pk.suite_id,
     pk.key_id,
@@ -125,26 +117,15 @@ ORDER BY id ASC;
 DELETE FROM peer_keys
 WHERE peer_id = ?;
 
--- name: GetPeerByExpectedKeyID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
-FROM peers
-WHERE expected_key_id = ? AND key_verified = 0
-LIMIT 1;
-
 -- name: InsertVerifiedGroupPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
-VALUES (?, ?, ?, ?, 0, 1, '', ?, ?)
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures;
-
--- name: PromoteReferencedPeer :exec
-UPDATE peers
-SET key_verified = 1, expected_key_id = '', supported_suites = ?, updated_at = ?
-WHERE id = ? AND key_verified = 0;
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, created_at, updated_at)
+VALUES (?, ?, ?, ?, 0, ?, ?)
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures;
 
 -- name: PromotePeerToContact :exec
 UPDATE peers
 SET is_contact = 1, updated_at = ?
-WHERE id = ? AND key_verified = 1;
+WHERE id = ?;
 
 -- name: UpdateGroupPeerDisplayName :exec
 UPDATE peers

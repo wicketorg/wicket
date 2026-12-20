@@ -14,11 +14,15 @@ service PeerService {
   rpc RespondDirectMessage(SignedEnvelope) returns (SignedEnvelope);
 }
 
-message GetServerKeyRequest {}
+message GetServerKeyRequest {
+  bytes nonce = 1; // required, 32 random bytes
+}
 
 message GetServerKeyResponse {
   string suite_id = 1;
   bytes public_key = 2;
+  string base_url = 3;
+  bytes signature = 4; // over "wicket-server-key-v1\x00" || len(base_url) || base_url || nonce
 }
 
 message SignedEnvelope {

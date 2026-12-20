@@ -23,6 +23,7 @@ const (
 
 type GetServerKeyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Nonce         []byte                 `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"` // required, 32 random bytes
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -57,10 +58,19 @@ func (*GetServerKeyRequest) Descriptor() ([]byte, []int) {
 	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *GetServerKeyRequest) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
 type GetServerKeyResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SuiteId       string                 `protobuf:"bytes,1,opt,name=suite_id,json=suiteId,proto3" json:"suite_id,omitempty"`
 	PublicKey     []byte                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	BaseUrl       string                 `protobuf:"bytes,3,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"` // over "wicket-server-key-v1\x00" || len(base_url) || base_url || nonce
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -105,6 +115,20 @@ func (x *GetServerKeyResponse) GetSuiteId() string {
 func (x *GetServerKeyResponse) GetPublicKey() []byte {
 	if x != nil {
 		return x.PublicKey
+	}
+	return nil
+}
+
+func (x *GetServerKeyResponse) GetBaseUrl() string {
+	if x != nil {
+		return x.BaseUrl
+	}
+	return ""
+}
+
+func (x *GetServerKeyResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
 	}
 	return nil
 }
@@ -1404,12 +1428,15 @@ var File_wicket_v1_peer_proto protoreflect.FileDescriptor
 
 const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\n" +
-	"\x14wicket/v1/peer.proto\x12\twicket.v1\"\x15\n" +
-	"\x13GetServerKeyRequest\"P\n" +
+	"\x14wicket/v1/peer.proto\x12\twicket.v1\"+\n" +
+	"\x13GetServerKeyRequest\x12\x14\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x89\x01\n" +
 	"\x14GetServerKeyResponse\x12\x19\n" +
 	"\bsuite_id\x18\x01 \x01(\tR\asuiteId\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x02 \x01(\fR\tpublicKey\"\xe0\x01\n" +
+	"public_key\x18\x02 \x01(\fR\tpublicKey\x12\x19\n" +
+	"\bbase_url\x18\x03 \x01(\tR\abaseUrl\x12\x1c\n" +
+	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xe0\x01\n" +
 	"\x0eSignedEnvelope\x12\x19\n" +
 	"\bsuite_id\x18\x01 \x01(\tR\asuiteId\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12%\n" +

@@ -33,8 +33,6 @@ SELECT
     p.base_url,
     p.display_name,
     p.is_contact,
-    p.key_verified,
-    p.expected_key_id,
     p.consecutive_failures,
     CAST(COALESCE((
         SELECT pk.key_id
@@ -138,3 +136,75 @@ UPDATE group_invites
 SET status = ?, updated_at = ?
 WHERE invite_id = ?
 RETURNING id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at;
+
+-- name: UpsertGroupPendingPeer :one
+INSERT INTO group_pending_peers (
+    conversation_id,
+    expected_key_id,
+    base_url,
+    display_name,
+    attempts,
+    next_attempt_at,
+    created_at
+)
+VALUES (?, ?, ?, ?, 0, ?, ?)
+ON CONFLICT (conversation_id, expected_key_id) DO UPDATE SET
+    display_name = CASE
+        WHEN group_pending_peers.display_name = '' THEN excluded.display_name
+        ELSE group_pending_peers.display_name
+    END
+RETURNING conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at;
+
+-- name: GetGroupPendingPeerByKeyID :one
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE expected_key_id = ?
+ORDER BY created_at ASC, conversation_id ASC
+LIMIT 1;
+
+-- name: GetGroupPendingPeer :one
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE conversation_id = ? AND expected_key_id = ?;
+
+-- name: ListGroupPendingPeersByKeyID :many
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE expected_key_id = ?
+ORDER BY conversation_id ASC;
+
+-- name: ListGroupPendingPeersByConversationID :many
+SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+FROM group_pending_peers
+WHERE conversation_id = ?
+ORDER BY created_at ASC, expected_key_id ASC;
+
+-- name: ListDueGroupPendingPeers :many
+SELECT
+    CAST(MIN(conversation_id) AS INTEGER) AS conversation_id,
+    expected_key_id,
+    base_url,
+    CAST(MAX(display_name) AS TEXT) AS display_name,
+    CAST(MIN(attempts) AS INTEGER) AS attempts,
+    CAST(MIN(next_attempt_at) AS INTEGER) AS next_attempt_at,
+    CAST(MIN(created_at) AS INTEGER) AS created_at
+FROM group_pending_peers
+WHERE next_attempt_at <= ?
+GROUP BY expected_key_id, base_url
+ORDER BY MIN(next_attempt_at) ASC, MIN(created_at) ASC
+LIMIT ?;
+
+-- name: GetNextGroupPendingPeerAttemptAt :one
+SELECT next_attempt_at
+FROM group_pending_peers
+ORDER BY next_attempt_at ASC
+LIMIT 1;
+
+-- name: UpdateGroupPendingPeerRetry :exec
+UPDATE group_pending_peers
+SET attempts = ?, next_attempt_at = ?
+WHERE conversation_id = ? AND expected_key_id = ?;
+
+-- name: DeleteGroupPendingPeer :exec
+DELETE FROM group_pending_peers
+WHERE conversation_id = ? AND expected_key_id = ?;

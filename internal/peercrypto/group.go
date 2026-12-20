@@ -56,8 +56,8 @@ func SignGroupInviteProof(reg *Registry, proof *wicketv1.GroupInviteProof, privK
 }
 
 // VerifyGroupInviteProof validates proof's fields, checks that inviter_key_id
-// matches KeyID(inviterPubKey), and verifies the domain-separated signature
-// using proof.SuiteId.
+// matches KeyID(suite_id, inviterPubKey), and verifies the domain-separated
+// signature using proof.SuiteId.
 func VerifyGroupInviteProof(reg *Registry, proof *wicketv1.GroupInviteProof, inviterPubKey []byte) error {
 	if err := validateGroupInviteProofFields(proof); err != nil {
 		return err
@@ -68,7 +68,7 @@ func VerifyGroupInviteProof(reg *Registry, proof *wicketv1.GroupInviteProof, inv
 	if len(inviterPubKey) == 0 {
 		return fmt.Errorf("%w: empty inviter public key", ErrInvalidKey)
 	}
-	if subtle.ConstantTimeCompare([]byte(proof.GetInviterKeyId()), []byte(KeyID(inviterPubKey))) != 1 {
+	if subtle.ConstantTimeCompare([]byte(proof.GetInviterKeyId()), []byte(KeyID(proof.GetSuiteId(), inviterPubKey))) != 1 {
 		return fmt.Errorf("%w: proof inviter_key_id %q does not match public key", ErrKeyIDMismatch, proof.GetInviterKeyId())
 	}
 	if reg == nil {
@@ -126,8 +126,8 @@ func SignGroupSnapshot(reg *Registry, snap *wicketv1.GroupSnapshot, privKey []by
 }
 
 // VerifyGroupSnapshot validates snap's fields, checks that signer_key_id
-// matches KeyID(signerPubKey), and verifies the domain-separated signature
-// over deterministic canonical bytes using snap.SuiteId.
+// matches KeyID(suite_id, signerPubKey), and verifies the domain-separated
+// signature over deterministic canonical bytes using snap.SuiteId.
 func VerifyGroupSnapshot(reg *Registry, snap *wicketv1.GroupSnapshot, signerPubKey []byte) error {
 	if err := validateGroupSnapshotFields(snap); err != nil {
 		return err
@@ -138,7 +138,7 @@ func VerifyGroupSnapshot(reg *Registry, snap *wicketv1.GroupSnapshot, signerPubK
 	if len(signerPubKey) == 0 {
 		return fmt.Errorf("%w: empty signer public key", ErrInvalidKey)
 	}
-	if subtle.ConstantTimeCompare([]byte(snap.GetSignerKeyId()), []byte(KeyID(signerPubKey))) != 1 {
+	if subtle.ConstantTimeCompare([]byte(snap.GetSignerKeyId()), []byte(KeyID(snap.GetSuiteId(), signerPubKey))) != 1 {
 		return fmt.Errorf("%w: snapshot signer_key_id %q does not match public key", ErrKeyIDMismatch, snap.GetSignerKeyId())
 	}
 	if reg == nil {

@@ -444,16 +444,16 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}
 
 	// Verify:
-	// - Charlie async-verifies Alice via GetServerKey (Stage 1 -> Stage 2: key_verified=1 + peer_keys).
+	// - Charlie async-verifies Alice from group_pending_peers via GetServerKey (into peers + peer_keys).
 	// - Alice bootstraps unknown Charlie via Bob's invite_proof + GetServerKey(Charlie) -> 3 members!
 	waitFor(t, 3*time.Second, func() bool {
 		p, lookupErr := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
-		if lookupErr != nil || p.KeyVerified != 1 || p.IsContact != 0 {
+		if lookupErr != nil || p.IsContact != 0 {
 			return false
 		}
 		keys, keysErr := charlie.store.Reader().ListPeerKeysByPeerID(t.Context(), p.ID)
 		return keysErr == nil && len(keys) == 1 && keys[0].KeyID == alice.key.KeyID
-	}, "Charlie promotes Alice from Stage 1 to Stage 2")
+	}, "Charlie promotes Alice from group_pending_peers to verified peer")
 
 	waitFor(t, 3*time.Second, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
@@ -466,8 +466,8 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Alice GetPeerByBaseURL(Charlie): %v", err)
 	}
-	if aliceCharliePeer.IsContact != 0 || aliceCharliePeer.KeyVerified != 1 {
-		t.Fatalf("Alice's Charlie peer = (is_contact=%d, key_verified=%d), want (0, 1)", aliceCharliePeer.IsContact, aliceCharliePeer.KeyVerified)
+	if aliceCharliePeer.IsContact != 0 {
+		t.Fatalf("Alice's Charlie peer = (is_contact=%d), want 0", aliceCharliePeer.IsContact)
 	}
 
 	// 5. Bob removes Charlie -> Charlie receives MEMBER_REMOVED and sets left_at.
@@ -743,7 +743,7 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
 	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
 
-	// Insert Alice on Bob as a verified group-only peer (is_contact = 0, key_verified = 1).
+	// Insert Alice on Bob as a verified group-only peer (is_contact = 0).
 	nowMs := time.Now().UnixMilli()
 	aliceOnBob, err := bob.store.Writer().InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
 		PublicID:        "group-only-alice",
@@ -1011,8 +1011,8 @@ func TestSnapshotIngestionPreservesContactDisplayNameAndVerifiedKeys(t *testing.
 	if gotCharlie.DisplayName != "My Friend Charlie" {
 		t.Fatalf("contact display_name overwritten: got %q, want %q", gotCharlie.DisplayName, "My Friend Charlie")
 	}
-	if gotCharlie.KeyVerified != 1 || gotCharlie.IsContact != 1 {
-		t.Fatalf("contact trust downgraded: (is_contact=%d, key_verified=%d)", gotCharlie.IsContact, gotCharlie.KeyVerified)
+	if gotCharlie.IsContact != 1 {
+		t.Fatalf("contact trust downgraded: (is_contact=%d)", gotCharlie.IsContact)
 	}
 	keys, err := bob.store.Reader().ListPeerKeysByPeerID(t.Context(), gotCharlie.ID)
 	if err != nil || len(keys) != 1 || keys[0].KeyID != charlie.key.KeyID {
@@ -1293,7 +1293,7 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 	nowMs := time.Now().UnixMilli()
 	groupID := "grp-stage1-admin"
 
-	// Seed nodeC with a group where nodeB is a Stage 1 referenced admin (key_verified = 0, no peer_keys row).
+	// Seed nodeC with a group where nodeB is a pending admin (in group_pending_peers, NOT peers).
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
 		GroupName:        "Stage1 Admin Group",
@@ -1326,25 +1326,17 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 		if txErr != nil {
 			return txErr
 		}
-		refB, txErr := q.InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
-			PublicID:      "ref-b",
-			BaseUrl:       nodeB.baseURL,
-			DisplayName:   "Bob",
-			ExpectedKeyID: nodeB.key.KeyID,
-			CreatedAt:     nowMs,
-			UpdatedAt:     nowMs,
-		})
-		if txErr != nil {
-			return txErr
-		}
-		return q.UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
+		_, txErr = q.UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
 			ConversationID: conv.ID,
-			PeerID:         refB.ID,
-			Role:           group.RoleAdmin,
+			ExpectedKeyID:  nodeB.key.KeyID,
+			BaseUrl:        nodeB.baseURL,
+			DisplayName:    "Bob",
+			NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
 			CreatedAt:      nowMs,
 		})
+		return txErr
 	}); seedErr != nil {
-		t.Fatalf("seed Stage 1 admin on C: %v", seedErr)
+		t.Fatalf("seed pending admin on C: %v", seedErr)
 	}
 
 	// Admin B signs a GroupInviteProof for D.
@@ -1385,19 +1377,15 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 		t.Fatalf("SignMessage(D join): %v", err)
 	}
 
-	// D delivers MEMBER_JOINED directly to C while B is still Stage 1 on C.
-	// C must promote B on-demand via GetServerKey(B), verify B's proof, bootstrap D, and accept the join!
+	// D delivers MEMBER_JOINED directly to C while B is still pending on C.
+	// C must promote B on-demand via GetServerKey(B), fold B's admin role, verify B's proof, bootstrap D, and accept the join!
 	if _, rpcErr := nodeC.groupSvc.DeliverGroupEvent(t.Context(), connect.NewRequest(joinEnv)); rpcErr != nil {
-		t.Fatalf("DeliverGroupEvent(D -> C with Stage 1 admin B): %v", rpcErr)
+		t.Fatalf("DeliverGroupEvent(D -> C with pending admin B): %v", rpcErr)
 	}
 
-	// Verify B is now promoted to Stage 2 (key_verified = 1) on C, and C sees 3 members (C, B, D).
-	bOnC, err := nodeC.store.Reader().GetPeerByBaseURL(t.Context(), nodeB.baseURL)
-	if err != nil {
+	// Verify B is now promoted into peers on C, and C sees 3 members (C, B, D).
+	if _, err = nodeC.store.Reader().GetPeerByBaseURL(t.Context(), nodeB.baseURL); err != nil {
 		t.Fatalf("GetPeerByBaseURL(B on C): %v", err)
-	}
-	if bOnC.KeyVerified != 1 || bOnC.ExpectedKeyID != "" {
-		t.Fatalf("B on C = (key_verified=%d, expected_key_id=%q), want (1, \"\")", bOnC.KeyVerified, bOnC.ExpectedKeyID)
 	}
 	memResp, err := nodeC.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
 		ConversationId: groupID,

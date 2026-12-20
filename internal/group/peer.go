@@ -3,7 +3,6 @@ package group
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -46,9 +45,6 @@ func (s *Service) DeliverGroupInvite(
 			return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
-	}
-	if peerKey.KeyVerified == 0 {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender key is not verified"))
 	}
 	if peerKey.SuiteID != env.GetSuiteId() {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
@@ -149,7 +145,7 @@ func (s *Service) DeliverGroupInvite(
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
-		if activeKey.IsContact == 0 || activeKey.KeyVerified == 0 {
+		if activeKey.IsContact == 0 {
 			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a verified 1-on-1 contact"))
 		}
 
@@ -262,7 +258,7 @@ func (s *Service) DeliverGroupEvent(
 
 	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	switch {
-	case err == nil && peerKey.KeyVerified == 1:
+	case err == nil:
 		if peerKey.SuiteID != env.GetSuiteId() {
 			return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
 		}
@@ -281,11 +277,11 @@ func (s *Service) DeliverGroupEvent(
 		senderBaseURL = peerKey.BaseUrl
 
 	case errors.Is(err, sql.ErrNoRows):
-		// Check if sender is a Stage 1 referenced peer (key_verified = 0).
-		refPeer, refErr := s.store.Reader().GetPeerByExpectedKeyID(ctx, env.GetKeyId())
+		// Check if sender is a pending group peer awaiting key verification.
+		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
 		switch {
-		case refErr == nil:
-			promotedPeer, promotedKey, promErr := s.promoteStage1PeerOnDemand(ctx, refPeer)
+		case pendErr == nil:
+			promotedPeer, promotedKey, promErr := s.promotePendingPeerOnDemand(ctx, env.GetKeyId())
 			if promErr != nil {
 				return nil, promErr
 			}
@@ -305,23 +301,45 @@ func (s *Service) DeliverGroupEvent(
 				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid group event signature"))
 			}
 			senderBaseURL = promotedPeer.BaseUrl
-		case !errors.Is(refErr, sql.ErrNoRows):
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup referenced peer: %w", refErr))
+		case !errors.Is(pendErr, sql.ErrNoRows):
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending peer: %w", pendErr))
 		default:
-			// Unknown key_id: only MEMBER_JOINED can bootstrap trust via invite_proof + GetServerKey.
-			var bootErr error
-			bootstrapped, bootErr = s.bootstrapUnknownJoiner(ctx, env, localKey, nowMs, &eventReq)
-			if bootErr != nil {
-				return nil, bootErr
+			// Re-check peer_keys once in case a concurrent promotion completed
+			// between the two reader queries.
+			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
+			switch {
+			case recheckErr == nil:
+				if recheckKey.SuiteID != env.GetSuiteId() {
+					return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
+				}
+				if verifyErr := s.coder.VerifyAndUnmarshal(
+					env,
+					wicketv1connect.PeerServiceDeliverGroupEventProcedure,
+					peercrypto.DirectionRequest,
+					recheckKey.PublicKey,
+					&eventReq,
+				); verifyErr != nil {
+					if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
+						return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed group event payload"))
+					}
+					return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid group event signature"))
+				}
+				senderBaseURL = recheckKey.BaseUrl
+			case errors.Is(recheckErr, sql.ErrNoRows):
+				// Unknown key_id: only MEMBER_JOINED can bootstrap trust via invite_proof + GetServerKey.
+				var bootErr error
+				bootstrapped, bootErr = s.bootstrapUnknownJoiner(ctx, env, localKey, nowMs, &eventReq)
+				if bootErr != nil {
+					return nil, bootErr
+				}
+				senderBaseURL = bootstrapped.baseURL
+			default:
+				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("recheck sender key: %w", recheckErr))
 			}
-			senderBaseURL = bootstrapped.baseURL
 		}
 
 	default:
-		if err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key is not verified"))
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
 	}
 
 	if env.GetKeyId() != eventReq.GetActorKeyId() {
@@ -409,13 +427,16 @@ func (s *Service) DeliverGroupEvent(
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("invite_id has already been used"))
 			}
 
-			alreadyMember := isActiveGroupMember(members, eventReq.GetActorKeyId())
-			if !alreadyMember && 1+len(members) >= MaxGroupMembers {
+			rosterSize, alreadyMember, sizeErr := groupRosterStateTx(ctx, q, currentConv, members, localKey.KeyID, eventReq.GetActorKeyId(), nowMs)
+			if sizeErr != nil {
+				return sizeErr
+			}
+			if !alreadyMember && rosterSize >= MaxGroupMembers {
 				return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("group has reached the %d-member limit", MaxGroupMembers))
 			}
 
 			if bootstrapped != nil {
-				if bootPersistErr := persistBootstrappedPeerTx(ctx, q, bootstrapped, nowMs); bootPersistErr != nil {
+				if bootPersistErr := persistBootstrappedPeerTx(ctx, q, currentConv.ID, bootstrapped, nowMs); bootPersistErr != nil {
 					return bootPersistErr
 				}
 			}
@@ -519,21 +540,51 @@ func (s *Service) DeliverGroupEvent(
 	return connect.NewResponse(signedResp), nil
 }
 
-func (s *Service) promoteStage1PeerOnDemand(ctx context.Context, refPeer sqlcgen.Peer) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
 	if s.controlOutbox == nil {
 		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, errors.New("peer key verification unavailable"))
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
 	defer cancel()
 
-	promotedPeer, promotedKey, err := s.controlOutbox.VerifyAndPromotePeerKey(fetchCtx, refPeer)
+	promotedPeer, promotedKey, err := s.controlOutbox.PromotePendingPeerByKeyID(fetchCtx, expectedKeyID)
 	if err != nil {
-		if errors.Is(err, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(err) {
-			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("peer server key verification failed: %w", err))
-		}
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, fmt.Errorf("peer server key temporarily unreachable: %w", err))
+		return s.handlePromotePendingPeerError(ctx, expectedKeyID, err)
 	}
 	return promotedPeer, promotedKey, nil
+}
+
+func (s *Service) promotePendingPeerForConversation(ctx context.Context, convID int64, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	if s.controlOutbox == nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, errors.New("peer key verification unavailable"))
+	}
+	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
+	defer cancel()
+
+	promotedPeer, promotedKey, err := s.controlOutbox.PromotePendingPeerForConversation(fetchCtx, convID, expectedKeyID)
+	if err != nil {
+		return s.handlePromotePendingPeerError(ctx, expectedKeyID, err)
+	}
+	return promotedPeer, promotedKey, nil
+}
+
+func (s *Service) handlePromotePendingPeerError(ctx context.Context, expectedKeyID string, err error) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		if existing, lookupErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, expectedKeyID); lookupErr == nil {
+			peerRow, pErr := s.store.Reader().GetPeerByID(ctx, existing.PeerID)
+			if pErr == nil {
+				pk, pkErr := s.store.Reader().GetPeerKeyByKeyID(ctx, expectedKeyID)
+				if pkErr == nil {
+					return peerRow, pk, nil
+				}
+			}
+		}
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+	}
+	if errors.Is(err, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(err) {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("peer server key verification failed: %w", err))
+	}
+	return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, fmt.Errorf("peer server key temporarily unreachable: %w", err))
 }
 
 func (s *Service) bootstrapUnknownJoiner(
@@ -582,11 +633,9 @@ func (s *Service) bootstrapUnknownJoiner(
 				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid invitee_base_url: %w", normErr))
 			}
 
-			// Hard invariant: never overwrite an existing key_verified = 1 peer or a referenced peer with a mismatched expected_key_id.
-			if existing, lookupErr := s.store.Reader().GetPeerByBaseURL(ctx, inviteeURL); lookupErr == nil {
-				if existing.KeyVerified == 1 || (existing.ExpectedKeyID != "" && existing.ExpectedKeyID != env.GetKeyId()) {
-					return nil, connect.NewError(connect.CodePermissionDenied, errors.New("base_url is already pinned to a different key"))
-				}
+			// Hard invariant: never overwrite an existing verified peer pinned to a different key.
+			if _, lookupErr := s.store.Reader().GetPeerByBaseURL(ctx, inviteeURL); lookupErr == nil {
+				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("base_url is already pinned to a different key"))
 			} else if !errors.Is(lookupErr, sql.ErrNoRows) {
 				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup peer by base_url: %w", lookupErr))
 			}
@@ -594,35 +643,25 @@ func (s *Service) bootstrapUnknownJoiner(
 			fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
 			defer cancel()
 
-			remoteClient, clientErr := s.peerClient.PeerServiceClient(inviteeURL)
-			if clientErr != nil {
-				return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid invitee peer client: %w", clientErr))
-			}
-			keyResp, rpcErr := remoteClient.GetServerKey(fetchCtx, connect.NewRequest(&wicketv1.GetServerKeyRequest{}))
-			if rpcErr != nil {
-				if peerclient.IsPermanentPeerError(rpcErr) {
-					return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("joiner GetServerKey rejected: %w", rpcErr))
+			verified, fetchErr := s.peerClient.FetchVerifiedServerKey(fetchCtx, inviteeURL, env.GetKeyId())
+			if fetchErr != nil {
+				if peerclient.IsPermanentPeerError(fetchErr) {
+					return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("joiner GetServerKey rejected: %w", fetchErr))
 				}
-				return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("joiner server temporarily unreachable: %w", rpcErr))
+				return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("joiner server temporarily unreachable: %w", fetchErr))
 			}
-
-			suiteID := keyResp.Msg.GetSuiteId()
-			pubKey := keyResp.Msg.GetPublicKey()
-			if suiteID == "" || len(pubKey) == 0 || suiteID != env.GetSuiteId() {
+			if verified.SuiteID != env.GetSuiteId() {
 				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("joiner server key suite mismatch"))
-			}
-			if subtle.ConstantTimeCompare([]byte(peercrypto.KeyID(pubKey)), []byte(env.GetKeyId())) != 1 {
-				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("joiner server key does not match invitee_key_id"))
 			}
 
 			bootstrapped = &bootstrappedJoiner{
-				baseURL:     inviteeURL,
+				baseURL:     verified.BaseURL,
 				displayName: strings.TrimSpace(dst.GetTargetDisplayName()),
-				suiteID:     suiteID,
-				keyID:       env.GetKeyId(),
-				pubKey:      pubKey,
+				suiteID:     verified.SuiteID,
+				keyID:       verified.KeyID,
+				pubKey:      verified.PublicKey,
 			}
-			return pubKey, nil
+			return verified.PublicKey, nil
 		},
 	)
 	if err != nil {
@@ -700,67 +739,82 @@ func (s *Service) resolveGroupAdminPublicKey(
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list group members: %w", err))
 	}
 	for _, m := range members {
-		if m.Role != RoleAdmin {
+		if m.Role != RoleAdmin || m.KeyID != adminKeyID {
 			continue
 		}
-		if m.KeyVerified == 1 && m.KeyID == adminKeyID {
+		pk, keyErr := s.store.Reader().GetPeerKeyByKeyID(ctx, adminKeyID)
+		if keyErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("load admin public key: %w", keyErr))
+		}
+		return pk.PublicKey, nil
+	}
+
+	// If adminKeyID is pending verification for this group, promote on demand
+	// and re-check its role against the materialized folded state.
+	if _, pendErr := s.store.Reader().GetGroupPendingPeer(ctx, sqlcgen.GetGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  adminKeyID,
+	}); pendErr == nil {
+		_, promotedKey, promErr := s.promotePendingPeerForConversation(ctx, conv.ID, adminKeyID)
+		if promErr != nil {
+			return nil, promErr
+		}
+		reloadedMembers, relErr := s.store.Reader().ListGroupMembersWithDetails(ctx, conv.ID)
+		if relErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("reload group members: %w", relErr))
+		}
+		for _, m := range reloadedMembers {
+			if m.Role == RoleAdmin && m.KeyID == adminKeyID {
+				return promotedKey.PublicKey, nil
+			}
+		}
+	} else if errors.Is(pendErr, sql.ErrNoRows) {
+		// Re-check members once in case a concurrent promotion completed
+		// between ListGroupMembersWithDetails and GetGroupPendingPeer.
+		reloadedMembers, relErr := s.store.Reader().ListGroupMembersWithDetails(ctx, conv.ID)
+		if relErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("reload group members: %w", relErr))
+		}
+		for _, m := range reloadedMembers {
+			if m.Role != RoleAdmin || m.KeyID != adminKeyID {
+				continue
+			}
 			pk, keyErr := s.store.Reader().GetPeerKeyByKeyID(ctx, adminKeyID)
 			if keyErr != nil {
 				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("load admin public key: %w", keyErr))
 			}
 			return pk.PublicKey, nil
 		}
-		if m.KeyVerified == 0 && m.ExpectedKeyID == adminKeyID {
-			refPeer, peerErr := s.store.Reader().GetPeerByID(ctx, m.PeerID)
-			if peerErr != nil {
-				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("load Stage 1 admin peer: %w", peerErr))
-			}
-			_, promotedKey, promErr := s.promoteStage1PeerOnDemand(ctx, refPeer)
-			if promErr != nil {
-				return nil, promErr
-			}
-			return promotedKey.PublicKey, nil
-		}
+	} else {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending admin peer: %w", pendErr))
 	}
+
 	return nil, connect.NewError(connect.CodePermissionDenied, errors.New("inviter is not a verified admin of this group"))
 }
 
 func isActiveGroupMember(members []sqlcgen.ListGroupMembersWithDetailsRow, keyID string) bool {
 	return slices.ContainsFunc(members, func(m sqlcgen.ListGroupMembersWithDetailsRow) bool {
-		return cmp.Or(m.KeyID, m.ExpectedKeyID) == keyID
+		return m.KeyID == keyID
 	})
 }
 
-func persistBootstrappedPeerTx(ctx context.Context, q *sqlcgen.Queries, b *bootstrappedJoiner, nowMs int64) error {
-	if _, err := q.GetPeerWithKeyByKeyID(ctx, b.keyID); err == nil {
-		return nil
+func persistBootstrappedPeerTx(ctx context.Context, q *sqlcgen.Queries, convID int64, b *bootstrappedJoiner, nowMs int64) error {
+	if existing, err := q.GetPeerWithKeyByKeyID(ctx, b.keyID); err == nil {
+		if existing.BaseUrl != b.baseURL {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("key_id is already pinned to a different base_url"))
+		}
+		return q.DeleteGroupPendingPeer(ctx, sqlcgen.DeleteGroupPendingPeerParams{
+			ConversationID: convID,
+			ExpectedKeyID:  b.keyID,
+		})
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check bootstrapped peer key: %w", err)
 	}
 
-	existing, err := q.GetPeerByBaseURL(ctx, b.baseURL)
+	_, err := q.GetPeerByBaseURL(ctx, b.baseURL)
 	switch {
 	case err == nil:
-		if existing.KeyVerified == 1 || (existing.ExpectedKeyID != "" && existing.ExpectedKeyID != b.keyID) {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("base_url is already pinned to a different key"))
-		}
-		if _, pkErr := q.UpsertPeerKey(ctx, sqlcgen.UpsertPeerKeyParams{
-			PeerID:    existing.ID,
-			SuiteID:   b.suiteID,
-			KeyID:     b.keyID,
-			PublicKey: b.pubKey,
-			CreatedAt: nowMs,
-		}); pkErr != nil {
-			return fmt.Errorf("insert peer key for referenced peer: %w", pkErr)
-		}
-		if promErr := q.PromoteReferencedPeer(ctx, sqlcgen.PromoteReferencedPeerParams{
-			SupportedSuites: b.suiteID,
-			UpdatedAt:       nowMs,
-			ID:              existing.ID,
-		}); promErr != nil {
-			return fmt.Errorf("promote referenced peer on bootstrap: %w", promErr)
-		}
-		return nil
+		return connect.NewError(connect.CodePermissionDenied, errors.New("base_url is already pinned to a different key"))
 
 	case errors.Is(err, sql.ErrNoRows):
 		peerRow, insErr := q.InsertVerifiedGroupPeer(ctx, sqlcgen.InsertVerifiedGroupPeerParams{
@@ -782,6 +836,12 @@ func persistBootstrappedPeerTx(ctx context.Context, q *sqlcgen.Queries, b *boots
 			CreatedAt: nowMs,
 		}); pkErr != nil {
 			return fmt.Errorf("insert peer key for bootstrapped peer: %w", pkErr)
+		}
+		if delErr := q.DeleteGroupPendingPeer(ctx, sqlcgen.DeleteGroupPendingPeerParams{
+			ConversationID: convID,
+			ExpectedKeyID:  b.keyID,
+		}); delErr != nil {
+			return fmt.Errorf("delete pending peer row for bootstrapped peer: %w", delErr)
 		}
 		return nil
 
@@ -1141,7 +1201,7 @@ func remoteEventSystemMessage(
 
 func findMemberLabel(members []sqlcgen.ListGroupMembersWithDetailsRow, keyID string) string {
 	for _, m := range members {
-		if m.KeyID == keyID || m.ExpectedKeyID == keyID {
+		if m.KeyID == keyID {
 			return memberDisplayLabel(m.DisplayName, m.BaseUrl)
 		}
 	}
