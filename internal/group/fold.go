@@ -61,6 +61,14 @@ type FoldedState struct {
 // Fold deterministically computes group state from baseSnap and events ordered
 // by (timestamp_unix_ms, event_id), excluding any event already in
 // baseSnap.IncludedEventIds.
+//
+// No timestamp cutoff is applied so clock skew and delayed events (up to the
+// 7-day control_outbox window) do not cause split-brain. Conflict rules:
+// GROUP_RENAMED is last-writer-wins; MEMBER_LEFT removes the actor so later
+// concurrent role edits are ignored; admins cannot remove or demote other
+// admins (step-down is self-only when another admin remains); and invite_id
+// values are single-use via ConsumedInvites so removed members cannot replay
+// unexpired invites.
 func Fold(
 	baseSnap *wicketv1.GroupSnapshot,
 	events []sqlcgen.GroupEvent,

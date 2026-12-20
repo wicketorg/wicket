@@ -58,7 +58,7 @@ func (s *Service) IsOwnAudience(audience string) bool
 Proposed:
 - Contact side: update `peers.base_url` in place, so that history and conversations stay. No schema change.
 - Server side: the previous URL, the end of the grace period, and the signed statement. Storage (config or DB): open question.
-- Delivery queue for MigrateDomain: the outbox can only queue chat messages (`outbox.message_id` references `messages`). It needs a schema change or a new queue.
+- Delivery queue for MigrateDomain: `control_outbox` now exists from `group-chat` and can be reused for outbound signed control RPCs (7-day retry window).
 
 ### Data flow
 
@@ -66,7 +66,7 @@ Proposed:
 
 ```
 server: sign "old.example -> new.example" with its key
-queue (outbox change or new queue) --MigrateDomain(statement)--> each contact, with retries
+control_outbox --MigrateDomain(statement)--> each contact, with retries
 contact: verify signature with the pinned key
 contact --GetServerKey--> new.example: same key? else refuse
 contact: update peers.base_url in place
@@ -88,7 +88,7 @@ Not relevant: one outbound request per contact per migration.
 ## Open questions
 - WebAuthn RP ID: passkeys are bound to the domain, so the owner's passkeys do not work on the new domain. How does the owner sign in after the move (register again through `wicket recover`, WebAuthn related origins, other)? (blocks 1, 2)
 - RPC and message names, and the statement shape. (blocks 1, 2)
-- Delivery queue: extend the outbox schema, or add a new queue? (blocks 2)
+- Delivery queue: reuse `control_outbox` (added by `group-chat`), or change its retry window/behavior for migrations? (blocks 2)
 - Grace period length. (blocks 1)
 - Operator trigger: a CLI command, or config with the previous URL? Where the server stores the previous URL and statement. (blocks 1)
 - TLS and ACME for both names during the grace period. (blocks 2)
@@ -110,3 +110,4 @@ Not relevant: one outbound request per contact per migration.
 
 ## Overlaps
 - `group-chat`: `PeerService`, `peers.base_url`, and outbound control queue. Agreed: accepted with a note (`group-chat` adds `control_outbox`, which this plan can reuse; this plan must also cover `peers.is_contact = 0` group-only peers).
+- `group-sync`: `peers.base_url` resolution when a peer moved domains while the local server was offline. Agreed: to be settled during grilling.

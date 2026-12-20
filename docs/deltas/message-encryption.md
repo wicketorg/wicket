@@ -105,3 +105,6 @@ Proposed: keep per-message overhead within `peerclient.MaxBodyBytes` (128 KB) an
 ## Overlaps
 - `group-chat`: `PeerService` message delivery and `messages` storage. Agreed: ordered (this plan comes after `group-chat`).
 - `key-rotation`: server signing/encryption key lifecycle and `server_keys` storage. Agreed: to be settled during grilling.
+- `file-attachments`: attachment blobs, metadata (`filename`, `content_type`), and per-file encryption keys at rest and in transit. Agreed: to be settled during grilling.
+- `message-search`: encrypted message bodies determine whether indexing runs server-side (SQLite FTS5) or client-side in the browser. Agreed: to be settled during grilling.
+- `pinned-notes`: pinned note content stored in SQLite and sent across `PeerService` / `ClientService`. Agreed: to be settled during grilling.

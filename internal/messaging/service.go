@@ -672,6 +672,11 @@ func (s *Service) DeliverMessage(
 // member of an active group conversation, deduplicates by (sender_peer_id,
 // public_id), persists the message and MessageCreated event, and returns a
 // signed response.
+//
+// DeliverGroupMessage is separate from DeliverMessage so older servers return
+// Unimplemented instead of misrouting group messages into 1-on-1 DMs. Group
+// messages use full-mesh fan-out from the sender to each active member so
+// creator downtime does not halt the group or require host migration on leave.
 func (s *Service) DeliverGroupMessage(
 	ctx context.Context,
 	req *connect.Request[wicketv1.SignedEnvelope],

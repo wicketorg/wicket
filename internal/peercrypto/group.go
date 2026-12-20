@@ -89,6 +89,11 @@ func VerifyGroupInviteProof(reg *Registry, proof *wicketv1.GroupInviteProof, inv
 // SignGroupSnapshot clones snap, sorts its roster, included_event_ids, and
 // consumed_invite_ids deterministically, computes its domain-separated
 // canonical signature using snap.SuiteId, and returns the signed copy.
+//
+// Invites ship one admin-signed snapshot (~10 KB for 50 members) carrying
+// ~43-byte key_id fingerprints instead of raw ~2 KB ML-DSA-65 public keys or
+// the full signed event log, where ~3.3 KB signatures would exceed
+// peerclient.MaxBodyBytes (128 KB) at ~40 events.
 func SignGroupSnapshot(reg *Registry, snap *wicketv1.GroupSnapshot, privKey []byte) (*wicketv1.GroupSnapshot, error) {
 	if err := validateGroupSnapshotFields(snap); err != nil {
 		return nil, err
