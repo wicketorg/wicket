@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 const (

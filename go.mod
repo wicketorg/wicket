@@ -1,4 +1,4 @@
-module github.com/wicketchat/wicket
+module github.com/wicketorg/wicket
 
 go 1.27.5
 

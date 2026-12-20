@@ -529,8 +529,8 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\vPeerService\x12D\n" +
 	"\fAcceptInvite\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12F\n" +
 	"\x0eDeliverMessage\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12O\n" +
-	"\fGetServerKey\x12\x1e.wicket.v1.GetServerKeyRequest\x1a\x1f.wicket.v1.GetServerKeyResponseB\x94\x01\n" +
-	"\rcom.wicket.v1B\tPeerProtoP\x01Z3github.com/wicketchat/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
+	"\fGetServerKey\x12\x1e.wicket.v1.GetServerKeyRequest\x1a\x1f.wicket.v1.GetServerKeyResponseB\x93\x01\n" +
+	"\rcom.wicket.v1B\tPeerProtoP\x01Z2github.com/wicketorg/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
 	"Wicket::V1b\x06proto3"
 
 var (

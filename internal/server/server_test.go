@@ -19,13 +19,13 @@ import (
 
 	"connectrpc.com/connect"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/events"
-	"github.com/wicketchat/wicket/internal/server"
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
-	"github.com/wicketchat/wicket/web"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/server"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/web"
 )
 
 type pipeListener struct {

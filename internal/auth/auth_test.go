@@ -20,12 +20,12 @@ import (
 	"connectrpc.com/connect"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/auth"
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
-	"github.com/wicketchat/wicket/internal/webauthntest"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/auth"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/webauthntest"
 )
 
 type testClock struct {

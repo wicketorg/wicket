@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/wicketchat/wicket/internal/server"
+	"github.com/wicketorg/wicket/internal/server"
 )
 
 func main() {

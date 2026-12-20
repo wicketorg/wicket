@@ -23,7 +23,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/wicketchat/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store"
 )
 
 const (

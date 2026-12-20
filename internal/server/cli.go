@@ -20,9 +20,9 @@ import (
 
 	"golang.org/x/crypto/acme/autocert"
 
-	"github.com/wicketchat/wicket/internal/auth"
-	"github.com/wicketchat/wicket/internal/peerclient"
-	"github.com/wicketchat/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/auth"
+	"github.com/wicketorg/wicket/internal/peerclient"
+	"github.com/wicketorg/wicket/internal/store"
 )
 
 const (

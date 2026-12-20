@@ -633,8 +633,8 @@ const file_wicket_v1_auth_proto_rawDesc = "" +
 	"\n" +
 	"BeginLogin\x12\x1c.wicket.v1.BeginLoginRequest\x1a\x1d.wicket.v1.BeginLoginResponse\x12L\n" +
 	"\vFinishLogin\x12\x1d.wicket.v1.FinishLoginRequest\x1a\x1e.wicket.v1.FinishLoginResponse\x12=\n" +
-	"\x06Logout\x12\x18.wicket.v1.LogoutRequest\x1a\x19.wicket.v1.LogoutResponseB\x94\x01\n" +
-	"\rcom.wicket.v1B\tAuthProtoP\x01Z3github.com/wicketchat/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
+	"\x06Logout\x12\x18.wicket.v1.LogoutRequest\x1a\x19.wicket.v1.LogoutResponseB\x93\x01\n" +
+	"\rcom.wicket.v1B\tAuthProtoP\x01Z2github.com/wicketorg/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
 	"Wicket::V1b\x06proto3"
 
 var (

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 // EnsureServerKeys idempotently ensures an active mldsa65-ed25519-v1 signing

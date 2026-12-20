@@ -16,17 +16,17 @@ import (
 
 	"connectrpc.com/connect"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketchat/wicket/internal/auth"
-	"github.com/wicketchat/wicket/internal/edge"
-	"github.com/wicketchat/wicket/internal/events"
-	"github.com/wicketchat/wicket/internal/messaging"
-	"github.com/wicketchat/wicket/internal/peer"
-	"github.com/wicketchat/wicket/internal/peerclient"
-	"github.com/wicketchat/wicket/internal/peercrypto"
-	"github.com/wicketchat/wicket/internal/store"
-	"github.com/wicketchat/wicket/web"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/auth"
+	"github.com/wicketorg/wicket/internal/edge"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/messaging"
+	"github.com/wicketorg/wicket/internal/peer"
+	"github.com/wicketorg/wicket/internal/peerclient"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/web"
 )
 
 // AppConfig configures a composed Wicket application instance.

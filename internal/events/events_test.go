@@ -6,9 +6,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
-	"github.com/wicketchat/wicket/internal/events"
-	"github.com/wicketchat/wicket/internal/store"
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/store"
 )
 
 type recordingBroker struct {

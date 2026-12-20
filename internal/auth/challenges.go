@@ -11,7 +11,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/wicketchat/wicket/internal/edge"
+	"github.com/wicketorg/wicket/internal/edge"
 )
 
 type challengeKind uint8

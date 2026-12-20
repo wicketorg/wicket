@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 )
 
 func TestClientKey(t *testing.T) {

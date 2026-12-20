@@ -3,7 +3,7 @@ managed:
   enabled: true
   override:
     - file_option: go_package_prefix
-      value: github.com/wicketchat/wicket/gen
+      value: github.com/wicketorg/wicket/gen
 plugins:
   - local: ["go", "tool", "google.golang.org/protobuf/cmd/protoc-gen-go"]
     out: gen

@@ -15,7 +15,7 @@ import (
 	"connectrpc.com/connect"
 	"golang.org/x/time/rate"
 
-	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 )
 
 const limiterIdle = 10 * time.Minute

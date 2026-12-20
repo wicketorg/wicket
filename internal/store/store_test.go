@@ -13,7 +13,7 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/wicketchat/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 func openTestStore(t *testing.T, opts ...Option) *Store {
