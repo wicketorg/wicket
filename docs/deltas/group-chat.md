@@ -249,7 +249,7 @@ Zero new Go or npm dependencies. Reuse `internal/peercrypto`, Connect/gRPC, pure
 - Repo rules (`AGENTS.md`): "Strict linting", "No-CGO SQLite", "Codegen", "npm security", "Commit-per-step workflow" (one commit per step on the feature branch), "Documentation".
 
 ## Steps
-- [ ] 1. Schema migration, sqlc queries, protobuf contracts, and 3-stage peer trust boundary (MR)
+- [x] 1. Schema migration, sqlc queries, protobuf contracts, and 3-stage peer trust boundary (MR)
   - Done when: Goose migration `00002_group_chat.sql` migrates up and down cleanly with pure-Go SQLite; sqlc and buf codegen succeed; `clientServiceAdapter` and `peerServiceAdapter` embed `Unimplemented*` for new RPCs until implemented; peer trust boundary is enforced (`ListContacts` filters `is_contact = 1`, `DeliverMessage` rejects `is_contact = 0`, `AcceptInvite`/`RedeemInvite` promote `is_contact = 1` and clear `expected_key_id`, `RemoveContact` returns `NotFound` for `is_contact = 0` and preserves `peer_keys` when downgrading a peer in any group conversation); existing DM tests pass.
   - Checks: `make gen && make lint && make test`
 - [ ] 2. `control_outbox` worker and signed group membership engine (MR)

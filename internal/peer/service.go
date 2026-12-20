@@ -693,9 +693,10 @@ func (s *Service) ListContacts(
 	}), nil
 }
 
-// RemoveContact atomically deletes the peer's signing keys, DM conversation
-// (cascading to its messages), and peer row (cascading to conversation_members
-// and outbox), then emits ContactRemoved without notifying the remote peer.
+// RemoveContact removes a 1-on-1 contact without notifying the remote peer.
+// If the peer belongs to any group conversation (active or left), it deletes
+// only the DM conversation and downgrades the peer to group-only (is_contact = 0)
+// while preserving peer_keys; otherwise it deletes the peer, keys, and DM.
 func (s *Service) RemoveContact(
 	ctx context.Context,
 	req *connect.Request[wicketv1.RemoveContactRequest],
@@ -716,6 +717,9 @@ func (s *Service) RemoveContact(
 			}
 			return fmt.Errorf("lookup contact: %w", lookupErr)
 		}
+		if peerRow.IsContact == 0 {
+			return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+		}
 
 		var convPublicID string
 		conv, convErr := q.GetDMConversationByPeerID(ctx, peerRow.ID)
@@ -725,22 +729,36 @@ func (s *Service) RemoveContact(
 			return fmt.Errorf("lookup DM conversation: %w", convErr)
 		}
 
-		if delKeysErr := q.DeletePeerKeysByPeerID(ctx, peerRow.ID); delKeysErr != nil {
-			return fmt.Errorf("delete peer keys: %w", delKeysErr)
-		}
-
 		if convErr == nil {
 			if _, delConvErr := q.DeleteConversationByID(ctx, conv.ID); delConvErr != nil {
 				return fmt.Errorf("delete DM conversation: %w", delConvErr)
 			}
 		}
 
-		rows, delPeerErr := q.DeletePeerByID(ctx, peerRow.ID)
-		if delPeerErr != nil {
-			return fmt.Errorf("delete peer: %w", delPeerErr)
+		inGroup, groupErr := q.IsPeerInAnyGroupConversation(ctx, peerRow.ID)
+		if groupErr != nil {
+			return fmt.Errorf("check peer group membership: %w", groupErr)
 		}
-		if rows == 0 {
-			return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+
+		if inGroup {
+			if downgradeErr := q.DowngradePeerToGroupOnly(ctx, sqlcgen.DowngradePeerToGroupOnlyParams{
+				UpdatedAt: nowMs,
+				ID:        peerRow.ID,
+			}); downgradeErr != nil {
+				return fmt.Errorf("downgrade peer to group-only: %w", downgradeErr)
+			}
+		} else {
+			if delKeysErr := q.DeletePeerKeysByPeerID(ctx, peerRow.ID); delKeysErr != nil {
+				return fmt.Errorf("delete peer keys: %w", delKeysErr)
+			}
+
+			rows, delPeerErr := q.DeletePeerByID(ctx, peerRow.ID)
+			if delPeerErr != nil {
+				return fmt.Errorf("delete peer: %w", delPeerErr)
+			}
+			if rows == 0 {
+				return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+			}
 		}
 
 		ev, evErr := events.InsertTx(ctx, q, events.ContactRemoved(peerRow.PublicID, convPublicID), nowMs)
@@ -809,6 +827,9 @@ func checkPeerIdentity(ctx context.Context, q *sqlcgen.Queries, baseURL, keyID s
 	peerRow, err := q.GetPeerByBaseURL(ctx, baseURL)
 	switch {
 	case err == nil:
+		if peerRow.ExpectedKeyID != "" && peerRow.ExpectedKeyID != keyID {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New(msgContactKeyChanged))
+		}
 		keys, keysErr := q.ListPeerKeysByPeerID(ctx, peerRow.ID)
 		if keysErr != nil {
 			return fmt.Errorf("list peer keys: %w", keysErr)

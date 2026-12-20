@@ -385,6 +385,7 @@ func isLocalURL(rawURL string) bool {
 }
 
 type clientServiceAdapter struct {
+	wicketv1connect.UnimplementedClientServiceHandler
 	auth      *auth.Service
 	peer      *peer.Service
 	messaging *messaging.Service
@@ -466,6 +467,7 @@ func (c *clientServiceAdapter) SubscribeEvents(ctx context.Context, req *connect
 }
 
 type peerServiceAdapter struct {
+	wicketv1connect.UnimplementedPeerServiceHandler
 	peer      *peer.Service
 	messaging *messaging.Service
 }

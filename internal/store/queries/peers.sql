@@ -1,29 +1,37 @@
 -- name: UpsertPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, 1, 1, '', ?, ?)
 ON CONFLICT (base_url) DO UPDATE SET
     display_name = excluded.display_name,
     supported_suites = excluded.supported_suites,
+    is_contact = 1,
+    key_verified = 1,
+    expected_key_id = '',
     updated_at = excluded.updated_at
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at;
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures;
+
+-- name: InsertReferencedPeer :one
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
+VALUES (?, ?, ?, '', 0, 0, ?, ?, ?)
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures;
 
 -- name: GetPeerByID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 WHERE id = ?;
 
 -- name: GetPeerByPublicID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 WHERE public_id = ?;
 
 -- name: GetPeerByBaseURL :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 WHERE base_url = ?;
 
 -- name: ListPeers :many
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 ORDER BY created_at DESC, id DESC;
 
@@ -52,7 +60,21 @@ SELECT
         LIMIT 1
     ), '') AS TEXT) AS conversation_id
 FROM peers p
+WHERE p.is_contact = 1
 ORDER BY p.created_at DESC, p.id DESC;
+
+-- name: IsPeerInAnyGroupConversation :one
+SELECT EXISTS (
+    SELECT 1
+    FROM conversation_members cm
+    JOIN conversations c ON c.id = cm.conversation_id
+    WHERE cm.peer_id = ? AND c.kind = 'group'
+) AS in_group;
+
+-- name: DowngradePeerToGroupOnly :exec
+UPDATE peers
+SET is_contact = 0, updated_at = ?
+WHERE id = ?;
 
 -- name: DeletePeerByID :execrows
 DELETE FROM peers
@@ -83,6 +105,8 @@ SELECT
     p.base_url,
     p.display_name,
     p.supported_suites,
+    p.is_contact,
+    p.key_verified,
     pk.id AS peer_key_id,
     pk.suite_id,
     pk.key_id,

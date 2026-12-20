@@ -1014,3 +1014,344 @@ func TestConcurrentInviteRedemption(t *testing.T) {
 		t.Fatalf("failedPrecondition = %d, want %d", failedPrecondition, racers-1)
 	}
 }
+
+func seedGroupOnlyPeer(t *testing.T, inst *peerInstance, target *peerInstance, nowMs int64) sqlcgen.Peer {
+	t.Helper()
+	var peerRow sqlcgen.Peer
+	err := inst.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		var txErr error
+		peerRow, txErr = q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
+			PublicID:        "peer-" + target.server.URL,
+			BaseUrl:         target.server.URL,
+			DisplayName:     "Group " + target.name,
+			SupportedSuites: peercrypto.SuiteIDMLDSA65Ed25519V1,
+			CreatedAt:       nowMs,
+			UpdatedAt:       nowMs,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		if _, txErr = q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    peerRow.ID,
+			SuiteID:   target.key.SuiteID,
+			KeyID:     target.key.KeyID,
+			PublicKey: target.key.PublicKey,
+			CreatedAt: nowMs,
+		}); txErr != nil {
+			return txErr
+		}
+		if txErr = q.DowngradePeerToGroupOnly(t.Context(), sqlcgen.DowngradePeerToGroupOnlyParams{
+			UpdatedAt: nowMs,
+			ID:        peerRow.ID,
+		}); txErr != nil {
+			return txErr
+		}
+		peerRow, txErr = q.GetPeerByID(t.Context(), peerRow.ID)
+		return txErr
+	})
+	if err != nil {
+		t.Fatalf("seedGroupOnlyPeer: %v", err)
+	}
+	return peerRow
+}
+
+func seedReferencedPeer(t *testing.T, inst *peerInstance, baseURL, displayName, expectedKeyID string, nowMs int64) sqlcgen.Peer {
+	t.Helper()
+	row, err := inst.store.Writer().InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
+		PublicID:      "ref-" + baseURL,
+		BaseUrl:       baseURL,
+		DisplayName:   displayName,
+		ExpectedKeyID: expectedKeyID,
+		CreatedAt:     nowMs,
+		UpdatedAt:     nowMs,
+	})
+	if err != nil {
+		t.Fatalf("seedReferencedPeer: %v", err)
+	}
+	return row
+}
+
+func TestListContactsFiltersNonContacts(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20071, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20072, clock, netw)
+	carol := newPeerInstance(t, "Carol", 20073, clock, netw)
+
+	if err := link(t, alice, bob); err != nil {
+		t.Fatalf("link alice-bob: %v", err)
+	}
+
+	nowMs := clock.Now().UnixMilli()
+	// Stage 1 referenced peer (is_contact = 0, key_verified = 0)
+	seedReferencedPeer(t, alice, "https://dave.example.com", "Dave", "dave-expected-key", nowMs)
+	// Stage 2 verified group-only peer (is_contact = 0, key_verified = 1)
+	seedGroupOnlyPeer(t, alice, carol, nowMs)
+
+	resp, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	if err != nil {
+		t.Fatalf("ListContacts: %v", err)
+	}
+	if len(resp.Msg.GetContacts()) != 1 {
+		t.Fatalf("ListContacts returned %d contacts, want 1", len(resp.Msg.GetContacts()))
+	}
+	if got := resp.Msg.GetContacts()[0].GetBaseUrl(); got != bob.server.URL {
+		t.Fatalf("contact base_url = %q, want %q", got, bob.server.URL)
+	}
+}
+
+func TestInvitePromotesGroupOnlyAndReferencedPeers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Stage 2 group-only peer promoted on both AcceptInvite and RedeemInvite", func(t *testing.T) {
+		t.Parallel()
+		clock := newTestClock()
+		netw := newPipeNetwork()
+		alice := newPeerInstance(t, "Alice", 20081, clock, netw)
+		bob := newPeerInstance(t, "Bob", 20082, clock, netw)
+
+		nowMs := clock.Now().UnixMilli()
+		aliceBobBefore := seedGroupOnlyPeer(t, alice, bob, nowMs)
+		bobAliceBefore := seedGroupOnlyPeer(t, bob, alice, nowMs)
+
+		if err := link(t, alice, bob); err != nil {
+			t.Fatalf("link promoting Stage 2 peers: %v", err)
+		}
+
+		aliceBobAfter, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+		if err != nil {
+			t.Fatalf("Alice GetPeerByBaseURL(bob): %v", err)
+		}
+		if aliceBobAfter.ID != aliceBobBefore.ID || aliceBobAfter.IsContact != 1 || aliceBobAfter.KeyVerified != 1 || aliceBobAfter.ExpectedKeyID != "" {
+			t.Fatalf("Alice peer not promoted cleanly: %+v", aliceBobAfter)
+		}
+
+		bobAliceAfter, err := bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.server.URL)
+		if err != nil {
+			t.Fatalf("Bob GetPeerByBaseURL(alice): %v", err)
+		}
+		if bobAliceAfter.ID != bobAliceBefore.ID || bobAliceAfter.IsContact != 1 || bobAliceAfter.KeyVerified != 1 || bobAliceAfter.ExpectedKeyID != "" {
+			t.Fatalf("Bob peer not promoted cleanly: %+v", bobAliceAfter)
+		}
+
+		assertContactKeys(t, alice, bob.key.KeyID)
+		assertContactKeys(t, bob, alice.key.KeyID)
+	})
+
+	t.Run("Stage 1 referenced peer with matching expected_key_id promoted on both sides", func(t *testing.T) {
+		t.Parallel()
+		clock := newTestClock()
+		netw := newPipeNetwork()
+		alice := newPeerInstance(t, "Alice", 20083, clock, netw)
+		bob := newPeerInstance(t, "Bob", 20084, clock, netw)
+
+		nowMs := clock.Now().UnixMilli()
+		aliceBobBefore := seedReferencedPeer(t, alice, bob.server.URL, "Ref Bob", bob.key.KeyID, nowMs)
+		bobAliceBefore := seedReferencedPeer(t, bob, alice.server.URL, "Ref Alice", alice.key.KeyID, nowMs)
+
+		if err := link(t, alice, bob); err != nil {
+			t.Fatalf("link promoting Stage 1 peers: %v", err)
+		}
+
+		aliceBobAfter, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+		if err != nil {
+			t.Fatalf("Alice GetPeerByBaseURL(bob): %v", err)
+		}
+		if aliceBobAfter.ID != aliceBobBefore.ID || aliceBobAfter.IsContact != 1 || aliceBobAfter.KeyVerified != 1 || aliceBobAfter.ExpectedKeyID != "" {
+			t.Fatalf("Alice Stage 1 peer not promoted cleanly: %+v", aliceBobAfter)
+		}
+
+		bobAliceAfter, err := bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.server.URL)
+		if err != nil {
+			t.Fatalf("Bob GetPeerByBaseURL(alice): %v", err)
+		}
+		if bobAliceAfter.ID != bobAliceBefore.ID || bobAliceAfter.IsContact != 1 || bobAliceAfter.KeyVerified != 1 || bobAliceAfter.ExpectedKeyID != "" {
+			t.Fatalf("Bob Stage 1 peer not promoted cleanly: %+v", bobAliceAfter)
+		}
+
+		assertContactKeys(t, alice, bob.key.KeyID)
+		assertContactKeys(t, bob, alice.key.KeyID)
+	})
+}
+
+func TestInviteRejectsReferencedPeerWithMismatchedExpectedKeyID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("host AcceptInvite rejects mismatched expected_key_id", func(t *testing.T) {
+		t.Parallel()
+		clock := newTestClock()
+		netw := newPipeNetwork()
+		alice := newPeerInstance(t, "Alice", 20091, clock, netw)
+		bob := newPeerInstance(t, "Bob", 20092, clock, netw)
+
+		seedReferencedPeer(t, alice, bob.server.URL, "Ref Bob", "different-expected-key-id", clock.Now().UnixMilli())
+		assertRefused(t, link(t, alice, bob), msgContactKeyChanged)
+
+		peerRow, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+		if err != nil {
+			t.Fatalf("GetPeerByBaseURL: %v", err)
+		}
+		if peerRow.IsContact != 0 || peerRow.KeyVerified != 0 || peerRow.ExpectedKeyID != "different-expected-key-id" {
+			t.Fatalf("unexpected peer state after refusal: %+v", peerRow)
+		}
+	})
+
+	t.Run("joiner RedeemInvite rejects mismatched expected_key_id", func(t *testing.T) {
+		t.Parallel()
+		clock := newTestClock()
+		netw := newPipeNetwork()
+		alice := newPeerInstance(t, "Alice", 20093, clock, netw)
+		bob := newPeerInstance(t, "Bob", 20094, clock, netw)
+
+		seedReferencedPeer(t, bob, alice.server.URL, "Ref Alice", "different-expected-key-id", clock.Now().UnixMilli())
+		assertRefused(t, link(t, alice, bob), msgContactKeyChanged)
+
+		peerRow, err := bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.server.URL)
+		if err != nil {
+			t.Fatalf("GetPeerByBaseURL: %v", err)
+		}
+		if peerRow.IsContact != 0 || peerRow.KeyVerified != 0 || peerRow.ExpectedKeyID != "different-expected-key-id" {
+			t.Fatalf("unexpected peer state after refusal: %+v", peerRow)
+		}
+	})
+}
+
+func TestRemoveContactTrustBoundary(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns NotFound for is_contact=0 peers", func(t *testing.T) {
+		t.Parallel()
+		clock := newTestClock()
+		netw := newPipeNetwork()
+		alice := newPeerInstance(t, "Alice", 20101, clock, netw)
+		bob := newPeerInstance(t, "Bob", 20102, clock, netw)
+		nowMs := clock.Now().UnixMilli()
+
+		refPeer := seedReferencedPeer(t, alice, "https://ref.example.com", "Ref", "ref-key", nowMs)
+		groupPeer := seedGroupOnlyPeer(t, alice, bob, nowMs)
+
+		for _, pubID := range []string{refPeer.PublicID, groupPeer.PublicID} {
+			_, err := alice.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{Id: pubID}))
+			if connect.CodeOf(err) != connect.CodeNotFound {
+				t.Fatalf("RemoveContact(%s) code = %v, want NotFound (err=%v)", pubID, connect.CodeOf(err), err)
+			}
+		}
+
+		// Both non-contact peers and groupPeer's key must remain intact.
+		if _, err := alice.store.Reader().GetPeerByPublicID(t.Context(), refPeer.PublicID); err != nil {
+			t.Fatalf("referenced peer should remain intact: %v", err)
+		}
+		if _, err := alice.store.Reader().GetPeerKeyByKeyID(t.Context(), bob.key.KeyID); err != nil {
+			t.Fatalf("group-only peer key should remain intact: %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		portBase int
+		markLeft bool
+	}{
+		{name: "active group downgrades peer and preserves peer_keys", portBase: 20111, markLeft: false},
+		{name: "left group downgrades peer and preserves peer_keys", portBase: 20113, markLeft: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newTestClock()
+			netw := newPipeNetwork()
+			alice := newPeerInstance(t, "Alice", tc.portBase, clock, netw)
+			bob := newPeerInstance(t, "Bob", tc.portBase+1, clock, netw)
+
+			if err := link(t, alice, bob); err != nil {
+				t.Fatalf("link: %v", err)
+			}
+
+			nowMs := clock.Now().UnixMilli()
+			bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+			if err != nil {
+				t.Fatalf("GetPeerByBaseURL(bob): %v", err)
+			}
+
+			// Add bob to a group conversation on Alice's server.
+			var groupConvID int64
+			err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+				conv, txErr := q.InsertConversation(t.Context(), sqlcgen.InsertConversationParams{
+					PublicID:  "grp-test-1",
+					Kind:      "group",
+					CreatedAt: nowMs,
+					UpdatedAt: nowMs,
+				})
+				if txErr != nil {
+					return txErr
+				}
+				groupConvID = conv.ID
+				if txErr = q.InsertConversationMember(t.Context(), sqlcgen.InsertConversationMemberParams{
+					ConversationID: conv.ID,
+					PeerID:         bobPeer.ID,
+					CreatedAt:      nowMs,
+				}); txErr != nil {
+					return txErr
+				}
+				if tc.markLeft {
+					if txErr = q.MarkConversationLeft(t.Context(), sqlcgen.MarkConversationLeftParams{
+						LeftAt:    sql.NullInt64{Int64: nowMs + 100, Valid: true},
+						UpdatedAt: nowMs + 100,
+						ID:        conv.ID,
+					}); txErr != nil {
+						return txErr
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("seed group conversation: %v", err)
+			}
+
+			if _, err = alice.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+				Id: bobPeer.PublicID,
+			})); err != nil {
+				t.Fatalf("RemoveContact: %v", err)
+			}
+
+			// Peer row is preserved with is_contact = 0 and key_verified = 1.
+			afterPeer, err := alice.store.Reader().GetPeerByID(t.Context(), bobPeer.ID)
+			if err != nil {
+				t.Fatalf("peer should be preserved: %v", err)
+			}
+			if afterPeer.IsContact != 0 || afterPeer.KeyVerified != 1 {
+				t.Fatalf("afterPeer = %+v, want is_contact=0 key_verified=1", afterPeer)
+			}
+
+			// peer_keys is preserved.
+			if _, err = alice.store.Reader().GetPeerKeyByKeyID(t.Context(), bob.key.KeyID); err != nil {
+				t.Fatalf("peer_keys should be preserved: %v", err)
+			}
+
+			// DM conversation is deleted, group conversation and membership remain.
+			if _, err = alice.store.Reader().GetDMConversationByPeerID(t.Context(), bobPeer.ID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("expected DM conversation deleted, got err = %v", err)
+			}
+			if _, err = alice.store.Reader().GetConversationByID(t.Context(), groupConvID); err != nil {
+				t.Fatalf("group conversation should remain: %v", err)
+			}
+
+			// ListContacts no longer returns bob.
+			contactsResp, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+			if err != nil {
+				t.Fatalf("ListContacts: %v", err)
+			}
+			if len(contactsResp.Msg.GetContacts()) != 0 {
+				t.Fatalf("ListContacts = %d, want 0", len(contactsResp.Msg.GetContacts()))
+			}
+
+			// Second RemoveContact returns NotFound.
+			_, err = alice.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+				Id: bobPeer.PublicID,
+			}))
+			if connect.CodeOf(err) != connect.CodeNotFound {
+				t.Fatalf("second RemoveContact code = %v, want NotFound", connect.CodeOf(err))
+			}
+		})
+	}
+}

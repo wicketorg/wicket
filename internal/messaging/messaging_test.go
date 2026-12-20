@@ -162,6 +162,7 @@ func (c *testClock) Advance(d time.Duration) {
 type deliverHook func(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope], next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error)) (*connect.Response[wicketv1.SignedEnvelope], error)
 
 type peerServiceMux struct {
+	wicketv1connect.UnimplementedPeerServiceHandler
 	peerSvc *peer.Service
 	msgSvc  *messaging.Service
 
@@ -1366,5 +1367,172 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 	}
 	if !sawFailed {
 		t.Fatalf("expected MessageStatusChanged(failed) event with matching truncated error for %s", msgID)
+	}
+}
+
+func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
+
+	alice := newTestNode(t, "Alice", 20411, clock, netw)
+	bob := newTestNode(t, "Bob", 20412, clock, netw)
+	carol := newTestNode(t, "Carol", 20413, clock, netw)
+
+	signDeliver := func(sender *testNode, targetBaseURL, msgID, body string) *wicketv1.SignedEnvelope {
+		t.Helper()
+		env, err := coder.SignMessage(
+			wicketv1connect.PeerServiceDeliverMessageProcedure,
+			peercrypto.DirectionRequest,
+			sender.key.SuiteID,
+			sender.key.KeyID,
+			sender.key.PrivateKey,
+			targetBaseURL,
+			nil,
+			&wicketv1.DeliverMessageRequest{
+				MessageId:    msgID,
+				ContentType:  messaging.ContentTypeTextPlain,
+				Body:         body,
+				SentAtUnixMs: clock.Now().UnixMilli(),
+			},
+		)
+		if err != nil {
+			t.Fatalf("SignMessage: %v", err)
+		}
+		return env
+	}
+
+	nowMs := clock.Now().UnixMilli()
+
+	// 1. Stage 2 verified group-only peer (is_contact = 0, key_verified = 1, valid peer_keys).
+	if err := alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		p, txErr := q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
+			PublicID:        "group-only-bob",
+			BaseUrl:         bob.server.URL,
+			DisplayName:     "Bob",
+			SupportedSuites: peercrypto.SuiteIDMLDSA65Ed25519V1,
+			CreatedAt:       nowMs,
+			UpdatedAt:       nowMs,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		if _, txErr = q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    p.ID,
+			SuiteID:   bob.key.SuiteID,
+			KeyID:     bob.key.KeyID,
+			PublicKey: bob.key.PublicKey,
+			CreatedAt: nowMs,
+		}); txErr != nil {
+			return txErr
+		}
+		return q.DowngradePeerToGroupOnly(t.Context(), sqlcgen.DowngradePeerToGroupOnlyParams{
+			UpdatedAt: nowMs,
+			ID:        p.ID,
+		})
+	}); err != nil {
+		t.Fatalf("seed group-only bob: %v", err)
+	}
+
+	_, err := alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+		signDeliver(bob, alice.server.URL, "msg-from-group-only", "hi"),
+	))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("DeliverMessage from group-only peer code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 1b. Forged/corrupted signature claiming group-only peer's key_id must fail
+	// authentication (Unauthenticated), not leak contact status (PermissionDenied).
+	badSigEnv := signDeliver(bob, alice.server.URL, "msg-bad-sig-group-only", "forged")
+	badSigEnv.Signature[0] ^= 0xff
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(badSigEnv))
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("DeliverMessage with bad signature from group-only peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 2. Unverified peer (key_verified = 0, is_contact = 0, even if a peer_keys row exists).
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		p, txErr := q.InsertReferencedPeer(t.Context(), sqlcgen.InsertReferencedPeerParams{
+			PublicID:      "unverified-carol",
+			BaseUrl:       carol.server.URL,
+			DisplayName:   "Carol",
+			ExpectedKeyID: carol.key.KeyID,
+			CreatedAt:     nowMs,
+			UpdatedAt:     nowMs,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		_, txErr = q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    p.ID,
+			SuiteID:   carol.key.SuiteID,
+			KeyID:     carol.key.KeyID,
+			PublicKey: carol.key.PublicKey,
+			CreatedAt: nowMs,
+		})
+		return txErr
+	}); err != nil {
+		t.Fatalf("seed unverified carol: %v", err)
+	}
+
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+		signDeliver(carol, alice.server.URL, "msg-from-unverified", "hi"),
+	))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("DeliverMessage from unverified peer code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 3. Linked contact downgraded via RemoveContact while in a group conversation.
+	dave := newTestNode(t, "Dave", 20414, clock, netw)
+	linkNodes(t, alice, dave)
+
+	davePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), dave.server.URL)
+	if err != nil {
+		t.Fatalf("GetPeerByBaseURL(dave): %v", err)
+	}
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		grp, txErr := q.InsertConversation(t.Context(), sqlcgen.InsertConversationParams{
+			PublicID:  "grp-shared",
+			Kind:      "group",
+			CreatedAt: nowMs,
+			UpdatedAt: nowMs,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		return q.InsertConversationMember(t.Context(), sqlcgen.InsertConversationMemberParams{
+			ConversationID: grp.ID,
+			PeerID:         davePeer.ID,
+			CreatedAt:      nowMs,
+		})
+	}); err != nil {
+		t.Fatalf("seed shared group for dave: %v", err)
+	}
+
+	if _, err = alice.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+		Id: davePeer.PublicID,
+	})); err != nil {
+		t.Fatalf("RemoveContact(dave): %v", err)
+	}
+
+	// Dave's key is still in peer_keys, but DeliverMessage must reject because is_contact = 0.
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+		signDeliver(dave, alice.server.URL, "msg-after-downgrade", "still here?"),
+	))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("DeliverMessage after group downgrade code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// Verify no incoming message was persisted for any of the rejected deliveries.
+	for _, msgID := range []string{"msg-from-group-only", "msg-from-unverified", "msg-after-downgrade"} {
+		count, countErr := alice.store.Reader().CountMessagesByPublicID(t.Context(), msgID)
+		if countErr != nil {
+			t.Fatalf("CountMessagesByPublicID(%s): %v", msgID, countErr)
+		}
+		if count != 0 {
+			t.Fatalf("message %s was unexpectedly persisted (count=%d)", msgID, count)
+		}
 	}
 }

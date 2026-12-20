@@ -17,12 +17,30 @@ type AuthToken struct {
 	UsedAt    sql.NullInt64
 }
 
+type ControlOutbox struct {
+	ID            int64
+	RpcType       string
+	PeerID        int64
+	DedupeKey     string
+	Payload       []byte
+	Attempts      int64
+	NextAttemptAt int64
+	MaxRetryUntil int64
+	LastError     string
+	CreatedAt     int64
+	UpdatedAt     int64
+}
+
 type Conversation struct {
-	ID        int64
-	PublicID  string
-	Kind      string
-	CreatedAt int64
-	UpdatedAt int64
+	ID           int64
+	PublicID     string
+	Kind         string
+	CreatedAt    int64
+	UpdatedAt    int64
+	Name         string
+	OwnRole      string
+	BaseSnapshot []byte
+	LeftAt       sql.NullInt64
 }
 
 type ConversationMember struct {
@@ -30,6 +48,18 @@ type ConversationMember struct {
 	ConversationID int64
 	PeerID         int64
 	CreatedAt      int64
+	Role           string
+}
+
+type DmRequest struct {
+	ID            int64
+	RequestID     string
+	PeerID        int64
+	SharedGroupID string
+	Direction     string
+	Status        string
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 type Event struct {
@@ -37,6 +67,50 @@ type Event struct {
 	EventType string
 	Payload   []byte
 	CreatedAt int64
+}
+
+type GroupConsumedInvite struct {
+	GroupID    string
+	InviteID   string
+	ExpiresAt  sql.NullInt64
+	ConsumedAt int64
+}
+
+type GroupEvent struct {
+	ID                int64
+	EventID           string
+	GroupID           string
+	EventType         string
+	ActorKeyID        string
+	TargetKeyID       string
+	TargetBaseUrl     string
+	TargetDisplayName string
+	GroupName         string
+	SuccessorKeyID    string
+	InviteID          string
+	InviteProof       []byte
+	TimestampUnixMs   int64
+	ReceivedAt        int64
+}
+
+type GroupInvite struct {
+	ID                 int64
+	InviteID           string
+	GroupID            string
+	GroupName          string
+	Direction          string
+	InviterBaseUrl     string
+	InviterDisplayName string
+	InviterKeyID       string
+	InviteeBaseUrl     string
+	InviteeDisplayName string
+	InviteeKeyID       string
+	Proof              []byte
+	Snapshot           []byte
+	Status             string
+	ExpiresAt          int64
+	CreatedAt          int64
+	UpdatedAt          int64
 }
 
 type Invite struct {
@@ -63,6 +137,16 @@ type Message struct {
 	ErrorMessage   string
 	CreatedAt      int64
 	UpdatedAt      int64
+	IsSystem       int64
+}
+
+type MessageDelivery struct {
+	ID           int64
+	MessageID    int64
+	PeerID       int64
+	Status       string
+	ErrorMessage string
+	UpdatedAt    int64
 }
 
 type Outbox struct {
@@ -87,13 +171,17 @@ type Passkey struct {
 }
 
 type Peer struct {
-	ID              int64
-	PublicID        string
-	BaseUrl         string
-	DisplayName     string
-	SupportedSuites string
-	CreatedAt       int64
-	UpdatedAt       int64
+	ID                  int64
+	PublicID            string
+	BaseUrl             string
+	DisplayName         string
+	SupportedSuites     string
+	CreatedAt           int64
+	UpdatedAt           int64
+	IsContact           int64
+	KeyVerified         int64
+	ExpectedKeyID       string
+	ConsecutiveFailures int64
 }
 
 type PeerKey struct {

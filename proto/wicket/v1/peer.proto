@@ -7,6 +7,11 @@ service PeerService {
   rpc DeliverMessage(SignedEnvelope) returns (SignedEnvelope);
   // Unauthenticated. Returns this server's active public key.
   rpc GetServerKey(GetServerKeyRequest) returns (GetServerKeyResponse);
+  rpc DeliverGroupInvite(SignedEnvelope) returns (SignedEnvelope);
+  rpc DeliverGroupEvent(SignedEnvelope) returns (SignedEnvelope);
+  rpc DeliverGroupMessage(SignedEnvelope) returns (SignedEnvelope);
+  rpc RequestDirectMessage(SignedEnvelope) returns (SignedEnvelope);
+  rpc RespondDirectMessage(SignedEnvelope) returns (SignedEnvelope);
 }
 
 message GetServerKeyRequest {}
@@ -54,5 +59,101 @@ message DeliverMessageRequest {
 
 message DeliverMessageResponse {
   string message_id = 1;
+  int64 received_at_unix_ms = 2;
+}
+
+message GroupMemberRef {
+  string base_url = 1;
+  string display_name = 2;
+  string key_id = 3;
+  string role = 4; // "admin" | "member"
+}
+
+message GroupSnapshot {
+  string group_id = 1;
+  string group_name = 2;
+  int64 snapshot_at_unix_ms = 3;
+  string suite_id = 4;
+  string signer_key_id = 5;
+  repeated GroupMemberRef roster = 6;
+  repeated string included_event_ids = 7;
+  repeated string consumed_invite_ids = 8; // unexpired consumed invite IDs
+  bytes signature = 9; // domain-separated admin signature over canonical snapshot fields
+}
+
+message GroupInviteProof {
+  string invite_id = 1;
+  string group_id = 2;
+  string suite_id = 3;
+  string inviter_key_id = 4;
+  string invitee_base_url = 5;
+  string invitee_key_id = 6;
+  int64 expires_at_unix_ms = 7;
+  bytes signature = 8; // domain-separated admin signature over canonical proof fields
+}
+
+message DeliverGroupInviteRequest {
+  GroupInviteProof proof = 1;
+  string inviter_base_url = 2;
+  string inviter_display_name = 3;
+  GroupSnapshot snapshot = 4;
+}
+
+message DeliverGroupInviteResponse {
+  string invite_id = 1;
+  int64 received_at_unix_ms = 2;
+}
+
+message DeliverGroupEventRequest {
+  string event_id = 1;
+  string group_id = 2;
+  string event_type = 3; // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED
+  string actor_key_id = 4;
+  string target_key_id = 5;
+  string target_base_url = 6;
+  string target_display_name = 7;
+  string group_name = 8;
+  string successor_key_id = 9;
+  GroupInviteProof invite_proof = 10; // required for MEMBER_JOINED
+  int64 timestamp_unix_ms = 11;
+}
+
+message DeliverGroupEventResponse {
+  // Optional: populated by an admin (such as the inviter) to reconcile join-time races.
+  GroupSnapshot snapshot = 1;
+}
+
+message DeliverGroupMessageRequest {
+  string group_id = 1;
+  string message_id = 2;
+  string content_type = 3;
+  string body = 4;
+  int64 sent_at_unix_ms = 5;
+}
+
+message DeliverGroupMessageResponse {
+  string message_id = 1;
+  int64 received_at_unix_ms = 2;
+}
+
+message RequestDirectMessageRequest {
+  string request_id = 1;
+  string shared_group_id = 2;
+  string requester_base_url = 3;
+  string requester_display_name = 4;
+}
+
+message RequestDirectMessageResponse {
+  string request_id = 1;
+  int64 received_at_unix_ms = 2;
+}
+
+message RespondDirectMessageRequest {
+  string request_id = 1;
+  bool accepted = 2;
+}
+
+message RespondDirectMessageResponse {
+  string request_id = 1;
   int64 received_at_unix_ms = 2;
 }

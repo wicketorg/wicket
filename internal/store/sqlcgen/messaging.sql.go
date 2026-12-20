@@ -37,7 +37,7 @@ func (q *Queries) DeleteConversationByID(ctx context.Context, id int64) (int64, 
 }
 
 const getConversationByID = `-- name: GetConversationByID :one
-SELECT id, public_id, kind, created_at, updated_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
 FROM conversations
 WHERE id = ?
 `
@@ -51,12 +51,16 @@ func (q *Queries) GetConversationByID(ctx context.Context, id int64) (Conversati
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Name,
+		&i.OwnRole,
+		&i.BaseSnapshot,
+		&i.LeftAt,
 	)
 	return i, err
 }
 
 const getConversationByPublicID = `-- name: GetConversationByPublicID :one
-SELECT id, public_id, kind, created_at, updated_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
 FROM conversations
 WHERE public_id = ?
 `
@@ -70,12 +74,16 @@ func (q *Queries) GetConversationByPublicID(ctx context.Context, publicID string
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Name,
+		&i.OwnRole,
+		&i.BaseSnapshot,
+		&i.LeftAt,
 	)
 	return i, err
 }
 
 const getDMConversationByPeerID = `-- name: GetDMConversationByPeerID :one
-SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at
+SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.left_at
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'dm' AND cm.peer_id = ?
@@ -91,12 +99,16 @@ func (q *Queries) GetDMConversationByPeerID(ctx context.Context, peerID int64) (
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Name,
+		&i.OwnRole,
+		&i.BaseSnapshot,
+		&i.LeftAt,
 	)
 	return i, err
 }
 
 const getLatestMessageByConversationID = `-- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -118,12 +130,13 @@ func (q *Queries) GetLatestMessageByConversationID(ctx context.Context, conversa
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }
 
 const getMessageByConversationAndPublicID = `-- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -150,12 +163,13 @@ func (q *Queries) GetMessageByConversationAndPublicID(ctx context.Context, arg G
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }
 
 const getMessageByID = `-- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE id = ?
 `
@@ -175,12 +189,13 @@ func (q *Queries) GetMessageByID(ctx context.Context, id int64) (Message, error)
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }
 
 const getOwnerMessageByPublicID = `-- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing'
 `
@@ -200,12 +215,13 @@ func (q *Queries) GetOwnerMessageByPublicID(ctx context.Context, publicID string
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }
 
 const getPeerMessageByPublicID = `-- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?
 `
@@ -230,6 +246,7 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }
@@ -237,7 +254,7 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 const insertConversation = `-- name: InsertConversation :one
 INSERT INTO conversations (public_id, kind, created_at, updated_at)
 VALUES (?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at
+RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
 `
 
 type InsertConversationParams struct {
@@ -261,6 +278,10 @@ func (q *Queries) InsertConversation(ctx context.Context, arg InsertConversation
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Name,
+		&i.OwnRole,
+		&i.BaseSnapshot,
+		&i.LeftAt,
 	)
 	return i, err
 }
@@ -295,7 +316,7 @@ INSERT INTO messages (
     updated_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 `
 
 type InsertMessageParams struct {
@@ -337,6 +358,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (M
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }
@@ -372,7 +394,7 @@ func (q *Queries) ListConversationMemberPeerIDs(ctx context.Context, conversatio
 }
 
 const listConversations = `-- name: ListConversations :many
-SELECT id, public_id, kind, created_at, updated_at
+SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, left_at
 FROM conversations
 ORDER BY updated_at DESC, id DESC
 `
@@ -392,6 +414,10 @@ func (q *Queries) ListConversations(ctx context.Context) ([]Conversation, error)
 			&i.Kind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Name,
+			&i.OwnRole,
+			&i.BaseSnapshot,
+			&i.LeftAt,
 		); err != nil {
 			return nil, err
 		}
@@ -515,7 +541,7 @@ func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConve
 }
 
 const listMessages = `-- name: ListMessages :many
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -548,6 +574,7 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]M
 			&i.ErrorMessage,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.IsSystem,
 		); err != nil {
 			return nil, err
 		}
@@ -563,7 +590,7 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]M
 }
 
 const listMessagesBeforeID = `-- name: ListMessagesBeforeID :many
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 FROM messages
 WHERE conversation_id = ? AND id < ?
 ORDER BY id DESC
@@ -597,6 +624,7 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 			&i.ErrorMessage,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.IsSystem,
 		); err != nil {
 			return nil, err
 		}
@@ -609,6 +637,23 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 		return nil, err
 	}
 	return items, nil
+}
+
+const markConversationLeft = `-- name: MarkConversationLeft :exec
+UPDATE conversations
+SET left_at = ?, updated_at = ?
+WHERE id = ?
+`
+
+type MarkConversationLeftParams struct {
+	LeftAt    sql.NullInt64
+	UpdatedAt int64
+	ID        int64
+}
+
+func (q *Queries) MarkConversationLeft(ctx context.Context, arg MarkConversationLeftParams) error {
+	_, err := q.db.ExecContext(ctx, markConversationLeft, arg.LeftAt, arg.UpdatedAt, arg.ID)
+	return err
 }
 
 const touchConversation = `-- name: TouchConversation :exec
@@ -631,7 +676,7 @@ const updateMessageStatus = `-- name: UpdateMessageStatus :one
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
 `
 
 type UpdateMessageStatusParams struct {
@@ -661,6 +706,7 @@ func (q *Queries) UpdateMessageStatus(ctx context.Context, arg UpdateMessageStat
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsSystem,
 	)
 	return i, err
 }

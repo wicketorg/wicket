@@ -45,8 +45,24 @@ func (q *Queries) DeletePeerKeysByPeerID(ctx context.Context, peerID int64) erro
 	return err
 }
 
+const downgradePeerToGroupOnly = `-- name: DowngradePeerToGroupOnly :exec
+UPDATE peers
+SET is_contact = 0, updated_at = ?
+WHERE id = ?
+`
+
+type DowngradePeerToGroupOnlyParams struct {
+	UpdatedAt int64
+	ID        int64
+}
+
+func (q *Queries) DowngradePeerToGroupOnly(ctx context.Context, arg DowngradePeerToGroupOnlyParams) error {
+	_, err := q.db.ExecContext(ctx, downgradePeerToGroupOnly, arg.UpdatedAt, arg.ID)
+	return err
+}
+
 const getPeerByBaseURL = `-- name: GetPeerByBaseURL :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 WHERE base_url = ?
 `
@@ -62,12 +78,16 @@ func (q *Queries) GetPeerByBaseURL(ctx context.Context, baseUrl string) (Peer, e
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
 	)
 	return i, err
 }
 
 const getPeerByID = `-- name: GetPeerByID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 WHERE id = ?
 `
@@ -83,12 +103,16 @@ func (q *Queries) GetPeerByID(ctx context.Context, id int64) (Peer, error) {
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
 	)
 	return i, err
 }
 
 const getPeerByPublicID = `-- name: GetPeerByPublicID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 WHERE public_id = ?
 `
@@ -104,6 +128,10 @@ func (q *Queries) GetPeerByPublicID(ctx context.Context, publicID string) (Peer,
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
 	)
 	return i, err
 }
@@ -135,6 +163,8 @@ SELECT
     p.base_url,
     p.display_name,
     p.supported_suites,
+    p.is_contact,
+    p.key_verified,
     pk.id AS peer_key_id,
     pk.suite_id,
     pk.key_id,
@@ -150,6 +180,8 @@ type GetPeerWithKeyByKeyIDRow struct {
 	BaseUrl         string
 	DisplayName     string
 	SupportedSuites string
+	IsContact       int64
+	KeyVerified     int64
 	PeerKeyID       int64
 	SuiteID         string
 	KeyID           string
@@ -165,12 +197,71 @@ func (q *Queries) GetPeerWithKeyByKeyID(ctx context.Context, keyID string) (GetP
 		&i.BaseUrl,
 		&i.DisplayName,
 		&i.SupportedSuites,
+		&i.IsContact,
+		&i.KeyVerified,
 		&i.PeerKeyID,
 		&i.SuiteID,
 		&i.KeyID,
 		&i.PublicKey,
 	)
 	return i, err
+}
+
+const insertReferencedPeer = `-- name: InsertReferencedPeer :one
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
+VALUES (?, ?, ?, '', 0, 0, ?, ?, ?)
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+`
+
+type InsertReferencedPeerParams struct {
+	PublicID      string
+	BaseUrl       string
+	DisplayName   string
+	ExpectedKeyID string
+	CreatedAt     int64
+	UpdatedAt     int64
+}
+
+func (q *Queries) InsertReferencedPeer(ctx context.Context, arg InsertReferencedPeerParams) (Peer, error) {
+	row := q.db.QueryRowContext(ctx, insertReferencedPeer,
+		arg.PublicID,
+		arg.BaseUrl,
+		arg.DisplayName,
+		arg.ExpectedKeyID,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	var i Peer
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.BaseUrl,
+		&i.DisplayName,
+		&i.SupportedSuites,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
+	)
+	return i, err
+}
+
+const isPeerInAnyGroupConversation = `-- name: IsPeerInAnyGroupConversation :one
+SELECT EXISTS (
+    SELECT 1
+    FROM conversation_members cm
+    JOIN conversations c ON c.id = cm.conversation_id
+    WHERE cm.peer_id = ? AND c.kind = 'group'
+) AS in_group
+`
+
+func (q *Queries) IsPeerInAnyGroupConversation(ctx context.Context, peerID int64) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isPeerInAnyGroupConversation, peerID)
+	var in_group bool
+	err := row.Scan(&in_group)
+	return in_group, err
 }
 
 const listContacts = `-- name: ListContacts :many
@@ -198,6 +289,7 @@ SELECT
         LIMIT 1
     ), '') AS TEXT) AS conversation_id
 FROM peers p
+WHERE p.is_contact = 1
 ORDER BY p.created_at DESC, p.id DESC
 `
 
@@ -284,7 +376,7 @@ func (q *Queries) ListPeerKeysByPeerID(ctx context.Context, peerID int64) ([]Pee
 }
 
 const listPeers = `-- name: ListPeers :many
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
 ORDER BY created_at DESC, id DESC
 `
@@ -306,6 +398,10 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 			&i.SupportedSuites,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.IsContact,
+			&i.KeyVerified,
+			&i.ExpectedKeyID,
+			&i.ConsecutiveFailures,
 		); err != nil {
 			return nil, err
 		}
@@ -321,13 +417,16 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 }
 
 const upsertPeer = `-- name: UpsertPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, 1, 1, '', ?, ?)
 ON CONFLICT (base_url) DO UPDATE SET
     display_name = excluded.display_name,
     supported_suites = excluded.supported_suites,
+    is_contact = 1,
+    key_verified = 1,
+    expected_key_id = '',
     updated_at = excluded.updated_at
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 `
 
 type UpsertPeerParams struct {
@@ -357,6 +456,10 @@ func (q *Queries) UpsertPeer(ctx context.Context, arg UpsertPeerParams) (Peer, e
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
 	)
 	return i, err
 }

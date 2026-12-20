@@ -346,6 +346,9 @@ func (s *Service) DeliverMessage(
 		}
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
 	}
+	if peerKey.KeyVerified == 0 {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
+	}
 	if peerKey.SuiteID != env.GetSuiteId() {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
 	}
@@ -362,6 +365,9 @@ func (s *Service) DeliverMessage(
 			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed message payload"))
 		}
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid message signature"))
+	}
+	if peerKey.IsContact == 0 {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
 	}
 
 	messageID := strings.TrimSpace(deliverReq.GetMessageId())
@@ -390,14 +396,17 @@ func (s *Service) DeliverMessage(
 	var eventID int64
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		// Re-check pinned sender key inside the write transaction so a concurrent
-		// RemoveContact cannot race with message insertion.
-		activeKey, keyErr := q.GetPeerKeyByKeyID(ctx, env.GetKeyId())
+		// Re-check pinned sender key and contact trust state inside the write
+		// transaction so a concurrent RemoveContact cannot race with message insertion.
+		activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
 				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
+		}
+		if activeKey.IsContact == 0 || activeKey.KeyVerified == 0 {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
 		}
 
 		conv, convErr := ensureDMConversationTx(ctx, q, activeKey.PeerID, nowMs)

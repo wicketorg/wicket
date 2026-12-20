@@ -1,0 +1,141 @@
+-- +goose Up
+
+ALTER TABLE peers ADD COLUMN is_contact INTEGER NOT NULL DEFAULT 1 CHECK (is_contact IN (0, 1));
+ALTER TABLE peers ADD COLUMN key_verified INTEGER NOT NULL DEFAULT 1 CHECK (key_verified IN (0, 1));
+ALTER TABLE peers ADD COLUMN expected_key_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE peers ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE conversations ADD COLUMN name TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN own_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE conversations ADD COLUMN base_snapshot BLOB;
+ALTER TABLE conversations ADD COLUMN left_at INTEGER;
+
+ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member'));
+
+ALTER TABLE messages ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1));
+
+CREATE TABLE group_invites (
+    id INTEGER PRIMARY KEY,
+    invite_id TEXT NOT NULL UNIQUE,
+    group_id TEXT NOT NULL,
+    group_name TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL CHECK (direction IN ('incoming', 'outgoing')),
+    inviter_base_url TEXT NOT NULL,
+    inviter_display_name TEXT NOT NULL DEFAULT '',
+    inviter_key_id TEXT NOT NULL,
+    invitee_base_url TEXT NOT NULL,
+    invitee_display_name TEXT NOT NULL DEFAULT '',
+    invitee_key_id TEXT NOT NULL,
+    proof BLOB NOT NULL,
+    snapshot BLOB NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'expired')),
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_group_invites_group_id ON group_invites (group_id);
+CREATE INDEX idx_group_invites_direction_status ON group_invites (direction, status, created_at DESC);
+
+CREATE TABLE group_events (
+    id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    group_id TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN (
+        'MEMBER_JOINED',
+        'MEMBER_REMOVED',
+        'MEMBER_LEFT',
+        'MEMBER_PROMOTED',
+        'ADMIN_STEPPED_DOWN',
+        'GROUP_RENAMED'
+    )),
+    actor_key_id TEXT NOT NULL,
+    target_key_id TEXT NOT NULL DEFAULT '',
+    target_base_url TEXT NOT NULL DEFAULT '',
+    target_display_name TEXT NOT NULL DEFAULT '',
+    group_name TEXT NOT NULL DEFAULT '',
+    successor_key_id TEXT NOT NULL DEFAULT '',
+    invite_id TEXT NOT NULL DEFAULT '',
+    invite_proof BLOB,
+    timestamp_unix_ms INTEGER NOT NULL,
+    received_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_group_events_group_order ON group_events (group_id, timestamp_unix_ms ASC, event_id ASC);
+CREATE UNIQUE INDEX idx_group_events_invite_id ON group_events (group_id, invite_id)
+    WHERE invite_id != '';
+
+CREATE TABLE group_consumed_invites (
+    group_id TEXT NOT NULL,
+    invite_id TEXT NOT NULL,
+    expires_at INTEGER,
+    consumed_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, invite_id)
+);
+
+CREATE TABLE dm_requests (
+    id INTEGER PRIMARY KEY,
+    request_id TEXT NOT NULL UNIQUE,
+    peer_id INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
+    shared_group_id TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK (direction IN ('incoming', 'outgoing')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_dm_requests_peer_direction_status ON dm_requests (peer_id, direction, status);
+CREATE INDEX idx_dm_requests_status_created_at ON dm_requests (status, created_at DESC);
+
+CREATE TABLE message_deliveries (
+    id INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    peer_id INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+    error_message TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    UNIQUE (message_id, peer_id)
+);
+
+CREATE INDEX idx_message_deliveries_peer_id ON message_deliveries (peer_id);
+
+CREATE TABLE control_outbox (
+    id INTEGER PRIMARY KEY,
+    rpc_type TEXT NOT NULL,
+    peer_id INTEGER NOT NULL REFERENCES peers (id) ON DELETE CASCADE,
+    dedupe_key TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL,
+    max_retry_until INTEGER NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (rpc_type, peer_id, dedupe_key)
+);
+
+CREATE INDEX idx_control_outbox_next_attempt_at ON control_outbox (next_attempt_at);
+CREATE INDEX idx_control_outbox_peer_id ON control_outbox (peer_id);
+
+-- +goose Down
+
+DROP TABLE IF EXISTS control_outbox;
+DROP TABLE IF EXISTS message_deliveries;
+DROP TABLE IF EXISTS dm_requests;
+DROP TABLE IF EXISTS group_consumed_invites;
+DROP TABLE IF EXISTS group_events;
+DROP TABLE IF EXISTS group_invites;
+
+DELETE FROM conversations WHERE kind = 'group';
+DELETE FROM peers WHERE is_contact = 0;
+
+ALTER TABLE messages DROP COLUMN is_system;
+ALTER TABLE conversation_members DROP COLUMN role;
+ALTER TABLE conversations DROP COLUMN left_at;
+ALTER TABLE conversations DROP COLUMN base_snapshot;
+ALTER TABLE conversations DROP COLUMN own_role;
+ALTER TABLE conversations DROP COLUMN name;
+ALTER TABLE peers DROP COLUMN consecutive_failures;
+ALTER TABLE peers DROP COLUMN expected_key_id;
+ALTER TABLE peers DROP COLUMN key_verified;
+ALTER TABLE peers DROP COLUMN is_contact;

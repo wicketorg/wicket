@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file wicket/v1/peer.proto.
  */
 export const file_wicket_v1_peer: GenFile = /*@__PURE__*/
-  fileDesc("ChR3aWNrZXQvdjEvcGVlci5wcm90bxIJd2lja2V0LnYxIhUKE0dldFNlcnZlcktleVJlcXVlc3QiPAoUR2V0U2VydmVyS2V5UmVzcG9uc2USEAoIc3VpdGVfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDCKWAQoOU2lnbmVkRW52ZWxvcGUSEAoIc3VpdGVfaWQYASABKAkSDgoGa2V5X2lkGAIgASgJEhYKDnRpbWVzdGFtcF91bml4GAMgASgDEg8KB3BheWxvYWQYBCABKAwSEQoJc2lnbmF0dXJlGAUgASgMEhAKCGF1ZGllbmNlGAYgASgJEhQKDHJlcXVlc3RfaGFzaBgHIAEoDCKMAQoTQWNjZXB0SW52aXRlUmVxdWVzdBINCgV0b2tlbhgBIAEoCRIQCghiYXNlX3VybBgCIAEoCRIUCgxkaXNwbGF5X25hbWUYAyABKAkSEAoIc3VpdGVfaWQYBCABKAkSEgoKcHVibGljX2tleRgFIAEoDBIYChBzdXBwb3J0ZWRfc3VpdGVzGAYgAygJIn4KFEFjY2VwdEludml0ZVJlc3BvbnNlEhAKCGJhc2VfdXJsGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIQCghzdWl0ZV9pZBgDIAEoCRISCgpwdWJsaWNfa2V5GAQgASgMEhgKEHN1cHBvcnRlZF9zdWl0ZXMYBSADKAkiaAoVRGVsaXZlck1lc3NhZ2VSZXF1ZXN0EhIKCm1lc3NhZ2VfaWQYASABKAkSFAoMY29udGVudF90eXBlGAIgASgJEgwKBGJvZHkYAyABKAkSFwoPc2VudF9hdF91bml4X21zGAQgASgDIkkKFkRlbGl2ZXJNZXNzYWdlUmVzcG9uc2USEgoKbWVzc2FnZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDMuwBCgtQZWVyU2VydmljZRJECgxBY2NlcHRJbnZpdGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSRgoORGVsaXZlck1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTwoMR2V0U2VydmVyS2V5Eh4ud2lja2V0LnYxLkdldFNlcnZlcktleVJlcXVlc3QaHy53aWNrZXQudjEuR2V0U2VydmVyS2V5UmVzcG9uc2VCkwEKDWNvbS53aWNrZXQudjFCCVBlZXJQcm90b1ABWjJnaXRodWIuY29tL3dpY2tldG9yZy93aWNrZXQvZ2VuL3dpY2tldC92MTt3aWNrZXR2MaICA1dYWKoCCVdpY2tldC5WMcoCCVdpY2tldFxWMeICFVdpY2tldFxWMVxHUEJNZXRhZGF0YeoCCldpY2tldDo6VjFiBnByb3RvMw");
+  fileDesc("ChR3aWNrZXQvdjEvcGVlci5wcm90bxIJd2lja2V0LnYxIhUKE0dldFNlcnZlcktleVJlcXVlc3QiPAoUR2V0U2VydmVyS2V5UmVzcG9uc2USEAoIc3VpdGVfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDCKWAQoOU2lnbmVkRW52ZWxvcGUSEAoIc3VpdGVfaWQYASABKAkSDgoGa2V5X2lkGAIgASgJEhYKDnRpbWVzdGFtcF91bml4GAMgASgDEg8KB3BheWxvYWQYBCABKAwSEQoJc2lnbmF0dXJlGAUgASgMEhAKCGF1ZGllbmNlGAYgASgJEhQKDHJlcXVlc3RfaGFzaBgHIAEoDCKMAQoTQWNjZXB0SW52aXRlUmVxdWVzdBINCgV0b2tlbhgBIAEoCRIQCghiYXNlX3VybBgCIAEoCRIUCgxkaXNwbGF5X25hbWUYAyABKAkSEAoIc3VpdGVfaWQYBCABKAkSEgoKcHVibGljX2tleRgFIAEoDBIYChBzdXBwb3J0ZWRfc3VpdGVzGAYgAygJIn4KFEFjY2VwdEludml0ZVJlc3BvbnNlEhAKCGJhc2VfdXJsGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIQCghzdWl0ZV9pZBgDIAEoCRISCgpwdWJsaWNfa2V5GAQgASgMEhgKEHN1cHBvcnRlZF9zdWl0ZXMYBSADKAkiaAoVRGVsaXZlck1lc3NhZ2VSZXF1ZXN0EhIKCm1lc3NhZ2VfaWQYASABKAkSFAoMY29udGVudF90eXBlGAIgASgJEgwKBGJvZHkYAyABKAkSFwoPc2VudF9hdF91bml4X21zGAQgASgDIkkKFkRlbGl2ZXJNZXNzYWdlUmVzcG9uc2USEgoKbWVzc2FnZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDIlYKDkdyb3VwTWVtYmVyUmVmEhAKCGJhc2VfdXJsGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIOCgZrZXlfaWQYAyABKAkSDAoEcm9sZRgEIAEoCSLyAQoNR3JvdXBTbmFwc2hvdBIQCghncm91cF9pZBgBIAEoCRISCgpncm91cF9uYW1lGAIgASgJEhsKE3NuYXBzaG90X2F0X3VuaXhfbXMYAyABKAMSEAoIc3VpdGVfaWQYBCABKAkSFQoNc2lnbmVyX2tleV9pZBgFIAEoCRIpCgZyb3N0ZXIYBiADKAsyGS53aWNrZXQudjEuR3JvdXBNZW1iZXJSZWYSGgoSaW5jbHVkZWRfZXZlbnRfaWRzGAcgAygJEhsKE2NvbnN1bWVkX2ludml0ZV9pZHMYCCADKAkSEQoJc2lnbmF0dXJlGAkgASgMIsIBChBHcm91cEludml0ZVByb29mEhEKCWludml0ZV9pZBgBIAEoCRIQCghncm91cF9pZBgCIAEoCRIQCghzdWl0ZV9pZBgDIAEoCRIWCg5pbnZpdGVyX2tleV9pZBgEIAEoCRIYChBpbnZpdGVlX2Jhc2VfdXJsGAUgASgJEhYKDmludml0ZWVfa2V5X2lkGAYgASgJEhoKEmV4cGlyZXNfYXRfdW5peF9tcxgHIAEoAxIRCglzaWduYXR1cmUYCCABKAwiqwEKGURlbGl2ZXJHcm91cEludml0ZVJlcXVlc3QSKgoFcHJvb2YYASABKAsyGy53aWNrZXQudjEuR3JvdXBJbnZpdGVQcm9vZhIYChBpbnZpdGVyX2Jhc2VfdXJsGAIgASgJEhwKFGludml0ZXJfZGlzcGxheV9uYW1lGAMgASgJEioKCHNuYXBzaG90GAQgASgLMhgud2lja2V0LnYxLkdyb3VwU25hcHNob3QiTAoaRGVsaXZlckdyb3VwSW52aXRlUmVzcG9uc2USEQoJaW52aXRlX2lkGAEgASgJEhsKE3JlY2VpdmVkX2F0X3VuaXhfbXMYAiABKAMisQIKGERlbGl2ZXJHcm91cEV2ZW50UmVxdWVzdBIQCghldmVudF9pZBgBIAEoCRIQCghncm91cF9pZBgCIAEoCRISCgpldmVudF90eXBlGAMgASgJEhQKDGFjdG9yX2tleV9pZBgEIAEoCRIVCg10YXJnZXRfa2V5X2lkGAUgASgJEhcKD3RhcmdldF9iYXNlX3VybBgGIAEoCRIbChN0YXJnZXRfZGlzcGxheV9uYW1lGAcgASgJEhIKCmdyb3VwX25hbWUYCCABKAkSGAoQc3VjY2Vzc29yX2tleV9pZBgJIAEoCRIxCgxpbnZpdGVfcHJvb2YYCiABKAsyGy53aWNrZXQudjEuR3JvdXBJbnZpdGVQcm9vZhIZChF0aW1lc3RhbXBfdW5peF9tcxgLIAEoAyJHChlEZWxpdmVyR3JvdXBFdmVudFJlc3BvbnNlEioKCHNuYXBzaG90GAEgASgLMhgud2lja2V0LnYxLkdyb3VwU25hcHNob3QifwoaRGVsaXZlckdyb3VwTWVzc2FnZVJlcXVlc3QSEAoIZ3JvdXBfaWQYASABKAkSEgoKbWVzc2FnZV9pZBgCIAEoCRIUCgxjb250ZW50X3R5cGUYAyABKAkSDAoEYm9keRgEIAEoCRIXCg9zZW50X2F0X3VuaXhfbXMYBSABKAMiTgobRGVsaXZlckdyb3VwTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkSGwoTcmVjZWl2ZWRfYXRfdW5peF9tcxgCIAEoAyKGAQobUmVxdWVzdERpcmVjdE1lc3NhZ2VSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSFwoPc2hhcmVkX2dyb3VwX2lkGAIgASgJEhoKEnJlcXVlc3Rlcl9iYXNlX3VybBgDIAEoCRIeChZyZXF1ZXN0ZXJfZGlzcGxheV9uYW1lGAQgASgJIk8KHFJlcXVlc3REaXJlY3RNZXNzYWdlUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDIkMKG1Jlc3BvbmREaXJlY3RNZXNzYWdlUmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCGFjY2VwdGVkGAIgASgIIk8KHFJlc3BvbmREaXJlY3RNZXNzYWdlUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDMuwECgtQZWVyU2VydmljZRJECgxBY2NlcHRJbnZpdGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSRgoORGVsaXZlck1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTwoMR2V0U2VydmVyS2V5Eh4ud2lja2V0LnYxLkdldFNlcnZlcktleVJlcXVlc3QaHy53aWNrZXQudjEuR2V0U2VydmVyS2V5UmVzcG9uc2USSgoSRGVsaXZlckdyb3VwSW52aXRlEhkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlGhkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlEkkKEURlbGl2ZXJHcm91cEV2ZW50Ehkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlGhkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlEksKE0RlbGl2ZXJHcm91cE1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTAoUUmVxdWVzdERpcmVjdE1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTAoUUmVzcG9uZERpcmVjdE1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGVCkwEKDWNvbS53aWNrZXQudjFCCVBlZXJQcm90b1ABWjJnaXRodWIuY29tL3dpY2tldG9yZy93aWNrZXQvZ2VuL3dpY2tldC92MTt3aWNrZXR2MaICA1dYWKoCCVdpY2tldC5WMcoCCVdpY2tldFxWMeICFVdpY2tldFxWMVxHUEJNZXRhZGF0YeoCCldpY2tldDo6VjFiBnByb3RvMw");
 
 /**
  * @generated from message wicket.v1.GetServerKeyRequest
@@ -232,6 +232,456 @@ export const DeliverMessageResponseSchema: GenMessage<DeliverMessageResponse> = 
   messageDesc(file_wicket_v1_peer, 6);
 
 /**
+ * @generated from message wicket.v1.GroupMemberRef
+ */
+export type GroupMemberRef = Message<"wicket.v1.GroupMemberRef"> & {
+  /**
+   * @generated from field: string base_url = 1;
+   */
+  baseUrl: string;
+
+  /**
+   * @generated from field: string display_name = 2;
+   */
+  displayName: string;
+
+  /**
+   * @generated from field: string key_id = 3;
+   */
+  keyId: string;
+
+  /**
+   * "admin" | "member"
+   *
+   * @generated from field: string role = 4;
+   */
+  role: string;
+};
+
+/**
+ * Describes the message wicket.v1.GroupMemberRef.
+ * Use `create(GroupMemberRefSchema)` to create a new message.
+ */
+export const GroupMemberRefSchema: GenMessage<GroupMemberRef> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 7);
+
+/**
+ * @generated from message wicket.v1.GroupSnapshot
+ */
+export type GroupSnapshot = Message<"wicket.v1.GroupSnapshot"> & {
+  /**
+   * @generated from field: string group_id = 1;
+   */
+  groupId: string;
+
+  /**
+   * @generated from field: string group_name = 2;
+   */
+  groupName: string;
+
+  /**
+   * @generated from field: int64 snapshot_at_unix_ms = 3;
+   */
+  snapshotAtUnixMs: bigint;
+
+  /**
+   * @generated from field: string suite_id = 4;
+   */
+  suiteId: string;
+
+  /**
+   * @generated from field: string signer_key_id = 5;
+   */
+  signerKeyId: string;
+
+  /**
+   * @generated from field: repeated wicket.v1.GroupMemberRef roster = 6;
+   */
+  roster: GroupMemberRef[];
+
+  /**
+   * @generated from field: repeated string included_event_ids = 7;
+   */
+  includedEventIds: string[];
+
+  /**
+   * unexpired consumed invite IDs
+   *
+   * @generated from field: repeated string consumed_invite_ids = 8;
+   */
+  consumedInviteIds: string[];
+
+  /**
+   * domain-separated admin signature over canonical snapshot fields
+   *
+   * @generated from field: bytes signature = 9;
+   */
+  signature: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.GroupSnapshot.
+ * Use `create(GroupSnapshotSchema)` to create a new message.
+ */
+export const GroupSnapshotSchema: GenMessage<GroupSnapshot> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 8);
+
+/**
+ * @generated from message wicket.v1.GroupInviteProof
+ */
+export type GroupInviteProof = Message<"wicket.v1.GroupInviteProof"> & {
+  /**
+   * @generated from field: string invite_id = 1;
+   */
+  inviteId: string;
+
+  /**
+   * @generated from field: string group_id = 2;
+   */
+  groupId: string;
+
+  /**
+   * @generated from field: string suite_id = 3;
+   */
+  suiteId: string;
+
+  /**
+   * @generated from field: string inviter_key_id = 4;
+   */
+  inviterKeyId: string;
+
+  /**
+   * @generated from field: string invitee_base_url = 5;
+   */
+  inviteeBaseUrl: string;
+
+  /**
+   * @generated from field: string invitee_key_id = 6;
+   */
+  inviteeKeyId: string;
+
+  /**
+   * @generated from field: int64 expires_at_unix_ms = 7;
+   */
+  expiresAtUnixMs: bigint;
+
+  /**
+   * domain-separated admin signature over canonical proof fields
+   *
+   * @generated from field: bytes signature = 8;
+   */
+  signature: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.GroupInviteProof.
+ * Use `create(GroupInviteProofSchema)` to create a new message.
+ */
+export const GroupInviteProofSchema: GenMessage<GroupInviteProof> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 9);
+
+/**
+ * @generated from message wicket.v1.DeliverGroupInviteRequest
+ */
+export type DeliverGroupInviteRequest = Message<"wicket.v1.DeliverGroupInviteRequest"> & {
+  /**
+   * @generated from field: wicket.v1.GroupInviteProof proof = 1;
+   */
+  proof?: GroupInviteProof | undefined;
+
+  /**
+   * @generated from field: string inviter_base_url = 2;
+   */
+  inviterBaseUrl: string;
+
+  /**
+   * @generated from field: string inviter_display_name = 3;
+   */
+  inviterDisplayName: string;
+
+  /**
+   * @generated from field: wicket.v1.GroupSnapshot snapshot = 4;
+   */
+  snapshot?: GroupSnapshot | undefined;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverGroupInviteRequest.
+ * Use `create(DeliverGroupInviteRequestSchema)` to create a new message.
+ */
+export const DeliverGroupInviteRequestSchema: GenMessage<DeliverGroupInviteRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 10);
+
+/**
+ * @generated from message wicket.v1.DeliverGroupInviteResponse
+ */
+export type DeliverGroupInviteResponse = Message<"wicket.v1.DeliverGroupInviteResponse"> & {
+  /**
+   * @generated from field: string invite_id = 1;
+   */
+  inviteId: string;
+
+  /**
+   * @generated from field: int64 received_at_unix_ms = 2;
+   */
+  receivedAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverGroupInviteResponse.
+ * Use `create(DeliverGroupInviteResponseSchema)` to create a new message.
+ */
+export const DeliverGroupInviteResponseSchema: GenMessage<DeliverGroupInviteResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 11);
+
+/**
+ * @generated from message wicket.v1.DeliverGroupEventRequest
+ */
+export type DeliverGroupEventRequest = Message<"wicket.v1.DeliverGroupEventRequest"> & {
+  /**
+   * @generated from field: string event_id = 1;
+   */
+  eventId: string;
+
+  /**
+   * @generated from field: string group_id = 2;
+   */
+  groupId: string;
+
+  /**
+   * MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED
+   *
+   * @generated from field: string event_type = 3;
+   */
+  eventType: string;
+
+  /**
+   * @generated from field: string actor_key_id = 4;
+   */
+  actorKeyId: string;
+
+  /**
+   * @generated from field: string target_key_id = 5;
+   */
+  targetKeyId: string;
+
+  /**
+   * @generated from field: string target_base_url = 6;
+   */
+  targetBaseUrl: string;
+
+  /**
+   * @generated from field: string target_display_name = 7;
+   */
+  targetDisplayName: string;
+
+  /**
+   * @generated from field: string group_name = 8;
+   */
+  groupName: string;
+
+  /**
+   * @generated from field: string successor_key_id = 9;
+   */
+  successorKeyId: string;
+
+  /**
+   * required for MEMBER_JOINED
+   *
+   * @generated from field: wicket.v1.GroupInviteProof invite_proof = 10;
+   */
+  inviteProof?: GroupInviteProof | undefined;
+
+  /**
+   * @generated from field: int64 timestamp_unix_ms = 11;
+   */
+  timestampUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverGroupEventRequest.
+ * Use `create(DeliverGroupEventRequestSchema)` to create a new message.
+ */
+export const DeliverGroupEventRequestSchema: GenMessage<DeliverGroupEventRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 12);
+
+/**
+ * @generated from message wicket.v1.DeliverGroupEventResponse
+ */
+export type DeliverGroupEventResponse = Message<"wicket.v1.DeliverGroupEventResponse"> & {
+  /**
+   * Optional: populated by an admin (such as the inviter) to reconcile join-time races.
+   *
+   * @generated from field: wicket.v1.GroupSnapshot snapshot = 1;
+   */
+  snapshot?: GroupSnapshot | undefined;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverGroupEventResponse.
+ * Use `create(DeliverGroupEventResponseSchema)` to create a new message.
+ */
+export const DeliverGroupEventResponseSchema: GenMessage<DeliverGroupEventResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 13);
+
+/**
+ * @generated from message wicket.v1.DeliverGroupMessageRequest
+ */
+export type DeliverGroupMessageRequest = Message<"wicket.v1.DeliverGroupMessageRequest"> & {
+  /**
+   * @generated from field: string group_id = 1;
+   */
+  groupId: string;
+
+  /**
+   * @generated from field: string message_id = 2;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: string content_type = 3;
+   */
+  contentType: string;
+
+  /**
+   * @generated from field: string body = 4;
+   */
+  body: string;
+
+  /**
+   * @generated from field: int64 sent_at_unix_ms = 5;
+   */
+  sentAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverGroupMessageRequest.
+ * Use `create(DeliverGroupMessageRequestSchema)` to create a new message.
+ */
+export const DeliverGroupMessageRequestSchema: GenMessage<DeliverGroupMessageRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 14);
+
+/**
+ * @generated from message wicket.v1.DeliverGroupMessageResponse
+ */
+export type DeliverGroupMessageResponse = Message<"wicket.v1.DeliverGroupMessageResponse"> & {
+  /**
+   * @generated from field: string message_id = 1;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: int64 received_at_unix_ms = 2;
+   */
+  receivedAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverGroupMessageResponse.
+ * Use `create(DeliverGroupMessageResponseSchema)` to create a new message.
+ */
+export const DeliverGroupMessageResponseSchema: GenMessage<DeliverGroupMessageResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 15);
+
+/**
+ * @generated from message wicket.v1.RequestDirectMessageRequest
+ */
+export type RequestDirectMessageRequest = Message<"wicket.v1.RequestDirectMessageRequest"> & {
+  /**
+   * @generated from field: string request_id = 1;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: string shared_group_id = 2;
+   */
+  sharedGroupId: string;
+
+  /**
+   * @generated from field: string requester_base_url = 3;
+   */
+  requesterBaseUrl: string;
+
+  /**
+   * @generated from field: string requester_display_name = 4;
+   */
+  requesterDisplayName: string;
+};
+
+/**
+ * Describes the message wicket.v1.RequestDirectMessageRequest.
+ * Use `create(RequestDirectMessageRequestSchema)` to create a new message.
+ */
+export const RequestDirectMessageRequestSchema: GenMessage<RequestDirectMessageRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 16);
+
+/**
+ * @generated from message wicket.v1.RequestDirectMessageResponse
+ */
+export type RequestDirectMessageResponse = Message<"wicket.v1.RequestDirectMessageResponse"> & {
+  /**
+   * @generated from field: string request_id = 1;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: int64 received_at_unix_ms = 2;
+   */
+  receivedAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.RequestDirectMessageResponse.
+ * Use `create(RequestDirectMessageResponseSchema)` to create a new message.
+ */
+export const RequestDirectMessageResponseSchema: GenMessage<RequestDirectMessageResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 17);
+
+/**
+ * @generated from message wicket.v1.RespondDirectMessageRequest
+ */
+export type RespondDirectMessageRequest = Message<"wicket.v1.RespondDirectMessageRequest"> & {
+  /**
+   * @generated from field: string request_id = 1;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: bool accepted = 2;
+   */
+  accepted: boolean;
+};
+
+/**
+ * Describes the message wicket.v1.RespondDirectMessageRequest.
+ * Use `create(RespondDirectMessageRequestSchema)` to create a new message.
+ */
+export const RespondDirectMessageRequestSchema: GenMessage<RespondDirectMessageRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 18);
+
+/**
+ * @generated from message wicket.v1.RespondDirectMessageResponse
+ */
+export type RespondDirectMessageResponse = Message<"wicket.v1.RespondDirectMessageResponse"> & {
+  /**
+   * @generated from field: string request_id = 1;
+   */
+  requestId: string;
+
+  /**
+   * @generated from field: int64 received_at_unix_ms = 2;
+   */
+  receivedAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.RespondDirectMessageResponse.
+ * Use `create(RespondDirectMessageResponseSchema)` to create a new message.
+ */
+export const RespondDirectMessageResponseSchema: GenMessage<RespondDirectMessageResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 19);
+
+/**
  * @generated from service wicket.v1.PeerService
  */
 export const PeerService: GenService<{
@@ -260,6 +710,46 @@ export const PeerService: GenService<{
     methodKind: "unary";
     input: typeof GetServerKeyRequestSchema;
     output: typeof GetServerKeyResponseSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.DeliverGroupInvite
+   */
+  deliverGroupInvite: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.DeliverGroupEvent
+   */
+  deliverGroupEvent: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.DeliverGroupMessage
+   */
+  deliverGroupMessage: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.RequestDirectMessage
+   */
+  requestDirectMessage: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.RespondDirectMessage
+   */
+  respondDirectMessage: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_wicket_v1_peer, 0);

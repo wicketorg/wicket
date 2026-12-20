@@ -13,6 +13,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/pressly/goose/v3"
+
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -816,5 +818,218 @@ func TestAuthTokenExpiryAndConsumption(t *testing.T) {
 	}
 	if rows != 0 {
 		t.Fatalf("ConsumeAuthToken(second) affected %d rows, want 0", rows)
+	}
+}
+
+func TestMigration00002GroupChatUpDownUp(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+
+	subFS, err := fs.Sub(migrationsFS, "migrations")
+	if err != nil {
+		t.Fatalf("fs.Sub(migrations): %v", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, st.writer, subFS)
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+
+	assertTableExists := func(table string, want bool) {
+		t.Helper()
+		var name string
+		qErr := st.writer.QueryRowContext(
+			ctx,
+			"SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+			table,
+		).Scan(&name)
+		got := qErr == nil
+		if qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+			t.Fatalf("query sqlite_master for %s: %v", table, qErr)
+		}
+		if got != want {
+			t.Fatalf("table %s exists = %v, want %v", table, got, want)
+		}
+	}
+
+	assertColumnExists := func(table, col string, want bool) {
+		t.Helper()
+		rows, qErr := st.writer.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		if qErr != nil {
+			t.Fatalf("PRAGMA table_info(%s): %v", table, qErr)
+		}
+		defer func() { _ = rows.Close() }()
+		var found bool
+		for rows.Next() {
+			var (
+				cid       int
+				name      string
+				colType   string
+				notNull   int
+				dfltValue sql.NullString
+				pk        int
+			)
+			if scanErr := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); scanErr != nil {
+				t.Fatalf("scan table_info(%s): %v", table, scanErr)
+			}
+			if name == col {
+				found = true
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			t.Fatalf("rows table_info(%s): %v", table, rowsErr)
+		}
+		if found != want {
+			t.Fatalf("column %s.%s exists = %v, want %v", table, col, found, want)
+		}
+	}
+
+	newTables := []string{
+		"group_invites",
+		"group_events",
+		"group_consumed_invites",
+		"dm_requests",
+		"message_deliveries",
+		"control_outbox",
+	}
+	newCols := [][2]string{
+		{"peers", "is_contact"},
+		{"peers", "key_verified"},
+		{"peers", "expected_key_id"},
+		{"peers", "consecutive_failures"},
+		{"conversations", "name"},
+		{"conversations", "own_role"},
+		{"conversations", "base_snapshot"},
+		{"conversations", "left_at"},
+		{"conversation_members", "role"},
+		{"messages", "is_system"},
+	}
+
+	// Verify 00002 is applied after Open.
+	for _, tbl := range newTables {
+		assertTableExists(tbl, true)
+	}
+	for _, tc := range newCols {
+		assertColumnExists(tc[0], tc[1], true)
+	}
+
+	// Seed a 1-on-1 contact, a group-only peer (is_contact = 0), and a group
+	// conversation before migrating down to verify the rollback guarantee:
+	// down-migrating removes group-only peers and group conversations while
+	// preserving 1-on-1 contacts.
+	now := time.Now().UnixMilli()
+	if _, err = st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+		PublicID:        uuid.NewV7().String(),
+		BaseUrl:         "https://contact.example.com",
+		DisplayName:     "Contact",
+		SupportedSuites: "mldsa65-ed25519-v1",
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}); err != nil {
+		t.Fatalf("insert contact peer: %v", err)
+	}
+	groupOnlyPeer, err := st.Writer().InsertReferencedPeer(ctx, sqlcgen.InsertReferencedPeerParams{
+		PublicID:      uuid.NewV7().String(),
+		BaseUrl:       "https://group-only.example.com",
+		DisplayName:   "GroupOnly",
+		ExpectedKeyID: "group-only-key",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	})
+	if err != nil {
+		t.Fatalf("insert group-only peer: %v", err)
+	}
+	groupConv, err := st.Writer().InsertConversation(ctx, sqlcgen.InsertConversationParams{
+		PublicID:  uuid.NewV7().String(),
+		Kind:      "group",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("insert group conversation: %v", err)
+	}
+	if err = st.Writer().InsertConversationMember(ctx, sqlcgen.InsertConversationMemberParams{
+		ConversationID: groupConv.ID,
+		PeerID:         groupOnlyPeer.ID,
+		CreatedAt:      now,
+	}); err != nil {
+		t.Fatalf("insert group member: %v", err)
+	}
+
+	// Migrate down one version (00002 -> 00001).
+	if _, err = provider.Down(ctx); err != nil {
+		t.Fatalf("goose Down(00002): %v", err)
+	}
+	ver, err := provider.GetDBVersion(ctx)
+	if err != nil {
+		t.Fatalf("GetDBVersion after Down: %v", err)
+	}
+	if ver != 1 {
+		t.Fatalf("DB version after Down = %d, want 1", ver)
+	}
+	for _, tbl := range newTables {
+		assertTableExists(tbl, false)
+	}
+	for _, tc := range newCols {
+		assertColumnExists(tc[0], tc[1], false)
+	}
+
+	// Verify down-migration removed group-only peers and group conversations,
+	// while preserving 1-on-1 contacts.
+	var remainingPeers int
+	if err = st.writer.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers WHERE base_url = 'https://group-only.example.com'").Scan(&remainingPeers); err != nil {
+		t.Fatalf("count group-only peers after Down: %v", err)
+	}
+	if remainingPeers != 0 {
+		t.Fatalf("group-only peers after Down = %d, want 0", remainingPeers)
+	}
+	var remainingContacts int
+	if err = st.writer.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers WHERE base_url = 'https://contact.example.com'").Scan(&remainingContacts); err != nil {
+		t.Fatalf("count contact peers after Down: %v", err)
+	}
+	if remainingContacts != 1 {
+		t.Fatalf("contact peers after Down = %d, want 1", remainingContacts)
+	}
+	var remainingGroups int
+	if err = st.writer.QueryRowContext(ctx, "SELECT COUNT(*) FROM conversations WHERE kind = 'group'").Scan(&remainingGroups); err != nil {
+		t.Fatalf("count group conversations after Down: %v", err)
+	}
+	if remainingGroups != 0 {
+		t.Fatalf("group conversations after Down = %d, want 0", remainingGroups)
+	}
+
+	// Seed a v1 peer before migrating back up to verify defaults on existing rows.
+	if _, err = st.writer.ExecContext(
+		ctx,
+		`INSERT INTO peers (public_id, base_url, display_name, supported_suites, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		uuid.NewV7().String(), "https://legacy.example.com", "Legacy", "mldsa65-ed25519-v1", now, now,
+	); err != nil {
+		t.Fatalf("insert v1 peer: %v", err)
+	}
+
+	// Migrate back up to 00002.
+	if _, err = provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up(00002): %v", err)
+	}
+	ver, err = provider.GetDBVersion(ctx)
+	if err != nil {
+		t.Fatalf("GetDBVersion after re-Up: %v", err)
+	}
+	if ver != 2 {
+		t.Fatalf("DB version after re-Up = %d, want 2", ver)
+	}
+	for _, tbl := range newTables {
+		assertTableExists(tbl, true)
+	}
+	for _, tc := range newCols {
+		assertColumnExists(tc[0], tc[1], true)
+	}
+
+	legacyPeer, err := st.Reader().GetPeerByBaseURL(ctx, "https://legacy.example.com")
+	if err != nil {
+		t.Fatalf("GetPeerByBaseURL(legacy): %v", err)
+	}
+	if legacyPeer.IsContact != 1 || legacyPeer.KeyVerified != 1 || legacyPeer.ExpectedKeyID != "" || legacyPeer.ConsecutiveFailures != 0 {
+		t.Fatalf("unexpected defaults on migrated peer: %+v", legacyPeer)
 	}
 }
