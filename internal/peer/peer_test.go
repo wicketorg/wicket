@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -185,25 +185,25 @@ type peerHandlerAdapter struct {
 
 func (a *peerHandlerAdapter) AcceptInvite(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
 	resp, err := a.svc.AcceptInvite(ctx, req)
 	if err == nil && a.requestHash != nil {
-		resp.Msg.RequestHash = a.requestHash
+		resp.RequestHash = a.requestHash
 	}
 	if err == nil && a.audience != "" {
-		resp.Msg.Audience = a.audience
+		resp.Audience = a.audience
 	}
 	return resp, err
 }
 
 func (a *peerHandlerAdapter) GetServerKey(
 	ctx context.Context,
-	req *connect.Request[wicketv1.GetServerKeyRequest],
-) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	req *wicketv1.GetServerKeyRequest,
+) (*wicketv1.GetServerKeyResponse, error) {
 	resp, err := a.svc.GetServerKey(ctx, req)
 	if err == nil && a.servedSuiteID != "" {
-		resp.Msg.SuiteId = a.servedSuiteID
+		resp.SuiteId = a.servedSuiteID
 	}
 	return resp, err
 }
@@ -337,13 +337,13 @@ func TestTwoInstanceInviteLifecycleAndContactManagement(t *testing.T) {
 	bob := newPeerInstance(t, "Bob", 20002, clock, netw)
 
 	// 1. Alice creates an invite.
-	createResp, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	createResp, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: "Bob's phone",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
-	inv := createResp.Msg.GetInvite()
+	inv := createResp.GetInvite()
 	if inv.GetLabel() != "Bob's phone" {
 		t.Fatalf("invite label = %q, want %q", inv.GetLabel(), "Bob's phone")
 	}
@@ -353,7 +353,7 @@ func TestTwoInstanceInviteLifecycleAndContactManagement(t *testing.T) {
 	}
 
 	// Verify only SHA-256 hash is persisted in invites.
-	parsedInv, err := peercrypto.ParseInvite(createResp.Msg.GetInviteUrl())
+	parsedInv, err := peercrypto.ParseInvite(createResp.GetInviteUrl())
 	if err != nil {
 		t.Fatalf("ParseInvite: %v", err)
 	}
@@ -367,58 +367,58 @@ func TestTwoInstanceInviteLifecycleAndContactManagement(t *testing.T) {
 	}
 
 	// 2. Alice sees the pending invite in ListInvites.
-	listInvResp, err := alice.svc.ListInvites(t.Context(), connect.NewRequest(&wicketv1.ListInvitesRequest{}))
+	listInvResp, err := alice.svc.ListInvites(t.Context(), &wicketv1.ListInvitesRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListInvites: %v", err)
 	}
-	if len(listInvResp.Msg.GetInvites()) != 1 || listInvResp.Msg.GetInvites()[0].GetId() != inv.GetId() {
-		t.Fatalf("unexpected pending invites: %v", listInvResp.Msg.GetInvites())
+	if len(listInvResp.GetInvites()) != 1 || listInvResp.GetInvites()[0].GetId() != inv.GetId() {
+		t.Fatalf("unexpected pending invites: %v", listInvResp.GetInvites())
 	}
 
 	// 3. Bob redeems Alice's invite URL.
-	redeemResp, err := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: createResp.Msg.GetInviteUrl(),
-	}))
+	redeemResp, err := bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: createResp.GetInviteUrl(),
+	})
 	if err != nil {
 		t.Fatalf("Bob.RedeemInvite: %v", err)
 	}
-	if redeemResp.Msg.GetConversationId() == "" {
+	if redeemResp.GetConversationId() == "" {
 		t.Fatal("expected non-empty conversation_id from RedeemInvite")
 	}
-	aliceContactOnBob := redeemResp.Msg.GetContact()
+	aliceContactOnBob := redeemResp.GetContact()
 	if aliceContactOnBob.GetDisplayName() != "Alice" ||
 		aliceContactOnBob.GetBaseUrl() != alice.server.URL ||
 		aliceContactOnBob.GetKeyId() != alice.key.KeyID ||
-		aliceContactOnBob.GetConversationId() != redeemResp.Msg.GetConversationId() {
+		aliceContactOnBob.GetConversationId() != redeemResp.GetConversationId() {
 		t.Fatalf("unexpected Alice contact on Bob: %+v", aliceContactOnBob)
 	}
 
 	// 4. Invite is consumed and no longer listed.
-	listInvAfter, err := alice.svc.ListInvites(t.Context(), connect.NewRequest(&wicketv1.ListInvitesRequest{}))
+	listInvAfter, err := alice.svc.ListInvites(t.Context(), &wicketv1.ListInvitesRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListInvites after redeem: %v", err)
 	}
-	if len(listInvAfter.Msg.GetInvites()) != 0 {
-		t.Fatalf("expected 0 pending invites after redemption, got %d", len(listInvAfter.Msg.GetInvites()))
+	if len(listInvAfter.GetInvites()) != 0 {
+		t.Fatalf("expected 0 pending invites after redemption, got %d", len(listInvAfter.GetInvites()))
 	}
 
 	// 5. Re-using the consumed invite fails cleanly.
-	_, err = bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: createResp.Msg.GetInviteUrl(),
-	}))
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: createResp.GetInviteUrl(),
+	})
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("re-redeem err code = %v (%v), want FailedPrecondition", connect.CodeOf(err), err)
 	}
 
 	// 6. Both Alice and Bob see each other in ListContacts with eager DM conversations.
-	aliceContacts, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	aliceContacts, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListContacts: %v", err)
 	}
-	if len(aliceContacts.Msg.GetContacts()) != 1 {
-		t.Fatalf("Alice contacts = %d, want 1", len(aliceContacts.Msg.GetContacts()))
+	if len(aliceContacts.GetContacts()) != 1 {
+		t.Fatalf("Alice contacts = %d, want 1", len(aliceContacts.GetContacts()))
 	}
-	bobContactOnAlice := aliceContacts.Msg.GetContacts()[0]
+	bobContactOnAlice := aliceContacts.GetContacts()[0]
 	if bobContactOnAlice.GetDisplayName() != "Bob" ||
 		bobContactOnAlice.GetBaseUrl() != bob.server.URL ||
 		bobContactOnAlice.GetKeyId() != bob.key.KeyID ||
@@ -431,19 +431,19 @@ func TestTwoInstanceInviteLifecycleAndContactManagement(t *testing.T) {
 	assertLastEventIsContactAdded(t, bob, aliceContactOnBob.GetId())
 
 	// 8. Bob removes Alice as a contact.
-	if _, removeErr := bob.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+	if _, removeErr := bob.svc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
 		Id: aliceContactOnBob.GetId(),
-	})); removeErr != nil {
+	}); removeErr != nil {
 		t.Fatalf("Bob.RemoveContact: %v", removeErr)
 	}
 
 	// Bob's contacts, peer_keys, and DM conversation are all deleted.
-	bobContactsAfter, err := bob.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	bobContactsAfter, err := bob.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("Bob.ListContacts after remove: %v", err)
 	}
-	if len(bobContactsAfter.Msg.GetContacts()) != 0 {
-		t.Fatalf("Bob contacts after remove = %d, want 0", len(bobContactsAfter.Msg.GetContacts()))
+	if len(bobContactsAfter.GetContacts()) != 0 {
+		t.Fatalf("Bob contacts after remove = %d, want 0", len(bobContactsAfter.GetContacts()))
 	}
 	if _, keyErr := bob.store.Reader().GetPeerKeyByKeyID(t.Context(), alice.key.KeyID); !errors.Is(keyErr, sql.ErrNoRows) {
 		t.Fatalf("expected Alice's peer_key deleted on Bob, got err = %v", keyErr)
@@ -473,43 +473,43 @@ func TestTwoInstanceInviteLifecycleAndContactManagement(t *testing.T) {
 	}
 
 	// Alice still has Bob (no remote notification on RemoveContact).
-	aliceContactsStill, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	aliceContactsStill, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListContacts: %v", err)
 	}
-	if len(aliceContactsStill.Msg.GetContacts()) != 1 {
-		t.Fatalf("Alice should still have 1 contact, got %d", len(aliceContactsStill.Msg.GetContacts()))
+	if len(aliceContactsStill.GetContacts()) != 1 {
+		t.Fatalf("Alice should still have 1 contact, got %d", len(aliceContactsStill.GetContacts()))
 	}
 
 	// 9. Re-linking after RemoveContact using the raw invite code.
-	createResp2, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{
+	createResp2, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{
 		Label: "Re-link",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite #2: %v", err)
 	}
 
-	relinkResp, err := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: createResp2.Msg.GetInviteCode(),
-	}))
+	relinkResp, err := bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: createResp2.GetInviteCode(),
+	})
 	if err != nil {
 		t.Fatalf("Bob.RedeemInvite (re-link raw code): %v", err)
 	}
-	if relinkResp.Msg.GetConversationId() == "" {
+	if relinkResp.GetConversationId() == "" {
 		t.Fatal("expected non-empty conversation_id on re-link")
 	}
 
 	// Alice reuses her existing DM conversation with Bob rather than duplicating it.
-	aliceContactsRelinked, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	aliceContactsRelinked, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListContacts after relink: %v", err)
 	}
-	if len(aliceContactsRelinked.Msg.GetContacts()) != 1 {
-		t.Fatalf("Alice contacts after relink = %d, want 1", len(aliceContactsRelinked.Msg.GetContacts()))
+	if len(aliceContactsRelinked.GetContacts()) != 1 {
+		t.Fatalf("Alice contacts after relink = %d, want 1", len(aliceContactsRelinked.GetContacts()))
 	}
-	if aliceContactsRelinked.Msg.GetContacts()[0].GetConversationId() != bobContactOnAlice.GetConversationId() {
+	if aliceContactsRelinked.GetContacts()[0].GetConversationId() != bobContactOnAlice.GetConversationId() {
 		t.Fatalf("Alice DM conversation changed on relink: got %q, want %q",
-			aliceContactsRelinked.Msg.GetContacts()[0].GetConversationId(),
+			aliceContactsRelinked.GetContacts()[0].GetConversationId(),
 			bobContactOnAlice.GetConversationId(),
 		)
 	}
@@ -524,48 +524,48 @@ func TestInviteFailureCases(t *testing.T) {
 	bob := newPeerInstance(t, "Bob", 20012, clock, netw)
 
 	// 1. Invalid invite format.
-	_, err := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
+	_, err := bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
 		Invite: "not-a-valid-invite",
-	}))
+	})
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("invalid invite code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 
 	// 2. Self-invite rejection (URL and raw code).
-	bobInv, err := bob.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	bobInv, err := bob.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{})
 	if err != nil {
 		t.Fatalf("Bob.CreateInvite: %v", err)
 	}
-	_, err = bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: bobInv.Msg.GetInviteUrl(),
-	}))
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: bobInv.GetInviteUrl(),
+	})
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("self-invite code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 
 	// 3. Revoked invite.
-	revokedInv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{Label: "Revoke me"}))
+	revokedInv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{Label: "Revoke me"})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
-	if _, revokeErr := alice.svc.RevokeInvite(t.Context(), connect.NewRequest(&wicketv1.RevokeInviteRequest{
-		Id: revokedInv.Msg.GetInvite().GetId(),
-	})); revokeErr != nil {
+	if _, revokeErr := alice.svc.RevokeInvite(t.Context(), &wicketv1.RevokeInviteRequest{
+		Id: revokedInv.GetInvite().GetId(),
+	}); revokeErr != nil {
 		t.Fatalf("Alice.RevokeInvite: %v", revokeErr)
 	}
-	_, err = bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: revokedInv.Msg.GetInviteUrl(),
-	}))
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: revokedInv.GetInviteUrl(),
+	})
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("revoked invite code = %v (%v), want FailedPrecondition", connect.CodeOf(err), err)
 	}
 
 	// 4. Fingerprint mismatch.
-	validInv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	validInv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
-	parsed, err := peercrypto.ParseInvite(validInv.Msg.GetInviteUrl())
+	parsed, err := peercrypto.ParseInvite(validInv.GetInviteUrl())
 	if err != nil {
 		t.Fatalf("ParseInvite: %v", err)
 	}
@@ -574,9 +574,9 @@ func TestInviteFailureCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FormatInviteURL: %v", err)
 	}
-	_, err = bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
 		Invite: tamperedURL,
-	}))
+	})
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("fingerprint mismatch code = %v (%v), want PermissionDenied", connect.CodeOf(err), err)
 	}
@@ -584,30 +584,30 @@ func TestInviteFailureCases(t *testing.T) {
 		t.Fatalf("expected plain-English fingerprint error, got %q", err.Error())
 	}
 	// Verify Bob did not persist Alice after fingerprint mismatch.
-	bobContacts, err := bob.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	bobContacts, err := bob.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("Bob.ListContacts: %v", err)
 	}
-	if len(bobContacts.Msg.GetContacts()) != 0 {
-		t.Fatalf("expected 0 contacts on Bob after fingerprint mismatch, got %d", len(bobContacts.Msg.GetContacts()))
+	if len(bobContacts.GetContacts()) != 0 {
+		t.Fatalf("expected 0 contacts on Bob after fingerprint mismatch, got %d", len(bobContacts.GetContacts()))
 	}
 
 	// 5. Expired invite.
-	expInv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{Label: "Expiring"}))
+	expInv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{Label: "Expiring"})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
 	clock.Advance(24*time.Hour + time.Second)
-	pending, err := alice.svc.ListInvites(t.Context(), connect.NewRequest(&wicketv1.ListInvitesRequest{}))
+	pending, err := alice.svc.ListInvites(t.Context(), &wicketv1.ListInvitesRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListInvites: %v", err)
 	}
-	if len(pending.Msg.GetInvites()) != 0 {
-		t.Fatalf("expected 0 pending invites after expiry, got %d", len(pending.Msg.GetInvites()))
+	if len(pending.GetInvites()) != 0 {
+		t.Fatalf("expected 0 pending invites after expiry, got %d", len(pending.GetInvites()))
 	}
-	_, err = bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: expInv.Msg.GetInviteUrl(),
-	}))
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: expInv.GetInviteUrl(),
+	})
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("expired invite code = %v (%v), want FailedPrecondition", connect.CodeOf(err), err)
 	}
@@ -617,9 +617,9 @@ func TestInviteFailureCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FormatInviteURL: %v", err)
 	}
-	_, err = bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
 		Invite: unreachableURL,
-	}))
+	})
 	if connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Fatalf("unreachable peer code = %v (%v), want Unavailable", connect.CodeOf(err), err)
 	}
@@ -646,7 +646,7 @@ func TestInviteFailureCases(t *testing.T) {
 		t.Fatalf("SignMessage: %v", err)
 	}
 	signedReq.Signature[len(signedReq.Signature)-1] ^= 0xff
-	_, err = alice.svc.AcceptInvite(t.Context(), connect.NewRequest(signedReq))
+	_, err = alice.svc.AcceptInvite(t.Context(), signedReq)
 	if connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("tampered AcceptInvite code = %v (%v), want Unauthenticated", connect.CodeOf(err), err)
 	}
@@ -715,13 +715,13 @@ func rotateKey(t *testing.T, inst *peerInstance, clock *testClock) {
 
 func link(t *testing.T, host, joiner *peerInstance) error {
 	t.Helper()
-	inv, err := host.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	inv, err := host.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{})
 	if err != nil {
 		t.Fatalf("%s.CreateInvite: %v", host.name, err)
 	}
-	_, err = joiner.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: inv.Msg.GetInviteUrl(),
-	}))
+	_, err = joiner.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: inv.GetInviteUrl(),
+	})
 	return err
 }
 
@@ -737,12 +737,12 @@ func assertRefused(t *testing.T, err error, wantMsg string) {
 
 func assertContactKeys(t *testing.T, inst *peerInstance, want ...string) {
 	t.Helper()
-	resp, err := inst.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	resp, err := inst.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("%s.ListContacts: %v", inst.name, err)
 	}
-	got := make([]string, 0, len(resp.Msg.GetContacts()))
-	for _, c := range resp.Msg.GetContacts() {
+	got := make([]string, 0, len(resp.GetContacts()))
+	for _, c := range resp.GetContacts() {
 		got = append(got, c.GetKeyId())
 	}
 	slices.Sort(got)
@@ -760,11 +760,11 @@ func TestAcceptInviteRefusesBaseURLThatServesAnotherKey(t *testing.T) {
 	alice := newPeerInstance(t, "Alice", 20041, clock, netw)
 	bob := newPeerInstance(t, "Bob", 20042, clock, netw)
 
-	inv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	inv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
-	parsed, err := peercrypto.ParseInvite(inv.Msg.GetInviteUrl())
+	parsed, err := peercrypto.ParseInvite(inv.GetInviteUrl())
 	if err != nil {
 		t.Fatalf("ParseInvite: %v", err)
 	}
@@ -799,14 +799,14 @@ func TestAcceptInviteRefusesBaseURLThatServesAnotherKey(t *testing.T) {
 		t.Fatalf("SignMessage: %v", err)
 	}
 
-	_, err = alice.svc.AcceptInvite(t.Context(), connect.NewRequest(signedReq))
+	_, err = alice.svc.AcceptInvite(t.Context(), signedReq)
 	assertRefused(t, err, msgServerKeyUnverified)
 	assertContactKeys(t, alice)
 
 	// The invite is not consumed, so Bob can still use it.
-	if _, err := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: inv.Msg.GetInviteUrl(),
-	})); err != nil {
+	if _, err := bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: inv.GetInviteUrl(),
+	}); err != nil {
 		t.Fatalf("Bob.RedeemInvite: %v", err)
 	}
 	assertContactKeys(t, alice, bob.key.KeyID)
@@ -820,11 +820,11 @@ func TestAcceptInviteRefusesOtherAudience(t *testing.T) {
 	alice := newPeerInstance(t, "Alice", 20081, clock, netw)
 	bob := newPeerInstance(t, "Bob", 20082, clock, netw)
 
-	inv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	inv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
-	parsed, err := peercrypto.ParseInvite(inv.Msg.GetInviteUrl())
+	parsed, err := peercrypto.ParseInvite(inv.GetInviteUrl())
 	if err != nil {
 		t.Fatalf("ParseInvite: %v", err)
 	}
@@ -849,7 +849,7 @@ func TestAcceptInviteRefusesOtherAudience(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage: %v", err)
 	}
-	_, err = alice.svc.AcceptInvite(t.Context(), connect.NewRequest(signedReq))
+	_, err = alice.svc.AcceptInvite(t.Context(), signedReq)
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("AcceptInvite(other audience) code = %v (%v), want PermissionDenied", connect.CodeOf(err), err)
 	}
@@ -926,12 +926,12 @@ func TestInviteRefusesKeyChangeForKnownURL(t *testing.T) {
 	assertRefused(t, link(t, alice, bob), msgContactKeyChanged)
 
 	// Neither refusal used up its invite.
-	pending, err := alice.svc.ListInvites(t.Context(), connect.NewRequest(&wicketv1.ListInvitesRequest{}))
+	pending, err := alice.svc.ListInvites(t.Context(), &wicketv1.ListInvitesRequest{})
 	if err != nil {
 		t.Fatalf("Alice.ListInvites: %v", err)
 	}
-	if len(pending.Msg.GetInvites()) != 2 {
-		t.Fatalf("pending invites = %d, want 2", len(pending.Msg.GetInvites()))
+	if len(pending.GetInvites()) != 2 {
+		t.Fatalf("pending invites = %d, want 2", len(pending.GetInvites()))
 	}
 
 	assertContactKeys(t, alice, bobKeyID)
@@ -970,7 +970,7 @@ func TestConcurrentInviteRedemption(t *testing.T) {
 	alice := newPeerInstance(t, "Alice", 20031, clock, netw)
 	bob := newPeerInstance(t, "Bob", 20032, clock, netw)
 
-	inv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{Label: "Race"}))
+	inv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{Label: "Race"})
 	if err != nil {
 		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
@@ -983,9 +983,9 @@ func TestConcurrentInviteRedemption(t *testing.T) {
 	for range racers {
 		wg.Go(func() {
 			<-start
-			_, callErr := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-				Invite: inv.Msg.GetInviteUrl(),
-			}))
+			_, callErr := bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+				Invite: inv.GetInviteUrl(),
+			})
 			results <- callErr
 		})
 	}
@@ -1063,11 +1063,11 @@ func TestGetServerKeyProofOfPossession(t *testing.T) {
 	alice := newPeerInstance(t, "Alice", 20070, clock, netw)
 
 	// Missing nonce rejected.
-	if _, err := alice.svc.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := alice.svc.GetServerKey(t.Context(), &wicketv1.GetServerKeyRequest{}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("missing nonce code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 	// Wrong nonce length rejected.
-	if _, err := alice.svc.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{Nonce: make([]byte, 16)})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	if _, err := alice.svc.GetServerKey(t.Context(), &wicketv1.GetServerKeyRequest{Nonce: make([]byte, 16)}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("short nonce code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
 
@@ -1075,14 +1075,14 @@ func TestGetServerKeyProofOfPossession(t *testing.T) {
 	for i := range nonce {
 		nonce[i] = byte(i + 1)
 	}
-	resp, err := alice.svc.GetServerKey(t.Context(), connect.NewRequest(&wicketv1.GetServerKeyRequest{Nonce: nonce}))
+	resp, err := alice.svc.GetServerKey(t.Context(), &wicketv1.GetServerKeyRequest{Nonce: nonce})
 	if err != nil {
 		t.Fatalf("GetServerKey: %v", err)
 	}
-	if resp.Msg.GetBaseUrl() != alice.server.URL {
-		t.Fatalf("base_url = %q, want %q", resp.Msg.GetBaseUrl(), alice.server.URL)
+	if resp.GetBaseUrl() != alice.server.URL {
+		t.Fatalf("base_url = %q, want %q", resp.GetBaseUrl(), alice.server.URL)
 	}
-	if err := peercrypto.VerifyServerKeyProof(nil, resp.Msg.GetSuiteId(), resp.Msg.GetPublicKey(), alice.server.URL, nonce, resp.Msg.GetSignature()); err != nil {
+	if err := peercrypto.VerifyServerKeyProof(nil, resp.GetSuiteId(), resp.GetPublicKey(), alice.server.URL, nonce, resp.GetSignature()); err != nil {
 		t.Fatalf("VerifyServerKeyProof: %v", err)
 	}
 }
@@ -1104,14 +1104,14 @@ func TestListContactsFiltersNonContacts(t *testing.T) {
 	// Verified group-only peer (is_contact = 0)
 	seedGroupOnlyPeer(t, alice, carol, nowMs)
 
-	resp, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	resp, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 	if err != nil {
 		t.Fatalf("ListContacts: %v", err)
 	}
-	if len(resp.Msg.GetContacts()) != 1 {
-		t.Fatalf("ListContacts returned %d contacts, want 1", len(resp.Msg.GetContacts()))
+	if len(resp.GetContacts()) != 1 {
+		t.Fatalf("ListContacts returned %d contacts, want 1", len(resp.GetContacts()))
 	}
-	if got := resp.Msg.GetContacts()[0].GetBaseUrl(); got != bob.server.URL {
+	if got := resp.GetContacts()[0].GetBaseUrl(); got != bob.server.URL {
 		t.Fatalf("contact base_url = %q, want %q", got, bob.server.URL)
 	}
 }
@@ -1165,7 +1165,7 @@ func TestRemoveContactTrustBoundary(t *testing.T) {
 
 		groupPeer := seedGroupOnlyPeer(t, alice, bob, nowMs)
 
-		_, err := alice.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{Id: groupPeer.PublicID}))
+		_, err := alice.svc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{Id: groupPeer.PublicID})
 		if connect.CodeOf(err) != connect.CodeNotFound {
 			t.Fatalf("RemoveContact(%s) code = %v, want NotFound (err=%v)", groupPeer.PublicID, connect.CodeOf(err), err)
 		}
@@ -1239,9 +1239,9 @@ func TestRemoveContactTrustBoundary(t *testing.T) {
 				t.Fatalf("seed group conversation: %v", err)
 			}
 
-			if _, err = alice.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+			if _, err = alice.svc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
 				Id: bobPeer.PublicID,
-			})); err != nil {
+			}); err != nil {
 				t.Fatalf("RemoveContact: %v", err)
 			}
 
@@ -1268,18 +1268,18 @@ func TestRemoveContactTrustBoundary(t *testing.T) {
 			}
 
 			// ListContacts no longer returns bob.
-			contactsResp, err := alice.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+			contactsResp, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
 			if err != nil {
 				t.Fatalf("ListContacts: %v", err)
 			}
-			if len(contactsResp.Msg.GetContacts()) != 0 {
-				t.Fatalf("ListContacts = %d, want 0", len(contactsResp.Msg.GetContacts()))
+			if len(contactsResp.GetContacts()) != 0 {
+				t.Fatalf("ListContacts = %d, want 0", len(contactsResp.GetContacts()))
 			}
 
 			// Second RemoveContact returns NotFound.
-			_, err = alice.svc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+			_, err = alice.svc.RemoveContact(t.Context(), &wicketv1.RemoveContactRequest{
 				Id: bobPeer.PublicID,
-			}))
+			})
 			if connect.CodeOf(err) != connect.CodeNotFound {
 				t.Fatalf("second RemoveContact code = %v, want NotFound", connect.CodeOf(err))
 			}

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -60,29 +60,29 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 
 	// Bob delivers msg-1; replay from Bob is idempotent OK.
 	bobEnv := signGroupMsg(bob, groupID, "msg-shared-1", "from bob")
-	if _, err := alice.msgSvc.DeliverGroupMessage(t.Context(), connect.NewRequest(bobEnv)); err != nil {
+	if _, err := alice.msgSvc.DeliverGroupMessage(t.Context(), bobEnv); err != nil {
 		t.Fatalf("first Bob DeliverGroupMessage: %v", err)
 	}
-	if _, err := alice.msgSvc.DeliverGroupMessage(t.Context(), connect.NewRequest(bobEnv)); err != nil {
+	if _, err := alice.msgSvc.DeliverGroupMessage(t.Context(), bobEnv); err != nil {
 		t.Fatalf("replay Bob DeliverGroupMessage: %v", err)
 	}
 
 	// Carol reuses msg-shared-1 in the same group -> CodePermissionDenied.
 	carolEnv := signGroupMsg(carol, groupID, "msg-shared-1", "from carol spoof")
-	if _, err := alice.msgSvc.DeliverGroupMessage(t.Context(), connect.NewRequest(carolEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := alice.msgSvc.DeliverGroupMessage(t.Context(), carolEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("cross-sender collision code = %v, want CodePermissionDenied (err=%v)", connect.CodeOf(err), err)
 	}
 
 	// Outgoing message ID collision in the same group -> CodePermissionDenied.
-	sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
 		Body:           "alice outgoing",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	outID := sendResp.Msg.GetMessage().GetId()
-	if _, err = alice.msgSvc.DeliverGroupMessage(t.Context(), connect.NewRequest(signGroupMsg(bob, groupID, outID, "spoof outgoing"))); connect.CodeOf(err) != connect.CodePermissionDenied {
+	outID := sendResp.GetMessage().GetId()
+	if _, err = alice.msgSvc.DeliverGroupMessage(t.Context(), signGroupMsg(bob, groupID, outID, "spoof outgoing")); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("outgoing collision code = %v, want CodePermissionDenied (err=%v)", connect.CodeOf(err), err)
 	}
 
@@ -98,16 +98,16 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertSystemMessage: %v", err)
 	}
-	if _, err = alice.msgSvc.DeliverGroupMessage(t.Context(), connect.NewRequest(signGroupMsg(bob, groupID, sysID, "spoof system"))); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = alice.msgSvc.DeliverGroupMessage(t.Context(), signGroupMsg(bob, groupID, sysID, "spoof system")); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("system collision code = %v, want CodePermissionDenied (err=%v)", connect.CodeOf(err), err)
 	}
 
 	// 1-on-1 DM outgoing collision -> CodePermissionDenied.
 	dmConvID, _ := linkNodes(t, alice, bob)
-	dmOut, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	dmOut, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: dmConvID,
 		Body:           "dm outgoing",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("DM SendMessage: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 		alice.server.URL,
 		nil,
 		&wicketv1.DeliverMessageRequest{
-			MessageId:    dmOut.Msg.GetMessage().GetId(),
+			MessageId:    dmOut.GetMessage().GetId(),
 			ContentType:  "text/plain",
 			Body:         "spoof dm outgoing",
 			SentAtUnixMs: nowMs,
@@ -129,7 +129,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage(DM): %v", err)
 	}
-	if _, err := alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(dmEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := alice.msgSvc.DeliverMessage(t.Context(), dmEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("DM outgoing collision code = %v, want CodePermissionDenied (err=%v)", connect.CodeOf(err), err)
 	}
 }
@@ -150,20 +150,20 @@ func TestOutboxChecksMembershipLeftAtAndStatusGuards(t *testing.T) {
 	conv := seedGroupConversation(t, alice, groupID, "Guard Group", "owner", sql.NullInt64{}, []int64{bobOnAlice.ID}, nowMs)
 
 	var bobCalls atomic.Int32
-	bob.peerMux.SetDeliverGroupHook(func(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope], next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error)) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	bob.peerMux.SetDeliverGroupHook(func(ctx context.Context, req *wicketv1.SignedEnvelope, next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error)) (*wicketv1.SignedEnvelope, error) {
 		bobCalls.Add(1)
 		return next(ctx, req)
 	})
 
 	// Enqueue message while Bob is a member, then remove Bob before starting the worker.
-	sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
 		Body:           "before removal",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	msgID := sendResp.Msg.GetMessage().GetId()
+	msgID := sendResp.GetMessage().GetId()
 	if err = alice.store.Writer().DeleteConversationMember(t.Context(), sqlcgen.DeleteConversationMemberParams{
 		ConversationID: conv.ID,
 		PeerID:         bobOnAlice.ID,
@@ -242,14 +242,14 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 	carolOnAlice := insertVerifiedGroupPeer(t, alice, carol, nowMs)
 	conv := seedGroupConversation(t, alice, groupID, "Retry Group", "owner", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
 
-	sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
 		Body:           "retry active only",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	msgID := sendResp.Msg.GetMessage().GetId()
+	msgID := sendResp.GetMessage().GetId()
 	msgRow, err := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), msgID)
 	if err != nil {
 		t.Fatalf("GetOwnerMessageByPublicID: %v", err)
@@ -285,15 +285,15 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 		t.Fatalf("remove carol: %v", err)
 	}
 
-	retryResp, err := alice.msgSvc.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	retryResp, err := alice.msgSvc.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: msgID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("RetryMessage: %v", err)
 	}
-	if retryResp.Msg.GetMessage().GetPendingCount() != 1 || retryResp.Msg.GetMessage().GetFailedCount() != 1 {
+	if retryResp.GetMessage().GetPendingCount() != 1 || retryResp.GetMessage().GetFailedCount() != 1 {
 		t.Fatalf("retry counts = (pending=%d failed=%d), want (1, 1)",
-			retryResp.Msg.GetMessage().GetPendingCount(), retryResp.Msg.GetMessage().GetFailedCount())
+			retryResp.GetMessage().GetPendingCount(), retryResp.GetMessage().GetFailedCount())
 	}
 	due, err := alice.store.Reader().ListDueOutbox(t.Context(), sqlcgen.ListDueOutboxParams{
 		NextAttemptAt: nowMs + 1000,
@@ -322,9 +322,9 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("remove bob: %v", err)
 	}
-	if _, err = alice.msgSvc.RetryMessage(t.Context(), connect.NewRequest(&wicketv1.RetryMessageRequest{
+	if _, err = alice.msgSvc.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: msgID,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("RetryMessage with no active failed recipients code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 	reloaded, err := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), msgID)
@@ -353,7 +353,7 @@ func TestOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
 	var bobMax atomic.Int32
 	releaseBob := make(chan struct{})
 	bobTwoActive := make(chan struct{})
-	bob.peerMux.SetDeliverHook(func(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope], next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error)) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	bob.peerMux.SetDeliverHook(func(ctx context.Context, req *wicketv1.SignedEnvelope, next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error)) (*wicketv1.SignedEnvelope, error) {
 		cur := bobActive.Add(1)
 		for {
 			prev := bobMax.Load()
@@ -370,26 +370,26 @@ func TestOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
 		}
 		<-releaseBob
 		bobActive.Add(-1)
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("SECRET_DB_PASSWORD_123"))
+		return nil, connect.NewError(connect.CodeUnavailable, "SECRET_DB_PASSWORD_123")
 	})
 
 	// Enqueue 6 messages to Bob first, then 1 message to Carol.
 	for range 6 {
-		if _, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: bobConv,
 			Body:           "stalled bob",
-		})); err != nil {
+		}); err != nil {
 			t.Fatalf("SendMessage(bob): %v", err)
 		}
 	}
-	carolSend, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	carolSend, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: carolConv,
 		Body:           "fast carol",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage(carol): %v", err)
 	}
-	carolMsgID := carolSend.Msg.GetMessage().GetId()
+	carolMsgID := carolSend.GetMessage().GetId()
 
 	alice.startWorker(t)
 

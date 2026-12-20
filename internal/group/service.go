@@ -12,7 +12,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -177,16 +177,16 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 // for each selected 1-on-1 contact.
 func (s *Service) CreateGroup(
 	ctx context.Context,
-	req *connect.Request[wicketv1.CreateGroupRequest],
-) (*connect.Response[wicketv1.CreateGroupResponse], error) {
-	name, err := validateGroupName(req.Msg.GetName())
+	req *wicketv1.CreateGroupRequest,
+) (*wicketv1.CreateGroupResponse, error) {
+	name, err := validateGroupName(req.GetName())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
 
-	uniqueContactIDs := make([]string, 0, len(req.Msg.GetContactIds()))
-	seen := make(map[string]struct{}, len(req.Msg.GetContactIds()))
-	for _, raw := range req.Msg.GetContactIds() {
+	uniqueContactIDs := make([]string, 0, len(req.GetContactIds()))
+	seen := make(map[string]struct{}, len(req.GetContactIds()))
+	for _, raw := range req.GetContactIds() {
 		id := strings.TrimSpace(raw)
 		if id == "" {
 			continue
@@ -198,7 +198,7 @@ func (s *Service) CreateGroup(
 		uniqueContactIDs = append(uniqueContactIDs, id)
 	}
 	if 1+len(uniqueContactIDs) > MaxGroupMembers {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("group cannot exceed %d members", MaxGroupMembers))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "group cannot exceed %d members", MaxGroupMembers)
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -229,11 +229,11 @@ func (s *Service) CreateGroup(
 		},
 	}, localKey.PrivateKey)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign initial group snapshot: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "sign initial group snapshot: %v", err).WithCause(err)
 	}
 	snapBytes, err := proto.Marshal(initialSnap)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal initial group snapshot: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal initial group snapshot: %v", err).WithCause(err)
 	}
 
 	var convProto *wicketv1.Conversation
@@ -250,19 +250,19 @@ func (s *Service) CreateGroup(
 			p, lookupErr := q.GetPeerByPublicID(ctx, contactID)
 			if lookupErr != nil {
 				if errors.Is(lookupErr, sql.ErrNoRows) {
-					return connect.NewError(connect.CodeNotFound, fmt.Errorf("contact %q not found", contactID))
+					return connect.Errorf(connect.CodeNotFound, "contact %q not found", contactID)
 				}
 				return fmt.Errorf("lookup contact %q: %w", contactID, lookupErr)
 			}
 			if p.IsContact == 0 {
-				return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("peer %q is not a verified 1-on-1 contact", contactID))
+				return connect.Errorf(connect.CodeFailedPrecondition, "peer %q is not a verified 1-on-1 contact", contactID)
 			}
 			keys, keysErr := q.ListPeerKeysByPeerID(ctx, p.ID)
 			if keysErr != nil {
 				return fmt.Errorf("list keys for contact %q: %w", contactID, keysErr)
 			}
 			if len(keys) == 0 {
-				return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("contact %q has no verified signing key", contactID))
+				return connect.Errorf(connect.CodeFailedPrecondition, "contact %q has no verified signing key", contactID)
 			}
 			targets = append(targets, contactTarget{peer: p, key: keys[len(keys)-1]})
 		}
@@ -318,30 +318,30 @@ func (s *Service) CreateGroup(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.CreateGroupResponse{
+	return &wicketv1.CreateGroupResponse{
 		Conversation: convProto,
-	}), nil
+	}, nil
 }
 
 // ListGroupMembers returns the group's members with the local owner first (when active).
 func (s *Service) ListGroupMembers(
 	ctx context.Context,
-	req *connect.Request[wicketv1.ListGroupMembersRequest],
-) (*connect.Response[wicketv1.ListGroupMembersResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
+	req *wicketv1.ListGroupMembersRequest,
+) (*wicketv1.ListGroupMembersResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
 	if convID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
 
 	conv, err := s.store.Reader().GetConversationByPublicID(ctx, convID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeNotFound, errors.New("conversation not found"))
+			return nil, connect.NewError(connect.CodeNotFound, "conversation not found")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup conversation: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup conversation: %v", err).WithCause(err)
 	}
 	if conv.Kind != "group" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation is not a group"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation is not a group")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -355,7 +355,7 @@ func (s *Service) ListGroupMembers(
 
 	rows, err := s.store.Reader().ListGroupMembersWithDetails(ctx, conv.ID)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list group members: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "list group members: %v", err).WithCause(err)
 	}
 
 	members := make([]*wicketv1.GroupMember, 0, len(rows)+1)
@@ -387,23 +387,23 @@ func (s *Service) ListGroupMembers(
 		})
 	}
 
-	return connect.NewResponse(&wicketv1.ListGroupMembersResponse{
+	return &wicketv1.ListGroupMembersResponse{
 		Members: members,
-	}), nil
+	}, nil
 }
 
 // RenameGroup renames a group as an active admin and fans out GROUP_RENAMED.
 func (s *Service) RenameGroup(
 	ctx context.Context,
-	req *connect.Request[wicketv1.RenameGroupRequest],
-) (*connect.Response[wicketv1.RenameGroupResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
+	req *wicketv1.RenameGroupRequest,
+) (*wicketv1.RenameGroupResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
 	if convID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
-	name, err := validateGroupName(req.Msg.GetName())
+	name, err := validateGroupName(req.GetName())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -497,21 +497,21 @@ func (s *Service) RenameGroup(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.RenameGroupResponse{
+	return &wicketv1.RenameGroupResponse{
 		Conversation: convProto,
-	}), nil
+	}, nil
 }
 
 // InviteToGroup signs a fresh GroupInviteProof and GroupSnapshot for a 1-on-1
 // contact and enqueues DeliverGroupInvite via control_outbox.
 func (s *Service) InviteToGroup(
 	ctx context.Context,
-	req *connect.Request[wicketv1.InviteToGroupRequest],
-) (*connect.Response[wicketv1.InviteToGroupResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
-	contactID := strings.TrimSpace(req.Msg.GetContactId())
+	req *wicketv1.InviteToGroupRequest,
+) (*wicketv1.InviteToGroupResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
+	contactID := strings.TrimSpace(req.GetContactId())
 	if convID == "" || contactID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id and contact_id are required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id and contact_id are required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -536,19 +536,19 @@ func (s *Service) InviteToGroup(
 		targetPeer, lookupErr := q.GetPeerByPublicID(ctx, contactID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+				return connect.NewError(connect.CodeNotFound, "contact not found")
 			}
 			return fmt.Errorf("lookup contact: %w", lookupErr)
 		}
 		if targetPeer.IsContact == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only verified 1-on-1 contacts can be invited"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only verified 1-on-1 contacts can be invited")
 		}
 		keys, keysErr := q.ListPeerKeysByPeerID(ctx, targetPeer.ID)
 		if keysErr != nil {
 			return fmt.Errorf("list contact keys: %w", keysErr)
 		}
 		if len(keys) == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("contact has no verified signing key"))
+			return connect.NewError(connect.CodeFailedPrecondition, "contact has no verified signing key")
 		}
 		targetKey := keys[len(keys)-1]
 
@@ -558,7 +558,7 @@ func (s *Service) InviteToGroup(
 		}
 		for _, m := range members {
 			if m.PeerID == targetPeer.ID {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("contact is already a member of this group"))
+				return connect.NewError(connect.CodeFailedPrecondition, "contact is already a member of this group")
 			}
 		}
 		rosterSize, alreadyInRoster, sizeErr := groupRosterStateTx(ctx, q, conv, members, localKey.KeyID, targetKey.KeyID, nowMs)
@@ -566,10 +566,10 @@ func (s *Service) InviteToGroup(
 			return sizeErr
 		}
 		if alreadyInRoster {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("contact is already a member of this group"))
+			return connect.NewError(connect.CodeFailedPrecondition, "contact is already a member of this group")
 		}
 		if rosterSize >= MaxGroupMembers {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("group has reached the %d-member limit", MaxGroupMembers))
+			return connect.Errorf(connect.CodeFailedPrecondition, "group has reached the %d-member limit", MaxGroupMembers)
 		}
 
 		snap, snapErr := s.buildSignedSnapshotTx(ctx, q, conv, localKey, localDisplayName, nowMs)
@@ -601,19 +601,19 @@ func (s *Service) InviteToGroup(
 	s.store.Broker().Notify(brokerEventID)
 	s.wakeControlOutbox()
 
-	return connect.NewResponse(&wicketv1.InviteToGroupResponse{
+	return &wicketv1.InviteToGroupResponse{
 		Invite: inviteProto,
-	}), nil
+	}, nil
 }
 
 // ListGroupInvites returns all stored incoming and outgoing group invites.
 func (s *Service) ListGroupInvites(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.ListGroupInvitesRequest],
-) (*connect.Response[wicketv1.ListGroupInvitesResponse], error) {
+	_ *wicketv1.ListGroupInvitesRequest,
+) (*wicketv1.ListGroupInvitesResponse, error) {
 	rows, err := s.store.Reader().ListGroupInvites(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list group invites: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "list group invites: %v", err).WithCause(err)
 	}
 
 	nowMs := s.now().UnixMilli()
@@ -622,20 +622,20 @@ func (s *Service) ListGroupInvites(
 		invites = append(invites, groupInviteRowToProto(r, nowMs))
 	}
 
-	return connect.NewResponse(&wicketv1.ListGroupInvitesResponse{
+	return &wicketv1.ListGroupInvitesResponse{
 		Invites: invites,
-	}), nil
+	}, nil
 }
 
 // RevokeGroupInvite marks a pending outgoing group invite as revoked (owner or
 // admin only), records it as consumed, and fans out INVITE_REVOKED.
 func (s *Service) RevokeGroupInvite(
 	ctx context.Context,
-	req *connect.Request[wicketv1.RevokeGroupInviteRequest],
-) (*connect.Response[wicketv1.RevokeGroupInviteResponse], error) {
-	inviteID := strings.TrimSpace(req.Msg.GetInviteId())
+	req *wicketv1.RevokeGroupInviteRequest,
+) (*wicketv1.RevokeGroupInviteResponse, error) {
+	inviteID := strings.TrimSpace(req.GetInviteId())
 	if inviteID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invite_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invite_id is required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -652,15 +652,15 @@ func (s *Service) RevokeGroupInvite(
 		inv, lookupErr := q.GetGroupInviteByInviteID(ctx, inviteID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("group invite not found"))
+				return connect.NewError(connect.CodeNotFound, "group invite not found")
 			}
 			return fmt.Errorf("lookup group invite: %w", lookupErr)
 		}
 		if inv.Direction != inviteDirectionOutgoing {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only outgoing group invites can be revoked"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only outgoing group invites can be revoked")
 		}
 		if inv.Status != InviteStatusPending {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("group invite is already %s", inv.Status))
+			return connect.Errorf(connect.CodeFailedPrecondition, "group invite is already %s", inv.Status)
 		}
 
 		conv, checkErr := requireActiveGroupAdminOrOwnerTx(ctx, q, inv.GroupID)
@@ -754,24 +754,24 @@ func (s *Service) RevokeGroupInvite(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.RevokeGroupInviteResponse{
+	return &wicketv1.RevokeGroupInviteResponse{
 		Invite: inviteProto,
-	}), nil
+	}, nil
 }
 
 // SetPeerBlocked blocks or unblocks a group-only peer. 1-on-1 contacts must be
 // removed with RemoveContact instead.
 func (s *Service) SetPeerBlocked(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SetPeerBlockedRequest],
-) (*connect.Response[wicketv1.SetPeerBlockedResponse], error) {
-	peerPublicID := strings.TrimSpace(req.Msg.GetPeerId())
+	req *wicketv1.SetPeerBlockedRequest,
+) (*wicketv1.SetPeerBlockedResponse, error) {
+	peerPublicID := strings.TrimSpace(req.GetPeerId())
 	if peerPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("peer_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "peer_id is required")
 	}
 
 	var blockedVal int64
-	if req.Msg.GetBlocked() {
+	if req.GetBlocked() {
 		blockedVal = 1
 	}
 	nowMs := s.now().UnixMilli()
@@ -780,12 +780,12 @@ func (s *Service) SetPeerBlocked(
 		peerRow, lookupErr := q.GetPeerByPublicID(ctx, peerPublicID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("peer not found"))
+				return connect.NewError(connect.CodeNotFound, "peer not found")
 			}
 			return fmt.Errorf("lookup peer: %w", lookupErr)
 		}
 		if peerRow.IsContact == 1 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot block a 1-on-1 contact; remove the contact instead"))
+			return connect.NewError(connect.CodeFailedPrecondition, "cannot block a 1-on-1 contact; remove the contact instead")
 		}
 		if updErr := q.SetPeerBlocked(ctx, sqlcgen.SetPeerBlockedParams{
 			IsBlocked: blockedVal,
@@ -800,17 +800,17 @@ func (s *Service) SetPeerBlocked(
 		return nil, toConnectError(err)
 	}
 
-	return connect.NewResponse(&wicketv1.SetPeerBlockedResponse{}), nil
+	return &wicketv1.SetPeerBlockedResponse{}, nil
 }
 
 // RespondGroupInvite accepts or declines a pending incoming group invite.
 func (s *Service) RespondGroupInvite(
 	ctx context.Context,
-	req *connect.Request[wicketv1.RespondGroupInviteRequest],
-) (*connect.Response[wicketv1.RespondGroupInviteResponse], error) {
-	inviteID := strings.TrimSpace(req.Msg.GetInviteId())
+	req *wicketv1.RespondGroupInviteRequest,
+) (*wicketv1.RespondGroupInviteResponse, error) {
+	inviteID := strings.TrimSpace(req.GetInviteId())
 	if inviteID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invite_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invite_id is required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -833,15 +833,15 @@ func (s *Service) RespondGroupInvite(
 		inv, lookupErr := q.GetGroupInviteByInviteID(ctx, inviteID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("group invite not found"))
+				return connect.NewError(connect.CodeNotFound, "group invite not found")
 			}
 			return fmt.Errorf("lookup group invite: %w", lookupErr)
 		}
 		if inv.Direction != inviteDirectionIncoming {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only incoming group invites can be responded to"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only incoming group invites can be responded to")
 		}
 		if inv.Status != InviteStatusPending {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("group invite is already %s", inv.Status))
+			return connect.Errorf(connect.CodeFailedPrecondition, "group invite is already %s", inv.Status)
 		}
 		if inv.ExpiresAt <= nowMs {
 			updated, expErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
@@ -861,7 +861,7 @@ func (s *Service) RespondGroupInvite(
 			return nil
 		}
 
-		if !req.Msg.GetAccept() {
+		if !req.GetAccept() {
 			updated, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
 				Status:    InviteStatusDeclined,
 				UpdatedAt: nowMs,
@@ -889,35 +889,35 @@ func (s *Service) RespondGroupInvite(
 
 		var proof wicketv1.GroupInviteProof
 		if unmErr := unmarshalDiscardUnknown(inv.Proof, &proof); unmErr != nil {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stored invite proof is invalid"))
+			return connect.NewError(connect.CodeFailedPrecondition, "stored invite proof is invalid")
 		}
 		var snap wicketv1.GroupSnapshot
 		if unmErr := unmarshalDiscardUnknown(inv.Snapshot, &snap); unmErr != nil {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("stored group snapshot is invalid"))
+			return connect.NewError(connect.CodeFailedPrecondition, "stored group snapshot is invalid")
 		}
 
 		inviterKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, inv.InviterKeyID)
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("inviter key is no longer trusted"))
+				return connect.NewError(connect.CodeFailedPrecondition, "inviter key is no longer trusted")
 			}
 			return fmt.Errorf("lookup inviter key: %w", keyErr)
 		}
 		if verifyErr := peercrypto.VerifyGroupInviteProof(s.registry, &proof, inviterKey.PublicKey); verifyErr != nil {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("invalid invite proof signature: %w", verifyErr))
+			return connect.Errorf(connect.CodeFailedPrecondition, "invalid invite proof signature: %v", verifyErr).WithCause(verifyErr)
 		}
 		if verifyErr := peercrypto.VerifyGroupSnapshot(s.registry, &snap, inviterKey.PublicKey); verifyErr != nil {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("invalid group snapshot signature: %w", verifyErr))
+			return connect.Errorf(connect.CodeFailedPrecondition, "invalid group snapshot signature: %v", verifyErr).WithCause(verifyErr)
 		}
 		if proof.GetInviteeKeyId() != localKey.KeyID {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite proof is for a different server key"))
+			return connect.NewError(connect.CodeFailedPrecondition, "group invite proof is for a different server key")
 		}
 
 		alreadyInRoster := slices.ContainsFunc(snap.GetRoster(), func(m *wicketv1.GroupMemberRef) bool {
 			return m.GetKeyId() == localKey.KeyID
 		})
 		if !alreadyInRoster && len(snap.GetRoster()) >= MaxGroupMembers {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("group has reached the %d-member limit", MaxGroupMembers))
+			return connect.Errorf(connect.CodeFailedPrecondition, "group has reached the %d-member limit", MaxGroupMembers)
 		}
 
 		var convID int64
@@ -925,10 +925,10 @@ func (s *Service) RespondGroupInvite(
 		switch {
 		case convErr == nil:
 			if existingConv.Kind != "group" {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("conversation ID conflicts with non-group conversation"))
+				return connect.NewError(connect.CodeFailedPrecondition, "conversation ID conflicts with non-group conversation")
 			}
 			if !existingConv.LeftAt.Valid {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("already an active member of this group"))
+				return connect.NewError(connect.CodeFailedPrecondition, "already an active member of this group")
 			}
 			lastFolded, foldCheckErr := foldConversationTx(ctx, q, existingConv, localKey.KeyID, nowMs)
 			if foldCheckErr != nil {
@@ -949,7 +949,7 @@ func (s *Service) RespondGroupInvite(
 				}
 			}
 			if !inviterWasAdmin && !isDescendant {
-				return connect.NewError(connect.CodePermissionDenied, errors.New("inviter is not a known owner or admin and snapshot is not signed by a known owner or admin"))
+				return connect.NewError(connect.CodePermissionDenied, "inviter is not a known owner or admin and snapshot is not signed by a known owner or admin")
 			}
 			if updSnapErr := q.UpdateGroupBaseSnapshot(ctx, sqlcgen.UpdateGroupBaseSnapshotParams{
 				BaseSnapshot:     inv.Snapshot,
@@ -1036,7 +1036,7 @@ func (s *Service) RespondGroupInvite(
 		}
 		eventIDs = append(eventIDs, settleIDs...)
 		if convProto.GetLeftAtUnixMs() != 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite did not grant active membership"))
+			return connect.NewError(connect.CodeFailedPrecondition, "group invite did not grant active membership")
 		}
 		if woke {
 			enqueued = true
@@ -1092,27 +1092,27 @@ func (s *Service) RespondGroupInvite(
 
 	s.notifyEvents(eventIDs)
 	if expired {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite has expired"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "group invite has expired")
 	}
 	if enqueued {
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.RespondGroupInviteResponse{
+	return &wicketv1.RespondGroupInviteResponse{
 		Invite:       inviteProto,
 		Conversation: convProto,
-	}), nil
+	}, nil
 }
 
 // PromoteGroupMember promotes an active member to admin and fans out MEMBER_PROMOTED.
 func (s *Service) PromoteGroupMember(
 	ctx context.Context,
-	req *connect.Request[wicketv1.PromoteGroupMemberRequest],
-) (*connect.Response[wicketv1.PromoteGroupMemberResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
-	peerPublicID := strings.TrimSpace(req.Msg.GetPeerId())
+	req *wicketv1.PromoteGroupMemberRequest,
+) (*wicketv1.PromoteGroupMemberResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
+	peerPublicID := strings.TrimSpace(req.GetPeerId())
 	if convID == "" || peerPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id and peer_id are required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id and peer_id are required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -1136,14 +1136,14 @@ func (s *Service) PromoteGroupMember(
 		}
 		target, found := findMemberByPeerPublicID(members, peerPublicID)
 		if !found {
-			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
+			return connect.NewError(connect.CodeNotFound, "member not found in group")
 		}
 		if target.Role != RoleMember {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member is already an owner or admin"))
+			return connect.NewError(connect.CodeFailedPrecondition, "member is already an owner or admin")
 		}
 		targetKeyID := target.KeyID
 		if targetKeyID == "" {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
+			return connect.NewError(connect.CodeFailedPrecondition, "member has no key_id")
 		}
 
 		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
@@ -1214,19 +1214,19 @@ func (s *Service) PromoteGroupMember(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.PromoteGroupMemberResponse{}), nil
+	return &wicketv1.PromoteGroupMemberResponse{}, nil
 }
 
 // DemoteGroupAdmin demotes an active admin to member (owner-only) and fans out
 // ADMIN_DEMOTED.
 func (s *Service) DemoteGroupAdmin(
 	ctx context.Context,
-	req *connect.Request[wicketv1.DemoteGroupAdminRequest],
-) (*connect.Response[wicketv1.DemoteGroupAdminResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
-	peerPublicID := strings.TrimSpace(req.Msg.GetPeerId())
+	req *wicketv1.DemoteGroupAdminRequest,
+) (*wicketv1.DemoteGroupAdminResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
+	peerPublicID := strings.TrimSpace(req.GetPeerId())
 	if convID == "" || peerPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id and peer_id are required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id and peer_id are required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -1250,14 +1250,14 @@ func (s *Service) DemoteGroupAdmin(
 		}
 		target, found := findMemberByPeerPublicID(members, peerPublicID)
 		if !found {
-			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
+			return connect.NewError(connect.CodeNotFound, "member not found in group")
 		}
 		if target.Role != RoleAdmin {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only admins can be demoted"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only admins can be demoted")
 		}
 		targetKeyID := target.KeyID
 		if targetKeyID == "" {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
+			return connect.NewError(connect.CodeFailedPrecondition, "member has no key_id")
 		}
 
 		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
@@ -1328,18 +1328,18 @@ func (s *Service) DemoteGroupAdmin(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.DemoteGroupAdminResponse{}), nil
+	return &wicketv1.DemoteGroupAdminResponse{}, nil
 }
 
 // StepDownGroupAdmin demotes the local server from admin to member if at least
 // one other owner or admin remains, and fans out ADMIN_STEPPED_DOWN.
 func (s *Service) StepDownGroupAdmin(
 	ctx context.Context,
-	req *connect.Request[wicketv1.StepDownGroupAdminRequest],
-) (*connect.Response[wicketv1.StepDownGroupAdminResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
+	req *wicketv1.StepDownGroupAdminRequest,
+) (*wicketv1.StepDownGroupAdminResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
 	if convID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -1358,9 +1358,9 @@ func (s *Service) StepDownGroupAdmin(
 		}
 		if conv.OwnRole != RoleAdmin {
 			if conv.OwnRole == RoleOwner {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("group owner cannot step down as admin"))
+				return connect.NewError(connect.CodeFailedPrecondition, "group owner cannot step down as admin")
 			}
-			return connect.NewError(connect.CodePermissionDenied, errors.New("only group admins can step down"))
+			return connect.NewError(connect.CodePermissionDenied, "only group admins can step down")
 		}
 
 		members, memErr := q.ListGroupMembersWithDetails(ctx, conv.ID)
@@ -1374,7 +1374,7 @@ func (s *Service) StepDownGroupAdmin(
 			}
 		}
 		if otherAdminsOrOwners == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot step down as the last admin"))
+			return connect.NewError(connect.CodeFailedPrecondition, "cannot step down as the last admin")
 		}
 
 		evTs, tsErr := nextLocalEventTimestampTx(ctx, q, conv, localKey.KeyID, nowMs)
@@ -1442,7 +1442,7 @@ func (s *Service) StepDownGroupAdmin(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.StepDownGroupAdminResponse{}), nil
+	return &wicketv1.StepDownGroupAdminResponse{}, nil
 }
 
 // RemoveGroupMember removes an active member (only owner can remove admins;
@@ -1450,12 +1450,12 @@ func (s *Service) StepDownGroupAdmin(
 // active members (including the removed member).
 func (s *Service) RemoveGroupMember(
 	ctx context.Context,
-	req *connect.Request[wicketv1.RemoveGroupMemberRequest],
-) (*connect.Response[wicketv1.RemoveGroupMemberResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
-	peerPublicID := strings.TrimSpace(req.Msg.GetPeerId())
+	req *wicketv1.RemoveGroupMemberRequest,
+) (*wicketv1.RemoveGroupMemberResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
+	peerPublicID := strings.TrimSpace(req.GetPeerId())
 	if convID == "" || peerPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id and peer_id are required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id and peer_id are required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -1479,17 +1479,17 @@ func (s *Service) RemoveGroupMember(
 		}
 		target, found := findMemberByPeerPublicID(members, peerPublicID)
 		if !found {
-			return connect.NewError(connect.CodeNotFound, errors.New("member not found in group"))
+			return connect.NewError(connect.CodeNotFound, "member not found in group")
 		}
 		if target.Role == RoleOwner {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("group owner cannot be removed"))
+			return connect.NewError(connect.CodeFailedPrecondition, "group owner cannot be removed")
 		}
 		if target.Role == RoleAdmin && conv.OwnRole != RoleOwner {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("only the group owner can remove an admin"))
+			return connect.NewError(connect.CodePermissionDenied, "only the group owner can remove an admin")
 		}
 		targetKeyID := target.KeyID
 		if targetKeyID == "" {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("member has no key_id"))
+			return connect.NewError(connect.CodeFailedPrecondition, "member has no key_id")
 		}
 
 		// Capture all active members BEFORE fold so the removed peer also receives MEMBER_REMOVED.
@@ -1625,7 +1625,7 @@ func (s *Service) RemoveGroupMember(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.RemoveGroupMemberResponse{}), nil
+	return &wicketv1.RemoveGroupMemberResponse{}, nil
 }
 
 // LeaveGroup removes the local server from a group (requiring a successor when
@@ -1633,12 +1633,12 @@ func (s *Service) RemoveGroupMember(
 // MEMBER_LEFT.
 func (s *Service) LeaveGroup(
 	ctx context.Context,
-	req *connect.Request[wicketv1.LeaveGroupRequest],
-) (*connect.Response[wicketv1.LeaveGroupResponse], error) {
-	convID := strings.TrimSpace(req.Msg.GetConversationId())
-	successorPeerID := strings.TrimSpace(req.Msg.GetSuccessorPeerId())
+	req *wicketv1.LeaveGroupRequest,
+) (*wicketv1.LeaveGroupResponse, error) {
+	convID := strings.TrimSpace(req.GetConversationId())
+	successorPeerID := strings.TrimSpace(req.GetSuccessorPeerId())
 	if convID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -1666,20 +1666,20 @@ func (s *Service) LeaveGroup(
 		var successorKeyID string
 		if needSuccessor {
 			if successorPeerID == "" {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("departing owner or admin must nominate a successor before leaving"))
+				return connect.NewError(connect.CodeFailedPrecondition, "departing owner or admin must nominate a successor before leaving")
 			}
 			succ, found := findMemberByPeerPublicID(members, successorPeerID)
 			if !found {
-				return connect.NewError(connect.CodeNotFound, errors.New("successor is not an active member of this group"))
+				return connect.NewError(connect.CodeNotFound, "successor is not an active member of this group")
 			}
 			successorKeyID = succ.KeyID
 			if successorKeyID == "" {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("successor has no key_id"))
+				return connect.NewError(connect.CodeFailedPrecondition, "successor has no key_id")
 			}
 		} else if successorPeerID != "" {
 			succ, found := findMemberByPeerPublicID(members, successorPeerID)
 			if !found {
-				return connect.NewError(connect.CodeNotFound, errors.New("successor is not an active member of this group"))
+				return connect.NewError(connect.CodeNotFound, "successor is not an active member of this group")
 			}
 			successorKeyID = succ.KeyID
 		}
@@ -1747,7 +1747,7 @@ func (s *Service) LeaveGroup(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.LeaveGroupResponse{}), nil
+	return &wicketv1.LeaveGroupResponse{}, nil
 }
 
 func (s *Service) createAndEnqueueInviteTx(
@@ -1777,7 +1777,7 @@ func (s *Service) createAndEnqueueInviteTx(
 		return nil, fmt.Errorf("check existing pending group invite: %w", pendErr)
 	}
 	if len(existingPending) > 0 {
-		return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("a pending invite already exists for this contact"))
+		return nil, connect.NewError(connect.CodeAlreadyExists, "a pending invite already exists for this contact")
 	}
 
 	inviteID := uuid.NewV7().String()
@@ -2763,7 +2763,7 @@ func nextLocalEventTimestampTx(
 func (s *Service) signLocalGroupEvent(localKey sqlcgen.ServerKey, ev *wicketv1.DeliverGroupEventRequest) (*wicketv1.DeliverGroupEventRequest, error) {
 	signed, err := peercrypto.SignGroupEvent(s.registry, localKey.SuiteID, localKey.PrivateKey, ev)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign group event: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "sign group event: %v", err).WithCause(err)
 	}
 	return signed, nil
 }
@@ -2841,15 +2841,15 @@ func requireActiveGroupMemberTx(ctx context.Context, q *sqlcgen.Queries, convPub
 	conv, err := q.GetConversationByPublicID(ctx, convPublicID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.Conversation{}, connect.NewError(connect.CodeNotFound, errors.New("group conversation not found"))
+			return sqlcgen.Conversation{}, connect.NewError(connect.CodeNotFound, "group conversation not found")
 		}
 		return sqlcgen.Conversation{}, fmt.Errorf("lookup group conversation: %w", err)
 	}
 	if conv.Kind != "group" {
-		return sqlcgen.Conversation{}, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation is not a group"))
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodeInvalidArgument, "conversation is not a group")
 	}
 	if conv.LeftAt.Valid {
-		return sqlcgen.Conversation{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("you are no longer a member of this group"))
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodeFailedPrecondition, "you are no longer a member of this group")
 	}
 	return conv, nil
 }
@@ -2860,7 +2860,7 @@ func requireActiveGroupAdminOrOwnerTx(ctx context.Context, q *sqlcgen.Queries, c
 		return sqlcgen.Conversation{}, err
 	}
 	if !isAdminOrOwner(conv.OwnRole) {
-		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, errors.New("only group owners or admins can perform this action"))
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, "only group owners or admins can perform this action")
 	}
 	return conv, nil
 }
@@ -2871,7 +2871,7 @@ func requireActiveGroupOwnerTx(ctx context.Context, q *sqlcgen.Queries, convPubl
 		return sqlcgen.Conversation{}, err
 	}
 	if conv.OwnRole != RoleOwner {
-		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, errors.New("only the group owner can perform this action"))
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodePermissionDenied, "only the group owner can perform this action")
 	}
 	return conv, nil
 }
@@ -2933,9 +2933,9 @@ func (s *Service) loadActiveServerKey(ctx context.Context) (sqlcgen.ServerKey, e
 	key, err := s.store.Reader().GetActiveServerKey(ctx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("server signing key is not initialized"))
+			return sqlcgen.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
 		}
-		return sqlcgen.ServerKey{}, connect.NewError(connect.CodeInternal, fmt.Errorf("load active server key: %w", err))
+		return sqlcgen.ServerKey{}, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
 	}
 	return key, nil
 }
@@ -2946,7 +2946,7 @@ func (s *Service) loadLocalDisplayName(ctx context.Context) (string, error) {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", nil
 		}
-		return "", connect.NewError(connect.CodeInternal, fmt.Errorf("load server identity: %w", err))
+		return "", connect.Errorf(connect.CodeInternal, "load server identity: %v", err).WithCause(err)
 	}
 	return nameutil.SanitizeTruncate(ident.DisplayName), nil
 }
@@ -2974,5 +2974,5 @@ func toConnectError(err error) error {
 	if _, ok := errors.AsType[*connect.Error](err); ok {
 		return err
 	}
-	return connect.NewError(connect.CodeInternal, err)
+	return connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 }

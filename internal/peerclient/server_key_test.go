@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -20,13 +20,13 @@ import (
 
 type fakeServerKeyHandler struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
-	fn func(ctx context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error)
+	fn func(ctx context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error)
 }
 
 func (h *fakeServerKeyHandler) GetServerKey(
 	ctx context.Context,
-	req *connect.Request[wicketv1.GetServerKeyRequest],
-) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	req *wicketv1.GetServerKeyRequest,
+) (*wicketv1.GetServerKeyResponse, error) {
 	return h.fn(ctx, req)
 }
 
@@ -62,20 +62,20 @@ func TestFetchVerifiedServerKeyValidation(t *testing.T) {
 	t.Run("valid proof succeeds and matches expected key ID", func(t *testing.T) {
 		t.Parallel()
 		pc := newTestKeyClient(t, &fakeServerKeyHandler{
-			fn: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
-				if len(req.Msg.GetNonce()) != peercrypto.ServerKeyNonceSize {
-					return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("bad nonce len"))
+			fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+				if len(req.GetNonce()) != peercrypto.ServerKeyNonceSize {
+					return nil, connect.NewError(connect.CodeInvalidArgument, "bad nonce len")
 				}
-				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.Msg.GetNonce())
+				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.GetNonce())
 				if err != nil {
 					return nil, err
 				}
-				return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+				return &wicketv1.GetServerKeyResponse{
 					SuiteId:   suiteID,
 					PublicKey: pub,
 					BaseUrl:   targetURL,
 					Signature: sig,
-				}), nil
+				}, nil
 			},
 		}, time.Now)
 
@@ -91,18 +91,18 @@ func TestFetchVerifiedServerKeyValidation(t *testing.T) {
 	t.Run("rejects mismatched base_url", func(t *testing.T) {
 		t.Parallel()
 		pc := newTestKeyClient(t, &fakeServerKeyHandler{
-			fn: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+			fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 				const spoofed = "https://spoofed.example.com"
-				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, spoofed, req.Msg.GetNonce())
+				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, spoofed, req.GetNonce())
 				if err != nil {
 					return nil, err
 				}
-				return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+				return &wicketv1.GetServerKeyResponse{
 					SuiteId:   suiteID,
 					PublicKey: pub,
 					BaseUrl:   spoofed,
 					Signature: sig,
-				}), nil
+				}, nil
 			},
 		}, time.Now)
 
@@ -115,17 +115,17 @@ func TestFetchVerifiedServerKeyValidation(t *testing.T) {
 	t.Run("rejects invalid signature", func(t *testing.T) {
 		t.Parallel()
 		pc := newTestKeyClient(t, &fakeServerKeyHandler{
-			fn: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
-				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, otherPriv, targetURL, req.Msg.GetNonce())
+			fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, otherPriv, targetURL, req.GetNonce())
 				if err != nil {
 					return nil, err
 				}
-				return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+				return &wicketv1.GetServerKeyResponse{
 					SuiteId:   suiteID,
 					PublicKey: pub,
 					BaseUrl:   targetURL,
 					Signature: sig,
-				}), nil
+				}, nil
 			},
 		}, time.Now)
 
@@ -138,17 +138,17 @@ func TestFetchVerifiedServerKeyValidation(t *testing.T) {
 	t.Run("rejects mismatched expected_key_id without poisoning negative cache", func(t *testing.T) {
 		t.Parallel()
 		pc := newTestKeyClient(t, &fakeServerKeyHandler{
-			fn: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
-				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.Msg.GetNonce())
+			fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.GetNonce())
 				if err != nil {
 					return nil, err
 				}
-				return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+				return &wicketv1.GetServerKeyResponse{
 					SuiteId:   suiteID,
 					PublicKey: pub,
 					BaseUrl:   targetURL,
 					Signature: sig,
-				}), nil
+				}, nil
 			},
 		}, time.Now)
 
@@ -190,24 +190,24 @@ func TestFetchVerifiedServerKeySingleflightAndNegativeCache(t *testing.T) {
 	var closeEntered sync.Once
 
 	pc := newTestKeyClient(t, &fakeServerKeyHandler{
-		fn: func(_ context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+		fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 			calls.Add(1)
 			closeEntered.Do(func() { close(entered) })
 			<-release
 
 			if shouldFail.Load() {
-				return nil, connect.NewError(connect.CodeUnavailable, errors.New("offline"))
+				return nil, connect.NewError(connect.CodeUnavailable, "offline")
 			}
-			sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.Msg.GetNonce())
+			sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.GetNonce())
 			if err != nil {
 				return nil, err
 			}
-			return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+			return &wicketv1.GetServerKeyResponse{
 				SuiteId:   suiteID,
 				PublicKey: pub,
 				BaseUrl:   targetURL,
 				Signature: sig,
-			}), nil
+			}, nil
 		},
 	}, nowFn)
 
@@ -281,9 +281,9 @@ func TestFetchVerifiedServerKeyCanceledContextAndBoundedCache(t *testing.T) {
 
 	var calls atomic.Int32
 	pc := newTestKeyClient(t, &fakeServerKeyHandler{
-		fn: func(_ context.Context, _ *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+		fn: func(_ context.Context, _ *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
 			calls.Add(1)
-			return nil, connect.NewError(connect.CodeUnavailable, errors.New("offline"))
+			return nil, connect.NewError(connect.CodeUnavailable, "offline")
 		},
 	}, time.Now)
 

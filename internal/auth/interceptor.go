@@ -2,61 +2,40 @@ package auth
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/events"
 )
 
-// SessionInterceptor returns a Connect interceptor that enforces a valid owner
-// session cookie on unary and server-streaming RPCs (for ClientService).
-func (s *Service) SessionInterceptor() connect.Interceptor {
-	return &sessionInterceptor{svc: s}
-}
-
-type sessionInterceptor struct {
-	svc *Service
-}
-
-func (i *sessionInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		if req.Spec().IsClient {
-			return next(ctx, req)
+// SessionInterceptor returns a Connect server interceptor that enforces a valid
+// owner session cookie on unary and server-streaming RPCs (for ClientService).
+func (s *Service) SessionInterceptor() connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			headers := requestHeader(ctx)
+			if err := s.requireSession(ctx, headers); err != nil {
+				return err
+			}
+			if spec.StreamType != connect.StreamTypeUnary {
+				ctx = events.WithSessionCheck(ctx, func(ctx context.Context) error {
+					return s.requireSession(ctx, headers)
+				})
+			}
+			return next(ctx, spec, stream)
 		}
-		if err := i.requireSession(ctx, req.Header()); err != nil {
-			return nil, err
-		}
-		return next(ctx, req)
 	}
 }
 
-func (i *sessionInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
-	return next
-}
-
-func (i *sessionInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		headers := conn.RequestHeader()
-		if err := i.requireSession(ctx, headers); err != nil {
-			return err
-		}
-		return next(events.WithSessionCheck(ctx, func(ctx context.Context) error {
-			return i.requireSession(ctx, headers)
-		}), conn)
-	}
-}
-
-func (i *sessionInterceptor) requireSession(ctx context.Context, headers http.Header) error {
-	valid, err := i.svc.validateSession(ctx, headers)
+func (s *Service) requireSession(ctx context.Context, headers *connect.Header) error {
+	valid, err := s.validateSession(ctx, headers)
 	if err != nil {
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("validate session: %w", err))
+		return connect.Errorf(connect.CodeInternal, "validate session: %v", err).WithCause(err)
 	}
 	if !valid {
-		return connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+		return connect.NewError(connect.CodeUnauthenticated, "authentication required")
 	}
 	return nil
 }

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -510,17 +509,16 @@ func (w *OutboxWorker) sendSignedDelivery(
 		return peerclient.IsPermanentPeerError(err), fmt.Errorf("create peer client: %w", err)
 	}
 
-	var rpcResp *connect.Response[wicketv1.SignedEnvelope]
+	var respEnv *wicketv1.SignedEnvelope
 	if conv.Kind == "group" {
-		rpcResp, err = remoteClient.DeliverGroupMessage(ctx, connect.NewRequest(signedReq))
+		respEnv, err = remoteClient.DeliverGroupMessage(ctx, signedReq)
 	} else {
-		rpcResp, err = remoteClient.DeliverMessage(ctx, connect.NewRequest(signedReq))
+		respEnv, err = remoteClient.DeliverMessage(ctx, signedReq)
 	}
 	if err != nil {
 		return peerclient.IsPermanentPeerError(err), err
 	}
 
-	respEnv := rpcResp.Msg
 	if respEnv == nil {
 		return true, fmt.Errorf("%w: peer returned empty signed response", peerclient.ErrInvalidResponse)
 	}

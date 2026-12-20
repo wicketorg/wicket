@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -22,80 +21,80 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	bob := newTestNode(t, router, "https://bob-s4.example.com", "Bob")
 	bobOnAlice := linkContacts(t, alice, bob)
 
-	createResp, err := alice.groupSvc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Alpha",
 		ContactIds: []string{bobOnAlice},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 
 	var bobInviteID string
 	waitFor(t, 3*time.Second, func() bool {
-		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
-		if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
 		}
-		bobInviteID = resp.Msg.GetInvites()[0].GetInviteId()
-		return resp.Msg.GetInvites()[0].GetStatus() == group.InviteStatusPending
+		bobInviteID = resp.GetInvites()[0].GetInviteId()
+		return resp.GetInvites()[0].GetStatus() == group.InviteStatusPending
 	}, "Bob receives invite")
 
-	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: bobInviteID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("Bob RespondGroupInvite: %v", err)
 	}
 
 	waitFor(t, 3*time.Second, func() bool {
-		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
-		}))
-		return memErr == nil && len(resp.Msg.GetMembers()) == 2
+		})
+		return memErr == nil && len(resp.GetMembers()) == 2
 	}, "Alice sees Bob joined")
 
-	if _, err = alice.groupSvc.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+	if _, err = alice.groupSvc.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
 		ConversationId: groupID,
 		PeerId:         bobOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("PromoteGroupMember: %v", err)
 	}
 	waitFor(t, 3*time.Second, func() bool {
-		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
-		}))
+		})
 		if memErr != nil {
 			return false
 		}
-		for _, m := range resp.Msg.GetMembers() {
+		for _, m := range resp.GetMembers() {
 			if m.GetIsSelf() && m.GetRole() == group.RoleAdmin {
 				return true
 			}
 		}
 		return false
 	}, "Bob applies MEMBER_PROMOTED before demote")
-	if _, err = alice.groupSvc.DemoteGroupAdmin(t.Context(), connect.NewRequest(&wicketv1.DemoteGroupAdminRequest{
+	if _, err = alice.groupSvc.DemoteGroupAdmin(t.Context(), &wicketv1.DemoteGroupAdminRequest{
 		ConversationId: groupID,
 		PeerId:         bobOnAlice,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("DemoteGroupAdmin: %v", err)
 	}
-	if _, err = alice.groupSvc.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+	if _, err = alice.groupSvc.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: groupID,
 		Name:           "Beta",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("RenameGroup: %v", err)
 	}
 
 	waitFor(t, 3*time.Second, func() bool {
-		resp, listErr := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		resp, listErr := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: groupID,
-		}))
+		})
 		if listErr != nil {
 			return false
 		}
-		for _, m := range resp.Msg.GetMessages() {
+		for _, m := range resp.GetMessages() {
 			if ev := m.GetSystemEvent(); ev != nil && ev.GetType() == group.EventGroupRenamed && ev.GetNewName() == "Beta" {
 				return true
 			}
@@ -104,14 +103,14 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	}, "Bob receives structured GROUP_RENAMED")
 
 	// Alice ListMessages has structured SystemEvent for join, promote, demote, rename.
-	aliceMsgs, err := alice.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	aliceMsgs, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Alice ListMessages: %v", err)
 	}
 	gotTypes := make(map[string]*wicketv1.SystemEvent)
-	for _, m := range aliceMsgs.Msg.GetMessages() {
+	for _, m := range aliceMsgs.GetMessages() {
 		if m.GetIsSystem() && m.GetSystemEvent() != nil {
 			gotTypes[m.GetSystemEvent().GetType()] = m.GetSystemEvent()
 		}
@@ -129,12 +128,12 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	}
 
 	// Alice ListConversations populates LastMessage.SystemEvent.
-	convsResp, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	convsResp, err := alice.msgSvc.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("Alice ListConversations: %v", err)
 	}
 	var lastMsg *wicketv1.Message
-	for _, c := range convsResp.Msg.GetConversations() {
+	for _, c := range convsResp.GetConversations() {
 		if c.GetId() == groupID {
 			lastMsg = c.GetLastMessage()
 		}
@@ -166,14 +165,14 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	}
 
 	// Bob's remote events carry TargetIsSelf for promote/demote.
-	bobMsgs, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+	bobMsgs, err := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 		ConversationId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("Bob ListMessages: %v", err)
 	}
 	bobEvents := make(map[string]*wicketv1.SystemEvent)
-	for _, m := range bobMsgs.Msg.GetMessages() {
+	for _, m := range bobMsgs.GetMessages() {
 		if m.GetIsSystem() && m.GetSystemEvent() != nil {
 			bobEvents[m.GetSystemEvent().GetType()] = m.GetSystemEvent()
 		}
@@ -206,30 +205,30 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 		t.Fatalf("GetPeerByPublicID(carol): %v", err)
 	}
 
-	createResp, err := alice.groupSvc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name:       "Prune Team",
 		ContactIds: []string{bobPubID, carolPubID},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 
 	acceptInvite := func(node *testNode) {
 		t.Helper()
 		var invID string
 		waitFor(t, 3*time.Second, func() bool {
-			resp, listErr := node.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
-			if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+			resp, listErr := node.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+			if listErr != nil || len(resp.GetInvites()) == 0 {
 				return false
 			}
-			invID = resp.Msg.GetInvites()[0].GetInviteId()
-			return resp.Msg.GetInvites()[0].GetStatus() == group.InviteStatusPending
+			invID = resp.GetInvites()[0].GetInviteId()
+			return resp.GetInvites()[0].GetStatus() == group.InviteStatusPending
 		}, node.displayName+" receives invite")
-		if _, respErr := node.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+		if _, respErr := node.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 			InviteId: invID,
 			Accept:   true,
-		})); respErr != nil {
+		}); respErr != nil {
 			t.Fatalf("%s RespondGroupInvite: %v", node.displayName, respErr)
 		}
 	}
@@ -237,23 +236,23 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	acceptInvite(carol)
 
 	waitFor(t, 3*time.Second, func() bool {
-		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
-		}))
-		return memErr == nil && len(resp.Msg.GetMembers()) == 3
+		})
+		return memErr == nil && len(resp.GetMembers()) == 3
 	}, "Alice sees 3 members")
 
 	nowMs := time.Now().UnixMilli()
 
 	// Send a group message (creates pending outbox + message_deliveries for Bob and Carol).
-	sendResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
 		Body:           "pending before removal",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	msgID := sendResp.Msg.GetMessage().GetId()
+	msgID := sendResp.GetMessage().GetId()
 	msgRow, err := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), msgID)
 	if err != nil {
 		t.Fatalf("GetOwnerMessageByPublicID: %v", err)
@@ -291,10 +290,10 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 
 	// Remove Bob -> prunes Bob's pending outbox row, settles msg to 'sent', prunes Bob's stale rename,
 	// and delivers MEMBER_REMOVED to Bob.
-	if _, err = alice.groupSvc.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = alice.groupSvc.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: groupID,
 		PeerId:         bobPubID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("RemoveGroupMember(bob): %v", err)
 	}
 
@@ -333,19 +332,19 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	}, "Bob received MEMBER_REMOVED after being removed")
 
 	// Alice sends another message (pending for Carol) and leaves with Carol as successor.
-	leaveMsgResp, err := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+	leaveMsgResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
 		Body:           "pending before leave",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendMessage(before leave): %v", err)
 	}
-	leaveMsgID := leaveMsgResp.Msg.GetMessage().GetId()
+	leaveMsgID := leaveMsgResp.GetMessage().GetId()
 
-	if _, err = alice.groupSvc.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err = alice.groupSvc.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId:  groupID,
 		SuccessorPeerId: carolPubID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("LeaveGroup: %v", err)
 	}
 
@@ -383,9 +382,9 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 
 	// Carol MUST still receive MEMBER_LEFT.
 	waitFor(t, 3*time.Second, func() bool {
-		resp, memErr := carol.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+		resp, memErr := carol.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
-		}))
-		return memErr == nil && len(resp.Msg.GetMembers()) == 1
+		})
+		return memErr == nil && len(resp.GetMembers()) == 1
 	}, "Carol received MEMBER_LEFT after Alice left")
 }

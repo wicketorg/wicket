@@ -7,7 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -25,16 +25,16 @@ func TestSelfAssertedDisplayNameProtection(t *testing.T) {
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "Cafe\u0301\u202e",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	if got := createResp.Msg.GetConversation().GetName(); got != "Caf\u00e9" {
+	if got := createResp.GetConversation().GetName(); got != "Caf\u00e9" {
 		t.Fatalf("sanitized group name = %q, want %q", got, "Caf\u00e9")
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)
@@ -125,7 +125,7 @@ func TestSelfAssertedDisplayNameProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage DM: %v", err)
 	}
-	if _, err = svc.RequestDirectMessage(t.Context(), connect.NewRequest(dmEnv)); err != nil {
+	if _, err = svc.RequestDirectMessage(t.Context(), dmEnv); err != nil {
 		t.Fatalf("RequestDirectMessage: %v", err)
 	}
 	reloaded, err = st.Reader().GetPeerByID(t.Context(), bobPeer.ID)
@@ -163,7 +163,7 @@ func TestSelfAssertedDisplayNameProtection(t *testing.T) {
 		InviteProof:       proof,
 		TimestampUnixMs:   nowMs + 10,
 	})
-	if _, err = svc.DeliverGroupEvent(t.Context(), connect.NewRequest(joinEnv)); err != nil {
+	if _, err = svc.DeliverGroupEvent(t.Context(), joinEnv); err != nil {
 		t.Fatalf("DeliverGroupEvent(MEMBER_JOINED): %v", err)
 	}
 	reloaded, err = st.Reader().GetPeerByID(t.Context(), bobPeer.ID)
@@ -198,13 +198,13 @@ func TestRevokeGroupInviteRemoveRevokesPendingAndPreRemovalReject(t *testing.T) 
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "RevokeTest",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)
@@ -248,31 +248,31 @@ func TestRevokeGroupInviteRemoveRevokesPendingAndPreRemovalReject(t *testing.T) 
 	}
 
 	// Invite Charlie and revoke it via RevokeGroupInvite.
-	invResp, err := svc.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+	invResp, err := svc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
 		ConversationId: groupID,
 		ContactId:      charliePeer.PublicID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("InviteToGroup: %v", err)
 	}
-	firstInviteID := invResp.Msg.GetInvite().GetInviteId()
+	firstInviteID := invResp.GetInvite().GetInviteId()
 
 	// Duplicate pending invite for same (group, invitee) is rejected cleanly.
-	if _, err = svc.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+	if _, err = svc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
 		ConversationId: groupID,
 		ContactId:      charliePeer.PublicID,
-	})); connect.CodeOf(err) != connect.CodeAlreadyExists {
+	}); connect.CodeOf(err) != connect.CodeAlreadyExists {
 		t.Fatalf("duplicate pending invite code = %v, want AlreadyExists", connect.CodeOf(err))
 	}
 
-	revResp, err := svc.RevokeGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RevokeGroupInviteRequest{
+	revResp, err := svc.RevokeGroupInvite(t.Context(), &wicketv1.RevokeGroupInviteRequest{
 		InviteId: firstInviteID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("RevokeGroupInvite: %v", err)
 	}
-	if revResp.Msg.GetInvite().GetStatus() != InviteStatusRevoked {
-		t.Fatalf("revoked invite status = %q, want %q", revResp.Msg.GetInvite().GetStatus(), InviteStatusRevoked)
+	if revResp.GetInvite().GetStatus() != InviteStatusRevoked {
+		t.Fatalf("revoked invite status = %q, want %q", revResp.GetInvite().GetStatus(), InviteStatusRevoked)
 	}
 	outboxAfterRevoke, err := st.Reader().ListControlOutboxByPeerID(t.Context(), charliePeer.ID)
 	if err != nil {
@@ -385,10 +385,10 @@ func TestRevokeGroupInviteRemoveRevokesPendingAndPreRemovalReject(t *testing.T) 
 		t.Fatalf("enqueue bob invite outbox row: %v", err)
 	}
 
-	if _, err = svc.RemoveGroupMember(t.Context(), connect.NewRequest(&wicketv1.RemoveGroupMemberRequest{
+	if _, err = svc.RemoveGroupMember(t.Context(), &wicketv1.RemoveGroupMemberRequest{
 		ConversationId: groupID,
 		PeerId:         bobPeer.PublicID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("RemoveGroupMember(Bob): %v", err)
 	}
 	bobOutbox, err := st.Reader().ListControlOutboxByPeerID(t.Context(), bobPeer.ID)
@@ -587,7 +587,7 @@ func TestDeliverGroupInviteCapAndPruning(t *testing.T) {
 		if envErr != nil {
 			return envErr
 		}
-		_, callErr := svc.DeliverGroupInvite(t.Context(), connect.NewRequest(env))
+		_, callErr := svc.DeliverGroupInvite(t.Context(), env)
 		return callErr
 	}
 
@@ -610,10 +610,10 @@ func TestDeliverGroupInviteCapAndPruning(t *testing.T) {
 	}
 
 	// Decline the first invite; pruning it frees a slot and prevents replay.
-	if _, err := svc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err := svc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: firstID,
 		Accept:   false,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("decline invite: %v", err)
 	}
 	if err := sendInvite(uuid.NewV7().String(), uuid.NewV7().String()); err != nil {
@@ -631,13 +631,13 @@ func TestRespondGroupInviteRejoinGuard(t *testing.T) {
 	nowMs := now.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
 		Name: "Rejoin",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	if err != nil {
 		t.Fatalf("GetConversationByPublicID: %v", err)
@@ -742,10 +742,10 @@ func TestRespondGroupInviteRejoinGuard(t *testing.T) {
 
 	// Rogue (not admin in last folded state) with unrelated snapshot MUST be rejected.
 	rogueInvID := insertInvite(rogueKey.KeyID, "https://rogue.example.com", roguePriv, "wrong-hash", nowMs+10)
-	if _, err := svc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err := svc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: rogueInvID,
 		Accept:   true,
-	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("rogue rejoin code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 	// Mark rogue invite declined so the partial unique index allows the next pending invite for the same (group, invitee).
@@ -759,10 +759,10 @@ func TestRespondGroupInviteRejoinGuard(t *testing.T) {
 
 	// Rogue (not admin in last folded state) even WITH matching prev_snapshot_hash MUST be rejected.
 	rogueDescInvID := insertInvite(rogueKey.KeyID, "https://rogue.example.com", roguePriv, lastSnap.GetSnapshotHash(), lastSnap.GetSnapshotAtUnixMs()+10)
-	if _, err := svc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err := svc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: rogueDescInvID,
 		Accept:   true,
-	})); connect.CodeOf(err) != connect.CodePermissionDenied {
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("rogue descendant rejoin code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 	if _, err := st.Writer().UpdateGroupInviteStatus(t.Context(), sqlcgen.UpdateGroupInviteStatusParams{
@@ -775,10 +775,10 @@ func TestRespondGroupInviteRejoinGuard(t *testing.T) {
 
 	// Known admin from last folded state is allowed to rejoin.
 	adminInvID := insertInvite(adminKey.KeyID, "https://admin.example.com", adminPriv, "other-hash", nowMs+10)
-	if _, err := svc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err := svc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: adminInvID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("known admin rejoin failed: %v", err)
 	}
 
@@ -796,10 +796,10 @@ func TestRespondGroupInviteRejoinGuard(t *testing.T) {
 		t.Fatalf("mark left again: %v", err)
 	}
 	descInvID := insertInvite(adminKey.KeyID, "https://admin.example.com", adminPriv, curConv.BaseSnapshotHash, curSnap.GetSnapshotAtUnixMs()+10)
-	if _, err := svc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+	if _, err := svc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: descInvID,
 		Accept:   true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("known admin descendant snapshot rejoin failed: %v", err)
 	}
 }
@@ -868,23 +868,23 @@ func TestFoldMemberLeftDeterministicFallbackAndLeaveSuccessor(t *testing.T) {
 	// LeaveGroup requires successor_peer_id even when another admin exists.
 	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	svc, st, _ := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{Name: "Succ"}))
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{Name: "Succ"})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, _ := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	otherAdmin, _, _ := seedGroupMemberWithKey(t, st, conv.ID, "https://oa.example.com", "OA", RoleAdmin, now.UnixMilli())
 
-	if _, err := svc.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err := svc.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId: groupID,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("LeaveGroup without successor code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
-	if _, err := svc.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+	if _, err := svc.LeaveGroup(t.Context(), &wicketv1.LeaveGroupRequest{
 		ConversationId:  groupID,
 		SuccessorPeerId: otherAdmin.PublicID,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("LeaveGroup with successor: %v", err)
 	}
 }
@@ -895,11 +895,11 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	curNow := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	svc, st, _ := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return curNow })
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{Name: "DM"}))
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{Name: "DM"})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, _ := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	bobPeer, bobKey, bobPriv := seedGroupMemberWithKey(t, st, conv.ID, "https://bob.example.com", "Bob", RoleMember, curNow.UnixMilli())
 	if err = st.Writer().DowngradePeerToGroupOnly(t.Context(), sqlcgen.DowngradePeerToGroupOnlyParams{
@@ -910,26 +910,26 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	}
 
 	// Send outgoing DM request -> 30-day expiry populated, CancelDMRequest works and removes queued outbox row.
-	sendResp, err := svc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+	sendResp, err := svc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
 		PeerId:        bobPeer.PublicID,
 		SharedGroupId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("SendDMRequest: %v", err)
 	}
 	wantExpiry := curNow.UnixMilli() + DMRequestTTL.Milliseconds()
-	if got := sendResp.Msg.GetRequest().GetExpiresAtUnixMs(); got != wantExpiry {
+	if got := sendResp.GetRequest().GetExpiresAtUnixMs(); got != wantExpiry {
 		t.Fatalf("expires_at = %d, want %d", got, wantExpiry)
 	}
-	cancelledReqID := sendResp.Msg.GetRequest().GetRequestId()
-	cancelResp, err := svc.CancelDMRequest(t.Context(), connect.NewRequest(&wicketv1.CancelDMRequestRequest{
+	cancelledReqID := sendResp.GetRequest().GetRequestId()
+	cancelResp, err := svc.CancelDMRequest(t.Context(), &wicketv1.CancelDMRequestRequest{
 		RequestId: cancelledReqID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("CancelDMRequest: %v", err)
 	}
-	if cancelResp.Msg.GetRequest().GetStatus() != DMRequestStatusCancelled {
-		t.Fatalf("status = %q, want cancelled", cancelResp.Msg.GetRequest().GetStatus())
+	if cancelResp.GetRequest().GetStatus() != DMRequestStatusCancelled {
+		t.Fatalf("status = %q, want cancelled", cancelResp.GetRequest().GetStatus())
 	}
 	dmOutbox, err := st.Reader().ListControlOutboxByPeerID(t.Context(), bobPeer.ID)
 	if err != nil {
@@ -956,7 +956,7 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage cancelled RespondDirectMessage: %v", err)
 	}
-	if _, err = svc.RespondDirectMessage(t.Context(), connect.NewRequest(cancelRespEnv)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err = svc.RespondDirectMessage(t.Context(), cancelRespEnv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("RespondDirectMessage on cancelled code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
@@ -975,10 +975,10 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 		t.Fatalf("InsertDMRequest incoming: %v", err)
 	}
 	curNow = curNow.Add(DMRequestTTL + time.Second)
-	if _, err = svc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	if _, err = svc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: expReqID,
 		Accept:    true,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("expired RespondDMRequest code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 	dmRow, err := st.Reader().GetDMRequestByRequestID(t.Context(), expReqID)
@@ -1006,10 +1006,10 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DeleteConversationMember: %v", err)
 	}
-	if _, err = svc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+	if _, err = svc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
 		RequestId: freshReqID,
 		Accept:    true,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("accept without shared group code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
@@ -1027,12 +1027,12 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertDMRequest stale: %v", err)
 	}
-	listResp, err := svc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	listResp, err := svc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 	if err != nil {
 		t.Fatalf("ListDMRequests: %v", err)
 	}
 	foundExpired := false
-	for _, r := range listResp.Msg.GetRequests() {
+	for _, r := range listResp.GetRequests() {
 		if r.GetRequestId() == staleReqID && r.GetStatus() == DMRequestStatusExpired {
 			foundExpired = true
 		}
@@ -1055,7 +1055,7 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage expired RespondDirectMessage: %v", err)
 	}
-	if _, err = svc.RespondDirectMessage(t.Context(), connect.NewRequest(staleRespEnv)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err = svc.RespondDirectMessage(t.Context(), staleRespEnv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("RespondDirectMessage on already-expired code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
@@ -1086,7 +1086,7 @@ func TestDMRequestExpiryCancelAndSharedGroupRecheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage no-shared RespondDirectMessage: %v", err)
 	}
-	if _, err = svc.RespondDirectMessage(t.Context(), connect.NewRequest(noSharedEnv)); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	if _, err = svc.RespondDirectMessage(t.Context(), noSharedEnv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("RespondDirectMessage without shared group code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 }
@@ -1100,19 +1100,19 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 	svc.peerKeyLimiter = edge.NewLimiter(30, 15)
 	svc.groupEventLimiter = edge.NewLimiter(10, 5)
 
-	createResp, err := svc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{Name: "Rate"}))
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{Name: "Rate"})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
-	groupID := createResp.Msg.GetConversation().GetId()
+	groupID := createResp.GetConversation().GetId()
 	conv, _ := st.Reader().GetConversationByPublicID(t.Context(), groupID)
 	bobPeer, bobKey, bobPriv := seedGroupMemberWithKey(t, st, conv.ID, "https://bob.example.com", "Bob", RoleMember, nowMs)
 
 	// Cannot block a 1-on-1 contact.
-	if _, err = svc.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+	if _, err = svc.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
 		PeerId:  bobPeer.PublicID,
 		Blocked: true,
-	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("block contact code = %v, want FailedPrecondition", connect.CodeOf(err))
 	}
 
@@ -1123,20 +1123,20 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("DowngradePeerToGroupOnly: %v", err)
 	}
-	if _, err = svc.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+	if _, err = svc.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
 		PeerId:  bobPeer.PublicID,
 		Blocked: true,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("SetPeerBlocked(true): %v", err)
 	}
-	memResp, err := svc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+	memResp, err := svc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 		ConversationId: groupID,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ListGroupMembers: %v", err)
 	}
 	foundBlocked := false
-	for _, m := range memResp.Msg.GetMembers() {
+	for _, m := range memResp.GetMembers() {
 		if m.GetPeerId() == bobPeer.PublicID && m.GetIsBlocked() {
 			foundBlocked = true
 		}
@@ -1156,7 +1156,7 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 		Payload:       []byte("garbage"),
 		Signature:     []byte("bad-sig"),
 	}
-	if _, err = svc.DeliverGroupEvent(t.Context(), connect.NewRequest(badEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	if _, err = svc.DeliverGroupEvent(t.Context(), badEnv); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("spoofed DeliverGroupEvent code = %v, want Unauthenticated", connect.CodeOf(err))
 	}
 
@@ -1180,27 +1180,27 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 		Roster:           []*wicketv1.GroupMemberRef{{BaseUrl: bobPeer.BaseUrl, DisplayName: "Bob", KeyId: bobKey.KeyID, Role: RoleOwner}},
 	}, bobPriv)
 	invEnv, _ := coder.SignMessage(wicketv1connect.PeerServiceDeliverGroupInviteProcedure, peercrypto.DirectionRequest, bobKey.SuiteID, bobKey.KeyID, bobPriv, "https://owner.example.com", nil, &wicketv1.DeliverGroupInviteRequest{Proof: proof, Snapshot: snap})
-	if _, err = svc.DeliverGroupInvite(t.Context(), connect.NewRequest(invEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = svc.DeliverGroupInvite(t.Context(), invEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked DeliverGroupInvite code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 	_, evEnv := signEventEnvelope(t, curNow, bobKey.SuiteID, bobKey.KeyID, bobPriv, &wicketv1.DeliverGroupEventRequest{GroupId: groupID, EventType: EventMemberLeft, ActorKeyId: bobKey.KeyID, TimestampUnixMs: nowMs + 1})
-	if _, err = svc.DeliverGroupEvent(t.Context(), connect.NewRequest(evEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = svc.DeliverGroupEvent(t.Context(), evEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked DeliverGroupEvent code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 	dmEnv, _ := coder.SignMessage(wicketv1connect.PeerServiceRequestDirectMessageProcedure, peercrypto.DirectionRequest, bobKey.SuiteID, bobKey.KeyID, bobPriv, "https://owner.example.com", nil, &wicketv1.RequestDirectMessageRequest{RequestId: uuid.NewV7().String(), SharedGroupId: groupID})
-	if _, err = svc.RequestDirectMessage(t.Context(), connect.NewRequest(dmEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = svc.RequestDirectMessage(t.Context(), dmEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked RequestDirectMessage code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 	dmRespEnv, _ := coder.SignMessage(wicketv1connect.PeerServiceRespondDirectMessageProcedure, peercrypto.DirectionRequest, bobKey.SuiteID, bobKey.KeyID, bobPriv, "https://owner.example.com", nil, &wicketv1.RespondDirectMessageRequest{RequestId: uuid.NewV7().String(), Accepted: true})
-	if _, err = svc.RespondDirectMessage(t.Context(), connect.NewRequest(dmRespEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = svc.RespondDirectMessage(t.Context(), dmRespEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked RespondDirectMessage code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
 	// Unblock Bob and verify per-(group, actor) burst=5 limit applies cleanly.
-	if _, err = svc.SetPeerBlocked(t.Context(), connect.NewRequest(&wicketv1.SetPeerBlockedRequest{
+	if _, err = svc.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
 		PeerId:  bobPeer.PublicID,
 		Blocked: false,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("SetPeerBlocked(false): %v", err)
 	}
 	for i := range 5 {
@@ -1211,7 +1211,7 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 			GroupName:       fmt.Sprintf("Try %d", i),
 			TimestampUnixMs: nowMs + 10 + int64(i),
 		})
-		_, callErr := svc.DeliverGroupEvent(t.Context(), connect.NewRequest(e))
+		_, callErr := svc.DeliverGroupEvent(t.Context(), e)
 		if connect.CodeOf(callErr) == connect.CodeResourceExhausted {
 			t.Fatalf("event %d unexpectedly rate limited", i)
 		}
@@ -1223,7 +1223,7 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 		GroupName:       "Try 6",
 		TimestampUnixMs: nowMs + 20,
 	})
-	if _, err = svc.DeliverGroupEvent(t.Context(), connect.NewRequest(e6)); connect.CodeOf(err) != connect.CodeResourceExhausted {
+	if _, err = svc.DeliverGroupEvent(t.Context(), e6); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("6th event code = %v, want ResourceExhausted", connect.CodeOf(err))
 	}
 
@@ -1339,7 +1339,7 @@ func TestDeliverGroupInviteSupersedesAndSanitizes(t *testing.T) {
 		if envErr != nil {
 			return envErr
 		}
-		_, callErr := svc.DeliverGroupInvite(t.Context(), connect.NewRequest(env))
+		_, callErr := svc.DeliverGroupInvite(t.Context(), env)
 		return callErr
 	}
 

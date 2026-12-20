@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -138,21 +138,21 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 // the outbox worker for immediate delivery.
 func (s *Service) SendMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SendMessageRequest],
-) (*connect.Response[wicketv1.SendMessageResponse], error) {
-	convPublicID := strings.TrimSpace(req.Msg.GetConversationId())
+	req *wicketv1.SendMessageRequest,
+) (*wicketv1.SendMessageResponse, error) {
+	convPublicID := strings.TrimSpace(req.GetConversationId())
 	if convPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
 
-	contentType, err := normalizeSendContentType(req.Msg.GetContentType())
+	contentType, err := normalizeSendContentType(req.GetContentType())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err)
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
 
-	body := req.Msg.GetBody()
+	body := req.GetBody()
 	if bodyErr := validateMessageBody(body); bodyErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr)
+		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr.Error()).WithCause(bodyErr)
 	}
 
 	nowMs := s.now().UnixMilli()
@@ -165,12 +165,12 @@ func (s *Service) SendMessage(
 		conv, convErr := q.GetConversationByPublicID(ctx, convPublicID)
 		if convErr != nil {
 			if errors.Is(convErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("conversation not found"))
+				return connect.NewError(connect.CodeNotFound, "conversation not found")
 			}
 			return fmt.Errorf("lookup conversation: %w", convErr)
 		}
 		if conv.Kind == "group" && conv.LeftAt.Valid {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("you are no longer a member of this group"))
+			return connect.NewError(connect.CodeFailedPrecondition, "you are no longer a member of this group")
 		}
 
 		peerIDs, peersErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
@@ -179,9 +179,9 @@ func (s *Service) SendMessage(
 		}
 		if len(peerIDs) == 0 {
 			if conv.Kind == "group" {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("group has no other active members"))
+				return connect.NewError(connect.CodeFailedPrecondition, "group has no other active members")
 			}
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("conversation has no linked contact"))
+			return connect.NewError(connect.CodeFailedPrecondition, "conversation has no linked contact")
 		}
 
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
@@ -247,38 +247,38 @@ func (s *Service) SendMessage(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
 	s.store.Broker().Notify(eventID)
 	s.wakeOutbox()
 
-	return connect.NewResponse(&wicketv1.SendMessageResponse{
+	return &wicketv1.SendMessageResponse{
 		Message: protoMsg,
-	}), nil
+	}, nil
 }
 
 // GetMessageDeliveries returns per-recipient delivery status for an outgoing message.
 func (s *Service) GetMessageDeliveries(
 	ctx context.Context,
-	req *connect.Request[wicketv1.GetMessageDeliveriesRequest],
-) (*connect.Response[wicketv1.GetMessageDeliveriesResponse], error) {
-	msgPublicID := strings.TrimSpace(req.Msg.GetMessageId())
+	req *wicketv1.GetMessageDeliveriesRequest,
+) (*wicketv1.GetMessageDeliveriesResponse, error) {
+	msgPublicID := strings.TrimSpace(req.GetMessageId())
 	if msgPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "message_id is required")
 	}
 
 	msgRow, err := s.store.Reader().GetOwnerMessageByPublicID(ctx, msgPublicID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeNotFound, errors.New("message not found"))
+			return nil, connect.NewError(connect.CodeNotFound, "message not found")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup outgoing message: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup outgoing message: %v", err).WithCause(err)
 	}
 
 	rows, err := s.store.Reader().ListMessageDeliveriesByMessageID(ctx, msgRow.ID)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list message deliveries: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "list message deliveries: %v", err).WithCause(err)
 	}
 
 	deliveries := make([]*wicketv1.MessageDelivery, 0, len(rows))
@@ -293,9 +293,9 @@ func (s *Service) GetMessageDeliveries(
 		})
 	}
 
-	return connect.NewResponse(&wicketv1.GetMessageDeliveriesResponse{
+	return &wicketv1.GetMessageDeliveriesResponse{
 		Deliveries: deliveries,
-	}), nil
+	}, nil
 }
 
 // RetryMessage resets failed deliveries for an outgoing message back to pending,
@@ -305,11 +305,11 @@ func (s *Service) GetMessageDeliveries(
 // re-enqueues only failed recipients.
 func (s *Service) RetryMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.RetryMessageRequest],
-) (*connect.Response[wicketv1.RetryMessageResponse], error) {
-	msgPublicID := strings.TrimSpace(req.Msg.GetMessageId())
+	req *wicketv1.RetryMessageRequest,
+) (*wicketv1.RetryMessageResponse, error) {
+	msgPublicID := strings.TrimSpace(req.GetMessageId())
 	if msgPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "message_id is required")
 	}
 
 	nowMs := s.now().UnixMilli()
@@ -326,9 +326,9 @@ func (s *Service) RetryMessage(
 					return fmt.Errorf("check message existence: %w", countErr)
 				}
 				if count > 0 {
-					return connect.NewError(connect.CodeFailedPrecondition, errors.New("only outgoing messages can be retried"))
+					return connect.NewError(connect.CodeFailedPrecondition, "only outgoing messages can be retried")
 				}
-				return connect.NewError(connect.CodeNotFound, errors.New("message not found"))
+				return connect.NewError(connect.CodeNotFound, "message not found")
 			}
 			return fmt.Errorf("lookup outgoing message: %w", lookupErr)
 		}
@@ -336,14 +336,14 @@ func (s *Service) RetryMessage(
 		conv, convErr := q.GetConversationByID(ctx, msgRow.ConversationID)
 		if convErr != nil {
 			if errors.Is(convErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("conversation not found"))
+				return connect.NewError(connect.CodeNotFound, "conversation not found")
 			}
 			return fmt.Errorf("lookup conversation: %w", convErr)
 		}
 
 		if conv.Kind == "group" {
 			if conv.LeftAt.Valid {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("you are no longer a member of this group"))
+				return connect.NewError(connect.CodeFailedPrecondition, "you are no longer a member of this group")
 			}
 
 			allFailedPeerIDs, failErr := q.ListFailedDeliveryPeerIDs(ctx, msgRow.ID)
@@ -351,7 +351,7 @@ func (s *Service) RetryMessage(
 				return fmt.Errorf("list failed deliveries: %w", failErr)
 			}
 			if len(allFailedPeerIDs) == 0 {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("message has no failed deliveries to retry"))
+				return connect.NewError(connect.CodeFailedPrecondition, "message has no failed deliveries to retry")
 			}
 
 			failedPeerIDs, activeErr := q.ListFailedActiveGroupDeliveryPeerIDs(ctx, sqlcgen.ListFailedActiveGroupDeliveryPeerIDsParams{
@@ -482,7 +482,7 @@ func (s *Service) RetryMessage(
 		}
 
 		if msgRow.Status != statusFailed {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only failed messages can be retried"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only failed messages can be retried")
 		}
 
 		peerIDs, peersErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
@@ -490,7 +490,7 @@ func (s *Service) RetryMessage(
 			return fmt.Errorf("list conversation members: %w", peersErr)
 		}
 		if len(peerIDs) == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("conversation has no linked contact"))
+			return connect.NewError(connect.CodeFailedPrecondition, "conversation has no linked contact")
 		}
 
 		updated, updateErr := q.UpdateMessageStatus(ctx, sqlcgen.UpdateMessageStatusParams{
@@ -534,20 +534,20 @@ func (s *Service) RetryMessage(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
 	for _, id := range eventIDs {
 		s.store.Broker().Notify(id)
 	}
 	if noActiveFailed {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no active failed recipients remain to retry"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "no active failed recipients remain to retry")
 	}
 	s.wakeOutbox()
 
-	return connect.NewResponse(&wicketv1.RetryMessageResponse{
+	return &wicketv1.RetryMessageResponse{
 		Message: protoMsg,
-	}), nil
+	}, nil
 }
 
 // DeliverMessage implements PeerService.DeliverMessage. It resolves the
@@ -556,26 +556,26 @@ func (s *Service) RetryMessage(
 // persists the message and MessageCreated event, and returns a signed response.
 func (s *Service) DeliverMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
-	env := req.Msg
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
+	env := req
 	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing sender envelope authentication"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
 	}
 	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("message is for another server"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "message is for another server")
 	}
 
 	// Resolve sender's pinned public key by indexed key_id BEFORE parsing payload.
 	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+			return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
 	}
 	if peerKey.SuiteID != env.GetSuiteId() {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
 	}
 
 	var deliverReq wicketv1.DeliverMessageRequest
@@ -587,33 +587,33 @@ func (s *Service) DeliverMessage(
 		&deliverReq,
 	); verifyErr != nil {
 		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed message payload"))
+			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed message payload")
 		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid message signature"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid message signature")
 	}
 	if peerKey.IsBlocked != 0 {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 	}
 	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
 	}
 	if peerKey.IsContact == 0 {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "sender is not a linked contact")
 	}
 
 	messageID := strings.TrimSpace(deliverReq.GetMessageId())
 	if messageID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "message_id is required")
 	}
 	if len(messageID) > maxRemoteMessageIDLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("message_id must be at most %d bytes", maxRemoteMessageIDLen))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "message_id must be at most %d bytes", maxRemoteMessageIDLen)
 	}
 	if deliverReq.GetContentType() != ContentTypeTextPlain {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unsupported content_type"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "unsupported content_type")
 	}
 	body := deliverReq.GetBody()
 	if bodyErr := validateMessageBody(body); bodyErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr)
+		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr.Error()).WithCause(bodyErr)
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -632,15 +632,15 @@ func (s *Service) DeliverMessage(
 		activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				return connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
 		if activeKey.IsBlocked != 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+			return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 		}
 		if activeKey.IsContact == 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not a linked contact"))
+			return connect.NewError(connect.CodePermissionDenied, "sender is not a linked contact")
 		}
 
 		conv, convErr := ensureDMConversationTx(ctx, q, activeKey.PeerID, nowMs)
@@ -654,7 +654,7 @@ func (s *Service) DeliverMessage(
 		})
 		if lookupErr == nil {
 			if existing.ConversationID != conv.ID {
-				return connect.NewError(connect.CodePermissionDenied, errors.New("message_id belongs to a different conversation"))
+				return connect.NewError(connect.CodePermissionDenied, "message_id belongs to a different conversation")
 			}
 			receivedAtMs = existing.CreatedAt
 			return nil
@@ -668,7 +668,7 @@ func (s *Service) DeliverMessage(
 			PublicID:       messageID,
 		})
 		if convLookupErr == nil {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("message_id conflicts with an existing message in this conversation"))
+			return connect.NewError(connect.CodePermissionDenied, "message_id conflicts with an existing message in this conversation")
 		}
 		if !errors.Is(convLookupErr, sql.ErrNoRows) {
 			return fmt.Errorf("check conversation message_id uniqueness: %w", convLookupErr)
@@ -709,7 +709,7 @@ func (s *Service) DeliverMessage(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
 	if inserted {
@@ -722,7 +722,7 @@ func (s *Service) DeliverMessage(
 	}
 	reqHash, err := peercrypto.RequestHash(env, wicketv1connect.PeerServiceDeliverMessageProcedure)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("hash deliver request: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "hash deliver request: %v", err).WithCause(err)
 	}
 	signedResp, err := s.coder.SignMessage(
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
@@ -735,10 +735,10 @@ func (s *Service) DeliverMessage(
 		deliverResp,
 	)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign deliver response: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "sign deliver response: %v", err).WithCause(err)
 	}
 
-	return connect.NewResponse(signedResp), nil
+	return signedResp, nil
 }
 
 // DeliverGroupMessage implements PeerService.DeliverGroupMessage. It verifies
@@ -754,14 +754,14 @@ func (s *Service) DeliverMessage(
 // creator downtime does not halt the group or require host migration on leave.
 func (s *Service) DeliverGroupMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
-	env := req.Msg
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
+	env := req
 	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing sender envelope authentication"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
 	}
 	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("group message is for another server"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "group message is for another server")
 	}
 
 	var senderSuiteID string
@@ -800,20 +800,20 @@ func (s *Service) DeliverGroupMessage(
 				senderBaseURL = recheckKey.BaseUrl
 				senderBlocked = recheckKey.IsBlocked != 0
 			case errors.Is(recheckErr, sql.ErrNoRows):
-				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 			default:
-				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("recheck sender key: %w", recheckErr))
+				return nil, connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr)
 			}
 		default:
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending sender peer: %w", pendErr))
+			return nil, connect.Errorf(connect.CodeInternal, "lookup pending sender peer: %v", pendErr).WithCause(pendErr)
 		}
 
 	default:
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
 	}
 
 	if senderSuiteID != env.GetSuiteId() {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
 	}
 
 	var deliverReq wicketv1.DeliverGroupMessageRequest
@@ -825,34 +825,34 @@ func (s *Service) DeliverGroupMessage(
 		&deliverReq,
 	); verifyErr != nil {
 		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed group message payload"))
+			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed group message payload")
 		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid group message signature"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid group message signature")
 	}
 	if senderBlocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 	}
 	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
 	}
 
 	groupID := strings.TrimSpace(deliverReq.GetGroupId())
 	if groupID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("group_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "group_id is required")
 	}
 	messageID := strings.TrimSpace(deliverReq.GetMessageId())
 	if messageID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("message_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "message_id is required")
 	}
 	if len(messageID) > maxRemoteMessageIDLen {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("message_id must be at most %d bytes", maxRemoteMessageIDLen))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "message_id must be at most %d bytes", maxRemoteMessageIDLen)
 	}
 	if deliverReq.GetContentType() != ContentTypeTextPlain {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("unsupported content_type"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "unsupported content_type")
 	}
 	body := deliverReq.GetBody()
 	if bodyErr := validateMessageBody(body); bodyErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr)
+		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr.Error()).WithCause(bodyErr)
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -869,26 +869,26 @@ func (s *Service) DeliverGroupMessage(
 		activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				return connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
 		if activeKey.IsBlocked != 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+			return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 		}
 
 		conv, convErr := q.GetConversationByPublicID(ctx, groupID)
 		if convErr != nil {
 			if errors.Is(convErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodePermissionDenied, errors.New("group conversation not found"))
+				return connect.NewError(connect.CodePermissionDenied, "group conversation not found")
 			}
 			return fmt.Errorf("lookup group conversation: %w", convErr)
 		}
 		if conv.Kind != "group" {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("conversation is not a group"))
+			return connect.NewError(connect.CodePermissionDenied, "conversation is not a group")
 		}
 		if conv.LeftAt.Valid {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("this server is no longer a member of the group"))
+			return connect.NewError(connect.CodeFailedPrecondition, "this server is no longer a member of the group")
 		}
 
 		isMember, memErr := q.IsConversationMember(ctx, sqlcgen.IsConversationMemberParams{
@@ -899,7 +899,7 @@ func (s *Service) DeliverGroupMessage(
 			return fmt.Errorf("check group membership: %w", memErr)
 		}
 		if !isMember {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("sender is not an active member of this group"))
+			return connect.NewError(connect.CodePermissionDenied, "sender is not an active member of this group")
 		}
 
 		existing, lookupErr := q.GetPeerMessageByPublicID(ctx, sqlcgen.GetPeerMessageByPublicIDParams{
@@ -908,7 +908,7 @@ func (s *Service) DeliverGroupMessage(
 		})
 		if lookupErr == nil {
 			if existing.ConversationID != conv.ID {
-				return connect.NewError(connect.CodePermissionDenied, errors.New("message_id belongs to a different conversation"))
+				return connect.NewError(connect.CodePermissionDenied, "message_id belongs to a different conversation")
 			}
 			receivedAtMs = existing.CreatedAt
 			return nil
@@ -922,7 +922,7 @@ func (s *Service) DeliverGroupMessage(
 			PublicID:       messageID,
 		})
 		if convLookupErr == nil {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("message_id conflicts with an existing message in this conversation"))
+			return connect.NewError(connect.CodePermissionDenied, "message_id conflicts with an existing message in this conversation")
 		}
 		if !errors.Is(convLookupErr, sql.ErrNoRows) {
 			return fmt.Errorf("check group conversation message_id uniqueness: %w", convLookupErr)
@@ -968,7 +968,7 @@ func (s *Service) DeliverGroupMessage(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
 	if inserted {
@@ -981,7 +981,7 @@ func (s *Service) DeliverGroupMessage(
 	}
 	reqHash, err := peercrypto.RequestHash(env, wicketv1connect.PeerServiceDeliverGroupMessageProcedure)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("hash deliver group message request: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "hash deliver group message request: %v", err).WithCause(err)
 	}
 	signedResp, err := s.coder.SignMessage(
 		wicketv1connect.PeerServiceDeliverGroupMessageProcedure,
@@ -994,15 +994,15 @@ func (s *Service) DeliverGroupMessage(
 		deliverResp,
 	)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign deliver group message response: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "sign deliver group message response: %v", err).WithCause(err)
 	}
 
-	return connect.NewResponse(signedResp), nil
+	return signedResp, nil
 }
 
 func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
 	if s.peerKeyVerifier == nil {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, errors.New("peer key verification unavailable"))
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, "peer key verification unavailable")
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
 	defer cancel()
@@ -1019,12 +1019,12 @@ func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID 
 					}
 				}
 			}
-			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 		}
 		if errors.Is(err, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(err) {
-			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("peer server key verification failed: %w", err))
+			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.Errorf(connect.CodeUnauthenticated, "peer server key verification failed: %v", err).WithCause(err)
 		}
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, fmt.Errorf("peer server key temporarily unreachable: %w", err))
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.Errorf(connect.CodeUnavailable, "peer server key temporarily unreachable: %v", err).WithCause(err)
 	}
 	return promotedPeer, promotedKey, nil
 }
@@ -1033,11 +1033,11 @@ func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID 
 // timestamp descending (falling back to conversation updated_at/created_at).
 func (s *Service) ListConversations(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.ListConversationsRequest],
-) (*connect.Response[wicketv1.ListConversationsResponse], error) {
+	_ *wicketv1.ListConversationsRequest,
+) (*wicketv1.ListConversationsResponse, error) {
 	rows, err := s.store.Reader().ListConversationsWithDetails(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list conversations: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "list conversations: %v", err).WithCause(err)
 	}
 
 	conversations := make([]*wicketv1.Conversation, 0, len(rows))
@@ -1045,24 +1045,24 @@ func (s *Service) ListConversations(
 		conversations = append(conversations, conversationRowToProto(row))
 	}
 
-	return connect.NewResponse(&wicketv1.ListConversationsResponse{
+	return &wicketv1.ListConversationsResponse{
 		Conversations: conversations,
-	}), nil
+	}, nil
 }
 
 // ListMessages paginates messages newest-first using an optional before_id cursor.
 func (s *Service) ListMessages(
 	ctx context.Context,
-	req *connect.Request[wicketv1.ListMessagesRequest],
-) (*connect.Response[wicketv1.ListMessagesResponse], error) {
-	convPublicID := strings.TrimSpace(req.Msg.GetConversationId())
+	req *wicketv1.ListMessagesRequest,
+) (*wicketv1.ListMessagesResponse, error) {
+	convPublicID := strings.TrimSpace(req.GetConversationId())
 	if convPublicID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("conversation_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
 
-	rawLimit := req.Msg.GetLimit()
+	rawLimit := req.GetLimit()
 	if rawLimit < 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("limit must be non-negative"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "limit must be non-negative")
 	}
 	limit := int(rawLimit)
 	if limit == 0 {
@@ -1073,12 +1073,12 @@ func (s *Service) ListMessages(
 	conv, err := s.store.Reader().GetConversationByPublicID(ctx, convPublicID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeNotFound, errors.New("conversation not found"))
+			return nil, connect.NewError(connect.CodeNotFound, "conversation not found")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup conversation: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup conversation: %v", err).WithCause(err)
 	}
 
-	beforeID := strings.TrimSpace(req.Msg.GetBeforeId())
+	beforeID := strings.TrimSpace(req.GetBeforeId())
 	var messages []*wicketv1.Message
 	hasMore := false
 
@@ -1088,7 +1088,7 @@ func (s *Service) ListMessages(
 			Limit:          int64(limit + 1),
 		})
 		if listErr != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list messages: %w", listErr))
+			return nil, connect.Errorf(connect.CodeInternal, "list messages: %v", listErr).WithCause(listErr)
 		}
 		if len(rows) > limit {
 			hasMore = true
@@ -1105,9 +1105,9 @@ func (s *Service) ListMessages(
 		})
 		if cursorErr != nil {
 			if errors.Is(cursorErr, sql.ErrNoRows) {
-				return nil, connect.NewError(connect.CodeNotFound, errors.New("before_id message not found in conversation"))
+				return nil, connect.NewError(connect.CodeNotFound, "before_id message not found in conversation")
 			}
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup before_id cursor: %w", cursorErr))
+			return nil, connect.Errorf(connect.CodeInternal, "lookup before_id cursor: %v", cursorErr).WithCause(cursorErr)
 		}
 		rows, listErr := s.store.Reader().ListMessagesBeforeID(ctx, sqlcgen.ListMessagesBeforeIDParams{
 			ConversationID: conv.ID,
@@ -1115,7 +1115,7 @@ func (s *Service) ListMessages(
 			Limit:          int64(limit + 1),
 		})
 		if listErr != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list messages: %w", listErr))
+			return nil, connect.Errorf(connect.CodeInternal, "list messages: %v", listErr).WithCause(listErr)
 		}
 		if len(rows) > limit {
 			hasMore = true
@@ -1127,10 +1127,10 @@ func (s *Service) ListMessages(
 		}
 	}
 
-	return connect.NewResponse(&wicketv1.ListMessagesResponse{
+	return &wicketv1.ListMessagesResponse{
 		Messages: messages,
 		HasMore:  hasMore,
-	}), nil
+	}, nil
 }
 
 func (s *Service) wakeOutbox() {
@@ -1143,9 +1143,9 @@ func (s *Service) loadActiveServerKey(ctx context.Context) (sqlcgen.ServerKey, e
 	key, err := s.store.Reader().GetActiveServerKey(ctx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("server signing key is not initialized"))
+			return sqlcgen.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
 		}
-		return sqlcgen.ServerKey{}, connect.NewError(connect.CodeInternal, fmt.Errorf("load active server key: %w", err))
+		return sqlcgen.ServerKey{}, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
 	}
 	return key, nil
 }

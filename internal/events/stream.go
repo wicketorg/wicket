@@ -3,12 +3,12 @@ package events
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -58,12 +58,12 @@ func NewService(st *store.Store, broker *Broker) (*Service, error) {
 // the client refetches state.
 func (s *Service) SubscribeEvents(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SubscribeEventsRequest],
-	stream *connect.ServerStream[wicketv1.SubscribeEventsResponse],
+	req *wicketv1.SubscribeEventsRequest,
+	stream wicketv1connect.ClientServiceSubscribeEventsServerStream,
 ) error {
-	afterID := req.Msg.GetAfterEventId()
+	afterID := req.GetAfterEventId()
 	if afterID < 0 {
-		return connect.NewError(connect.CodeInvalidArgument, errors.New("after_event_id must be non-negative"))
+		return connect.NewError(connect.CodeInvalidArgument, "after_event_id must be non-negative")
 	}
 
 	// Subscribe before reading bounds so no events committed concurrently are missed.
@@ -75,7 +75,7 @@ func (s *Service) SubscribeEvents(
 		if ctx.Err() != nil {
 			return nil
 		}
-		return connect.NewError(connect.CodeInternal, fmt.Errorf("read event bounds: %w", err))
+		return connect.Errorf(connect.CodeInternal, "read event bounds: %v", err).WithCause(err)
 	}
 
 	var cursor int64
@@ -85,7 +85,7 @@ func (s *Service) SubscribeEvents(
 		if isCursorPrunedOrStale(afterID, bounds) {
 			return connect.NewError(
 				connect.CodeFailedPrecondition,
-				errors.New("event cursor has been pruned; refetch state"),
+				"event cursor has been pruned; refetch state",
 			)
 		}
 		cursor = afterID
@@ -93,7 +93,7 @@ func (s *Service) SubscribeEvents(
 
 	// Flush HTTP response headers so clients and reverse proxies do not block
 	// waiting for the first live event.
-	if err := stream.Send(nil); err != nil {
+	if err := stream.SendHeaders(); err != nil {
 		return err
 	}
 
@@ -139,7 +139,7 @@ func (s *Service) SubscribeEvents(
 func (s *Service) drainEvents(
 	ctx context.Context,
 	cursor int64,
-	stream *connect.ServerStream[wicketv1.SubscribeEventsResponse],
+	stream wicketv1connect.ClientServiceSubscribeEventsServerStream,
 ) (int64, error) {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -150,12 +150,12 @@ func (s *Service) drainEvents(
 		err := s.store.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
 			bounds, boundsErr := q.GetEventBounds(ctx)
 			if boundsErr != nil {
-				return connect.NewError(connect.CodeInternal, fmt.Errorf("read event bounds: %w", boundsErr))
+				return connect.Errorf(connect.CodeInternal, "read event bounds: %v", boundsErr).WithCause(boundsErr)
 			}
 			if (cursor > 0 && bounds.MinID == 0) || (bounds.MinID > 0 && cursor+1 < bounds.MinID) {
 				return connect.NewError(
 					connect.CodeFailedPrecondition,
-					errors.New("event cursor has been pruned; refetch state"),
+					"event cursor has been pruned; refetch state",
 				)
 			}
 
@@ -165,7 +165,7 @@ func (s *Service) drainEvents(
 				Limit: eventBatchSize,
 			})
 			if listErr != nil {
-				return connect.NewError(connect.CodeInternal, fmt.Errorf("list events after %d: %w", cursor, listErr))
+				return connect.Errorf(connect.CodeInternal, "list events after %d: %v", cursor, listErr).WithCause(listErr)
 			}
 			return nil
 		})
@@ -179,7 +179,7 @@ func (s *Service) drainEvents(
 		for _, row := range rows {
 			ev, decodeErr := Decode(row.ID, row.Payload)
 			if decodeErr != nil {
-				return cursor, connect.NewError(connect.CodeInternal, decodeErr)
+				return cursor, connect.NewError(connect.CodeInternal, decodeErr.Error()).WithCause(decodeErr)
 			}
 			if sendErr := stream.Send(ev); sendErr != nil {
 				return cursor, sendErr

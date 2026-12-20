@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"connectrpc.com/connect"
 	"golang.org/x/sync/singleflight"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -163,9 +162,9 @@ func (f *serverKeyFetcher) fetchOnce(parentCtx context.Context, normURL string) 
 	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), f.timeout)
 	defer cancel()
 
-	resp, err := remoteClient.GetServerKey(fetchCtx, connect.NewRequest(&wicketv1.GetServerKeyRequest{
+	resp, err := remoteClient.GetServerKey(fetchCtx, &wicketv1.GetServerKeyRequest{
 		Nonce: nonce,
-	}))
+	})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			f.setNegative(normURL, err)
@@ -173,7 +172,7 @@ func (f *serverKeyFetcher) fetchOnce(parentCtx context.Context, normURL string) 
 		return VerifiedServerKey{}, err
 	}
 
-	verified, err := verifyServerKeyResponse(f.registry, normURL, nonce, resp.Msg)
+	verified, err := verifyServerKeyResponse(f.registry, normURL, nonce, resp)
 	if err != nil {
 		f.setNegative(normURL, err)
 		return VerifiedServerKey{}, err

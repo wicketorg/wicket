@@ -5,7 +5,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -97,7 +97,7 @@ func TestDeliverMessageAndGroupMessageBlockedAndRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage DM: %v", err)
 	}
-	if _, err = svc.DeliverMessage(t.Context(), connect.NewRequest(dmEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err = svc.DeliverMessage(t.Context(), dmEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked DeliverMessage code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
@@ -114,7 +114,7 @@ func TestDeliverMessageAndGroupMessageBlockedAndRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignMessage group: %v", err)
 	}
-	if _, err := svc.DeliverGroupMessage(t.Context(), connect.NewRequest(grpEnv)); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := svc.DeliverGroupMessage(t.Context(), grpEnv); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("blocked DeliverGroupMessage code = %v, want PermissionDenied", connect.CodeOf(err))
 	}
 
@@ -134,15 +134,15 @@ func TestDeliverMessageAndGroupMessageBlockedAndRateLimit(t *testing.T) {
 		Payload:       []byte("x"),
 		Signature:     []byte("bad"),
 	}
-	if _, err := svc.DeliverMessage(t.Context(), connect.NewRequest(badEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	if _, err := svc.DeliverMessage(t.Context(), badEnv); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("spoofed DeliverMessage code = %v, want Unauthenticated", connect.CodeOf(err))
 	}
 	for range 2 {
-		if _, err := svc.DeliverGroupMessage(t.Context(), connect.NewRequest(grpEnv)); connect.CodeOf(err) == connect.CodeResourceExhausted {
+		if _, err := svc.DeliverGroupMessage(t.Context(), grpEnv); connect.CodeOf(err) == connect.CodeResourceExhausted {
 			t.Fatal("DeliverGroupMessage unexpectedly rate limited within burst")
 		}
 	}
-	if _, err := svc.DeliverMessage(t.Context(), connect.NewRequest(dmEnv)); connect.CodeOf(err) != connect.CodeResourceExhausted {
+	if _, err := svc.DeliverMessage(t.Context(), dmEnv); connect.CodeOf(err) != connect.CodeResourceExhausted {
 		t.Fatalf("3rd request across shared limiter code = %v, want ResourceExhausted", connect.CodeOf(err))
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
@@ -25,11 +25,11 @@ var _ wicketv1connect.AuthServiceHandler = (*Service)(nil)
 // recovery token is active, and whether the caller has a valid session cookie.
 func (s *Service) GetAuthStatus(
 	ctx context.Context,
-	req *connect.Request[wicketv1.GetAuthStatusRequest],
-) (*connect.Response[wicketv1.GetAuthStatusResponse], error) {
+	_ *wicketv1.GetAuthStatusRequest,
+) (*wicketv1.GetAuthStatusResponse, error) {
 	passkeyCount, err := s.store.Reader().CountPasskeys(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("count passkeys: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "count passkeys: %v", err).WithCause(err)
 	}
 
 	needsSetup := passkeyCount == 0
@@ -42,52 +42,52 @@ func (s *Service) GetAuthStatus(
 			NowMs: s.now().UnixMilli(),
 		})
 		if err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("check recovery token: %w", err))
+			return nil, connect.Errorf(connect.CodeInternal, "check recovery token: %v", err).WithCause(err)
 		}
 
-		authenticated, err = s.validateSession(ctx, req.Header())
+		authenticated, err = s.validateSession(ctx, requestHeader(ctx))
 		if err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("validate session: %w", err))
+			return nil, connect.Errorf(connect.CodeInternal, "validate session: %v", err).WithCause(err)
 		}
 	}
 
-	return connect.NewResponse(&wicketv1.GetAuthStatusResponse{
+	return &wicketv1.GetAuthStatusResponse{
 		NeedsSetup:        needsSetup,
 		RecoveryAvailable: recoveryAvailable,
 		Authenticated:     authenticated,
-	}), nil
+	}, nil
 }
 
 // BeginSetup validates a bootstrap or recovery token and starts a WebAuthn
 // passkey registration ceremony.
 func (s *Service) BeginSetup(
 	ctx context.Context,
-	req *connect.Request[wicketv1.BeginSetupRequest],
-) (*connect.Response[wicketv1.BeginSetupResponse], error) {
-	rawToken := strings.TrimSpace(req.Msg.GetToken())
+	req *wicketv1.BeginSetupRequest,
+) (*wicketv1.BeginSetupResponse, error) {
+	rawToken := strings.TrimSpace(req.GetToken())
 	if rawToken == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("token is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "token is required")
 	}
 
 	authToken, err := s.store.Reader().GetAuthTokenByHash(ctx, hashToken(rawToken))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid setup or recovery token"))
+			return nil, connect.NewError(connect.CodeUnauthenticated, "invalid setup or recovery token")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup auth token: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup auth token: %v", err).WithCause(err)
 	}
 
 	nowMs := s.now().UnixMilli()
 	if authToken.UsedAt.Valid {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("token has already been used"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "token has already been used")
 	}
 	if authToken.ExpiresAt.Valid && authToken.ExpiresAt.Int64 <= nowMs {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("token has expired"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "token has expired")
 	}
 
 	passkeyCount, err := s.store.Reader().CountPasskeys(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("count passkeys: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "count passkeys: %v", err).WithCause(err)
 	}
 
 	var isRecovery bool
@@ -96,25 +96,25 @@ func (s *Service) BeginSetup(
 	switch authToken.Kind {
 	case TokenKindSetup:
 		if passkeyCount > 0 {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("server is already initialized"))
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "server is already initialized")
 		}
 		var nameErr error
-		displayName, nameErr = nameutil.ValidateRequired(req.Msg.GetDisplayName(), "display name")
+		displayName, nameErr = nameutil.ValidateRequired(req.GetDisplayName(), "display name")
 		if nameErr != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, nameErr)
+			return nil, connect.NewError(connect.CodeInvalidArgument, nameErr.Error()).WithCause(nameErr)
 		}
 	case TokenKindRecovery:
 		if passkeyCount == 0 {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("server is not initialized"))
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
 		}
 		isRecovery = true
 		ident, identErr := s.store.Reader().GetServerIdentity(ctx)
 		if identErr != nil && !errors.Is(identErr, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("load server identity: %w", identErr))
+			return nil, connect.Errorf(connect.CodeInternal, "load server identity: %v", identErr).WithCause(identErr)
 		}
 		displayName = ident.DisplayName
 	default:
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("unknown auth token kind: %s", authToken.Kind))
+		return nil, connect.Errorf(connect.CodeInternal, "unknown auth token kind: %s", authToken.Kind)
 	}
 
 	user := ownerUser{displayName: displayName}
@@ -123,12 +123,12 @@ func (s *Service) BeginSetup(
 		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementPreferred),
 	)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("begin webauthn registration: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "begin webauthn registration: %v", err).WithCause(err)
 	}
 
 	creationJSON, err := json.Marshal(creation)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal creation options: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal creation options: %v", err).WithCause(err)
 	}
 
 	challengeID, err := s.challenges.put(ctx, challengeEntry{
@@ -142,11 +142,11 @@ func (s *Service) BeginSetup(
 		return nil, err
 	}
 
-	return connect.NewResponse(&wicketv1.BeginSetupResponse{
+	return &wicketv1.BeginSetupResponse{
 		ChallengeId:         challengeID,
 		CreationOptionsJson: creationJSON,
 		IsRecovery:          isRecovery,
-	}), nil
+	}, nil
 }
 
 // FinishSetup verifies the WebAuthn registration response, atomically consumes
@@ -154,42 +154,42 @@ func (s *Service) BeginSetup(
 // passkeys and sessions during recovery), and sets a persistent session cookie.
 func (s *Service) FinishSetup(
 	ctx context.Context,
-	req *connect.Request[wicketv1.FinishSetupRequest],
-) (*connect.Response[wicketv1.FinishSetupResponse], error) {
-	challengeID := strings.TrimSpace(req.Msg.GetChallengeId())
-	if challengeID == "" || len(req.Msg.GetCredentialJson()) == 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("challenge_id and credential_json are required"))
+	req *wicketv1.FinishSetupRequest,
+) (*wicketv1.FinishSetupResponse, error) {
+	challengeID := strings.TrimSpace(req.GetChallengeId())
+	if challengeID == "" || len(req.GetCredentialJson()) == 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "challenge_id and credential_json are required")
 	}
 
 	entry, ok := s.challenges.consume(challengeID, challengeSetup)
 	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid or expired setup challenge"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired setup challenge")
 	}
 
-	parsed, err := protocol.ParseCredentialCreationResponseBytes(req.Msg.GetCredentialJson())
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(req.GetCredentialJson())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("parse credential response: %w", err))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "parse credential response: %v", err).WithCause(err)
 	}
 
 	user := ownerUser{displayName: entry.displayName}
 	cred, err := s.webauthn.CreateCredential(user, *entry.sessionData, parsed)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("verify registration credential: %w", err))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "verify registration credential: %v", err).WithCause(err)
 	}
 
 	credJSON, err := json.Marshal(cred)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal credential: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal credential: %v", err).WithCause(err)
 	}
 
-	passkeyName := strings.TrimSpace(req.Msg.GetPasskeyName())
+	passkeyName := strings.TrimSpace(req.GetPasskeyName())
 	if passkeyName == "" {
 		passkeyName = "Passkey"
 	}
 
 	sessionToken, sessionHash, err := generateToken()
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("generate session token: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "generate session token: %v", err).WithCause(err)
 	}
 
 	now := s.now()
@@ -208,7 +208,7 @@ func (s *Service) FinishSetup(
 			return fmt.Errorf("consume auth token: %w", consumeErr)
 		}
 		if consumed == 0 {
-			return connect.NewError(connect.CodeUnauthenticated, errors.New("token has already been used or expired"))
+			return connect.NewError(connect.CodeUnauthenticated, "token has already been used or expired")
 		}
 
 		if !entry.isRecovery {
@@ -217,7 +217,7 @@ func (s *Service) FinishSetup(
 				return fmt.Errorf("count passkeys: %w", countErr)
 			}
 			if count > 0 {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("server is already initialized"))
+				return connect.NewError(connect.CodeFailedPrecondition, "server is already initialized")
 			}
 
 			ident, upsertErr := q.UpsertServerIdentity(ctx, sqlcgen.UpsertServerIdentityParams{
@@ -270,37 +270,36 @@ func (s *Service) FinishSetup(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
-	resp := connect.NewResponse(&wicketv1.FinishSetupResponse{
+	s.setSessionCookie(responseHeader(ctx), sessionToken, expiresAt)
+	return &wicketv1.FinishSetupResponse{
 		DisplayName: finalDisplayName,
-	})
-	s.setSessionCookie(resp.Header(), sessionToken, expiresAt)
-	return resp, nil
+	}, nil
 }
 
 // BeginLogin starts a WebAuthn assertion ceremony against stored passkeys.
 func (s *Service) BeginLogin(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.BeginLoginRequest],
-) (*connect.Response[wicketv1.BeginLoginResponse], error) {
+	_ *wicketv1.BeginLoginRequest,
+) (*wicketv1.BeginLoginResponse, error) {
 	user, err := s.loadOwnerUser(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 	if len(user.credentials) == 0 {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("server is not initialized"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
 	}
 
 	assertion, sessionData, err := s.webauthn.BeginLogin(user)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("begin webauthn login: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "begin webauthn login: %v", err).WithCause(err)
 	}
 
 	assertionJSON, err := json.Marshal(assertion)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal request options: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal request options: %v", err).WithCause(err)
 	}
 
 	challengeID, err := s.challenges.put(ctx, challengeEntry{
@@ -311,10 +310,10 @@ func (s *Service) BeginLogin(
 		return nil, err
 	}
 
-	return connect.NewResponse(&wicketv1.BeginLoginResponse{
+	return &wicketv1.BeginLoginResponse{
 		ChallengeId:        challengeID,
 		RequestOptionsJson: assertionJSON,
-	}), nil
+	}, nil
 }
 
 // FinishLogin verifies a WebAuthn assertion response, updates the passkey's
@@ -322,47 +321,47 @@ func (s *Service) BeginLogin(
 // cookie.
 func (s *Service) FinishLogin(
 	ctx context.Context,
-	req *connect.Request[wicketv1.FinishLoginRequest],
-) (*connect.Response[wicketv1.FinishLoginResponse], error) {
-	challengeID := strings.TrimSpace(req.Msg.GetChallengeId())
-	if challengeID == "" || len(req.Msg.GetCredentialJson()) == 0 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("challenge_id and credential_json are required"))
+	req *wicketv1.FinishLoginRequest,
+) (*wicketv1.FinishLoginResponse, error) {
+	challengeID := strings.TrimSpace(req.GetChallengeId())
+	if challengeID == "" || len(req.GetCredentialJson()) == 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "challenge_id and credential_json are required")
 	}
 
 	entry, ok := s.challenges.consume(challengeID, challengeLogin)
 	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid or expired login challenge"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired login challenge")
 	}
 
-	parsed, err := protocol.ParseCredentialRequestResponseBytes(req.Msg.GetCredentialJson())
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(req.GetCredentialJson())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("parse assertion response: %w", err))
+		return nil, connect.Errorf(connect.CodeInvalidArgument, "parse assertion response: %v", err).WithCause(err)
 	}
 
 	user, err := s.loadOwnerUser(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 	if len(user.credentials) == 0 {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("server is not initialized"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
 	}
 
 	cred, err := s.webauthn.ValidateLogin(user, *entry.sessionData, parsed)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeUnauthenticated, fmt.Errorf("verify login assertion: %w", err))
+		return nil, connect.Errorf(connect.CodeUnauthenticated, "verify login assertion: %v", err).WithCause(err)
 	}
 	if cred.Authenticator.CloneWarning {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("passkey authenticator clone detected"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "passkey authenticator clone detected")
 	}
 
 	updatedCredJSON, err := json.Marshal(cred)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal updated credential: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "marshal updated credential: %v", err).WithCause(err)
 	}
 
 	sessionToken, sessionHash, err := generateToken()
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("generate session token: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "generate session token: %v", err).WithCause(err)
 	}
 
 	now := s.now()
@@ -372,7 +371,7 @@ func (s *Service) FinishLogin(
 
 	var displayName string
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		if oldToken, ok := s.extractSessionToken(req.Header()); ok {
+		if oldToken, ok := s.extractSessionToken(requestHeader(ctx)); ok {
 			if delErr := q.DeleteSessionByTokenHash(ctx, hashToken(oldToken)); delErr != nil {
 				return fmt.Errorf("delete old session: %w", delErr)
 			}
@@ -381,7 +380,7 @@ func (s *Service) FinishLogin(
 		pk, pkErr := q.GetPasskeyByCredentialID(ctx, cred.ID)
 		if pkErr != nil {
 			if errors.Is(pkErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeUnauthenticated, errors.New("passkey no longer exists"))
+				return connect.NewError(connect.CodeUnauthenticated, "passkey no longer exists")
 			}
 			return fmt.Errorf("load passkey by credential id: %w", pkErr)
 		}
@@ -414,31 +413,29 @@ func (s *Service) FinishLogin(
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return nil, err
 		}
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
-	resp := connect.NewResponse(&wicketv1.FinishLoginResponse{
+	s.setSessionCookie(responseHeader(ctx), sessionToken, expiresAt)
+	return &wicketv1.FinishLoginResponse{
 		DisplayName: displayName,
-	})
-	s.setSessionCookie(resp.Header(), sessionToken, expiresAt)
-	return resp, nil
+	}, nil
 }
 
 // Logout deletes the caller's session from SQLite (if present) and clears the
 // session cookie.
 func (s *Service) Logout(
 	ctx context.Context,
-	req *connect.Request[wicketv1.LogoutRequest],
-) (*connect.Response[wicketv1.LogoutResponse], error) {
-	if token, ok := s.extractSessionToken(req.Header()); ok {
+	_ *wicketv1.LogoutRequest,
+) (*wicketv1.LogoutResponse, error) {
+	if token, ok := s.extractSessionToken(requestHeader(ctx)); ok {
 		if err := s.store.Writer().DeleteSessionByTokenHash(ctx, hashToken(token)); err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("delete session: %w", err))
+			return nil, connect.Errorf(connect.CodeInternal, "delete session: %v", err).WithCause(err)
 		}
 	}
 
-	resp := connect.NewResponse(&wicketv1.LogoutResponse{})
-	s.clearSessionCookie(resp.Header())
-	return resp, nil
+	s.clearSessionCookie(responseHeader(ctx))
+	return &wicketv1.LogoutResponse{}, nil
 }
 
 func (s *Service) loadOwnerUser(ctx context.Context) (ownerUser, error) {

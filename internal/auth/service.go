@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
@@ -163,7 +163,24 @@ func (s *Service) now() time.Time {
 	return s.cfg.Now()
 }
 
-func (s *Service) setSessionCookie(headers http.Header, token string, expiresAt time.Time) {
+func requestHeader(ctx context.Context) *connect.Header {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		return info.RequestHeader()
+	}
+	return nil
+}
+
+func responseHeader(ctx context.Context) *connect.Header {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		return info.ResponseHeader()
+	}
+	return nil
+}
+
+func (s *Service) setSessionCookie(headers *connect.Header, token string, expiresAt time.Time) {
+	if headers == nil {
+		return
+	}
 	maxAge := int(max(0, expiresAt.Sub(s.now())/time.Second))
 	cookie := &http.Cookie{
 		Name:     s.cfg.CookieName,
@@ -178,7 +195,10 @@ func (s *Service) setSessionCookie(headers http.Header, token string, expiresAt 
 	headers.Add("Set-Cookie", cookie.String())
 }
 
-func (s *Service) clearSessionCookie(headers http.Header) {
+func (s *Service) clearSessionCookie(headers *connect.Header) {
+	if headers == nil {
+		return
+	}
 	cookie := &http.Cookie{
 		Name:     s.cfg.CookieName,
 		Value:    "",
@@ -192,8 +212,11 @@ func (s *Service) clearSessionCookie(headers http.Header) {
 	headers.Add("Set-Cookie", cookie.String())
 }
 
-func (s *Service) extractSessionToken(headers http.Header) (string, bool) {
-	req := http.Request{Header: headers}
+func (s *Service) extractSessionToken(headers *connect.Header) (string, bool) {
+	if headers == nil {
+		return "", false
+	}
+	req := http.Request{Header: http.Header{"Cookie": headers.Values("Cookie")}}
 	cookie, err := req.Cookie(s.cfg.CookieName)
 	if err != nil || cookie.Value == "" {
 		return "", false
@@ -201,7 +224,7 @@ func (s *Service) extractSessionToken(headers http.Header) (string, bool) {
 	return cookie.Value, true
 }
 
-func (s *Service) validateSession(ctx context.Context, headers http.Header) (bool, error) {
+func (s *Service) validateSession(ctx context.Context, headers *connect.Header) (bool, error) {
 	token, ok := s.extractSessionToken(headers)
 	if !ok {
 		return false, nil
@@ -231,20 +254,20 @@ func (s *Service) validateSession(ctx context.Context, headers http.Header) (boo
 // a passkey ceremony in the last stepUpMaxAge. Callers must already have passed
 // the session interceptor. The UI re-runs the login ceremony to step up, so no
 // RPC needs its own WebAuthn assertion.
-func (s *Service) requireStepUp(ctx context.Context, headers http.Header) (int64, error) {
+func (s *Service) requireStepUp(ctx context.Context, headers *connect.Header) (int64, error) {
 	token, ok := s.extractSessionToken(headers)
 	if !ok {
-		return 0, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+		return 0, connect.NewError(connect.CodeUnauthenticated, "authentication required")
 	}
 	sess, err := s.store.Reader().GetSessionByTokenHash(ctx, hashToken(token))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+			return 0, connect.NewError(connect.CodeUnauthenticated, "authentication required")
 		}
-		return 0, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup session: %w", err))
+		return 0, connect.Errorf(connect.CodeInternal, "lookup session: %v", err).WithCause(err)
 	}
 	if s.now().UnixMilli()-sess.CreatedAt > stepUpMaxAge.Milliseconds() {
-		return 0, connect.NewError(connect.CodePermissionDenied, errors.New("step-up required"))
+		return 0, connect.NewError(connect.CodePermissionDenied, "step-up required")
 	}
 	return sess.ID, nil
 }

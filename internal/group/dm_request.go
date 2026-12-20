@@ -9,7 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
@@ -77,20 +77,20 @@ func expirePendingDMRequestsTx(ctx context.Context, q *sqlcgen.Queries, nowMs in
 // SendDMRequest implements ClientService.SendDMRequest.
 func (s *Service) SendDMRequest(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SendDMRequestRequest],
-) (*connect.Response[wicketv1.SendDMRequestResponse], error) {
-	peerPublicID := strings.TrimSpace(req.Msg.GetPeerId())
-	sharedGroupID := strings.TrimSpace(req.Msg.GetSharedGroupId())
+	req *wicketv1.SendDMRequestRequest,
+) (*wicketv1.SendDMRequestResponse, error) {
+	peerPublicID := strings.TrimSpace(req.GetPeerId())
+	sharedGroupID := strings.TrimSpace(req.GetSharedGroupId())
 	if peerPublicID == "" || sharedGroupID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("peer_id and shared_group_id are required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "peer_id and shared_group_id are required")
 	}
 
 	peerRow, err := s.store.Reader().GetPeerByPublicID(ctx, peerPublicID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeNotFound, errors.New("peer not found"))
+			return nil, connect.NewError(connect.CodeNotFound, "peer not found")
 		}
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup peer: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "lookup peer: %v", err).WithCause(err)
 	}
 
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
@@ -115,7 +115,7 @@ func (s *Service) SendDMRequest(
 		currentPeer, lookupErr := q.GetPeerByID(ctx, peerRow.ID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("peer not found"))
+				return connect.NewError(connect.CodeNotFound, "peer not found")
 			}
 			return fmt.Errorf("reload peer: %w", lookupErr)
 		}
@@ -128,7 +128,7 @@ func (s *Service) SendDMRequest(
 			return fmt.Errorf("check shared group membership: %w", sharedErr)
 		}
 		if !shared {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("no active shared group with this peer"))
+			return connect.NewError(connect.CodeFailedPrecondition, "no active shared group with this peer")
 		}
 
 		if currentPeer.IsContact == 1 {
@@ -264,22 +264,22 @@ func (s *Service) SendDMRequest(
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.SendDMRequestResponse{
+	return &wicketv1.SendDMRequestResponse{
 		Request:        respReq,
 		Contact:        respContact,
 		ConversationId: respConvID,
-	}), nil
+	}, nil
 }
 
 // ListDMRequests implements ClientService.ListDMRequests.
 func (s *Service) ListDMRequests(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.ListDMRequestsRequest],
-) (*connect.Response[wicketv1.ListDMRequestsResponse], error) {
+	_ *wicketv1.ListDMRequestsRequest,
+) (*wicketv1.ListDMRequestsResponse, error) {
 	nowMs := s.now().UnixMilli()
 	rows, err := s.store.Reader().ListDMRequests(ctx)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list DM requests: %w", err))
+		return nil, connect.Errorf(connect.CodeInternal, "list DM requests: %v", err).WithCause(err)
 	}
 
 	hasExpired := false
@@ -296,12 +296,12 @@ func (s *Service) ListDMRequests(
 			expEventIDs, expErr = expirePendingDMRequestsTx(ctx, q, nowMs)
 			return expErr
 		}); txErr != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("expire DM requests: %w", txErr))
+			return nil, connect.Errorf(connect.CodeInternal, "expire DM requests: %v", txErr).WithCause(txErr)
 		}
 		s.notifyEvents(expEventIDs)
 		rows, err = s.store.Reader().ListDMRequests(ctx)
 		if err != nil {
-			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("reload DM requests: %w", err))
+			return nil, connect.Errorf(connect.CodeInternal, "reload DM requests: %v", err).WithCause(err)
 		}
 	}
 
@@ -312,7 +312,7 @@ func (s *Service) ListDMRequests(
 		if !ok {
 			names, err = s.store.Reader().ListActiveSharedGroupNamesByPeerID(ctx, row.PeerID)
 			if err != nil {
-				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("list shared group names: %w", err))
+				return nil, connect.Errorf(connect.CodeInternal, "list shared group names: %v", err).WithCause(err)
 			}
 			sharedNamesByPeer[row.PeerID] = names
 		}
@@ -331,19 +331,19 @@ func (s *Service) ListDMRequests(
 		})
 	}
 
-	return connect.NewResponse(&wicketv1.ListDMRequestsResponse{
+	return &wicketv1.ListDMRequestsResponse{
 		Requests: out,
-	}), nil
+	}, nil
 }
 
 // RespondDMRequest implements ClientService.RespondDMRequest.
 func (s *Service) RespondDMRequest(
 	ctx context.Context,
-	req *connect.Request[wicketv1.RespondDMRequestRequest],
-) (*connect.Response[wicketv1.RespondDMRequestResponse], error) {
-	requestID := strings.TrimSpace(req.Msg.GetRequestId())
+	req *wicketv1.RespondDMRequestRequest,
+) (*wicketv1.RespondDMRequestResponse, error) {
+	requestID := strings.TrimSpace(req.GetRequestId())
 	if requestID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "request_id is required")
 	}
 
 	nowMs := s.now().UnixMilli()
@@ -358,21 +358,21 @@ func (s *Service) RespondDMRequest(
 		dmRow, lookupErr := q.GetDMRequestByRequestID(ctx, requestID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("DM request not found"))
+				return connect.NewError(connect.CodeNotFound, "DM request not found")
 			}
 			return fmt.Errorf("lookup DM request: %w", lookupErr)
 		}
 		if dmRow.Direction != dmRequestDirectionIncoming {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only incoming DM requests can be responded to"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only incoming DM requests can be responded to")
 		}
 		if dmRow.Status != DMRequestStatusPending {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("DM request is no longer pending"))
+			return connect.NewError(connect.CodeFailedPrecondition, "DM request is no longer pending")
 		}
 
 		peerRow, peerErr := q.GetPeerByID(ctx, dmRow.PeerID)
 		if peerErr != nil {
 			if errors.Is(peerErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("peer not found"))
+				return connect.NewError(connect.CodeNotFound, "peer not found")
 			}
 			return fmt.Errorf("lookup DM request peer: %w", peerErr)
 		}
@@ -399,7 +399,7 @@ func (s *Service) RespondDMRequest(
 			return nil
 		}
 
-		if req.Msg.GetAccept() {
+		if req.GetAccept() {
 			shared, sharedErr := q.HasActiveSharedGroup(ctx, sqlcgen.HasActiveSharedGroupParams{
 				PublicID: dmRow.SharedGroupID,
 				PeerID:   peerRow.ID,
@@ -408,7 +408,7 @@ func (s *Service) RespondDMRequest(
 				return fmt.Errorf("check shared group membership: %w", sharedErr)
 			}
 			if !shared {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("no active shared group with this peer"))
+				return connect.NewError(connect.CodeFailedPrecondition, "no active shared group with this peer")
 			}
 			contact, convID, dmErr := promotePeerAndEnsureDMTx(ctx, q, peerRow, nowMs)
 			if dmErr != nil {
@@ -472,27 +472,27 @@ func (s *Service) RespondDMRequest(
 
 	s.notifyEvents(brokerEventIDs)
 	if expired {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("DM request has expired"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "DM request has expired")
 	}
 	if wakeOutbox {
 		s.wakeControlOutbox()
 	}
 
-	return connect.NewResponse(&wicketv1.RespondDMRequestResponse{
+	return &wicketv1.RespondDMRequestResponse{
 		Request:        respReq,
 		Contact:        respContact,
 		ConversationId: respConvID,
-	}), nil
+	}, nil
 }
 
 // CancelDMRequest cancels a pending outgoing DM request locally.
 func (s *Service) CancelDMRequest(
 	ctx context.Context,
-	req *connect.Request[wicketv1.CancelDMRequestRequest],
-) (*connect.Response[wicketv1.CancelDMRequestResponse], error) {
-	requestID := strings.TrimSpace(req.Msg.GetRequestId())
+	req *wicketv1.CancelDMRequestRequest,
+) (*wicketv1.CancelDMRequestResponse, error) {
+	requestID := strings.TrimSpace(req.GetRequestId())
 	if requestID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "request_id is required")
 	}
 
 	nowMs := s.now().UnixMilli()
@@ -504,21 +504,21 @@ func (s *Service) CancelDMRequest(
 		dmRow, lookupErr := q.GetDMRequestByRequestID(ctx, requestID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("DM request not found"))
+				return connect.NewError(connect.CodeNotFound, "DM request not found")
 			}
 			return fmt.Errorf("lookup DM request: %w", lookupErr)
 		}
 		if dmRow.Direction != dmRequestDirectionOutgoing {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("only outgoing DM requests can be cancelled"))
+			return connect.NewError(connect.CodeFailedPrecondition, "only outgoing DM requests can be cancelled")
 		}
 		if dmRow.Status != DMRequestStatusPending {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("DM request is no longer pending"))
+			return connect.NewError(connect.CodeFailedPrecondition, "DM request is no longer pending")
 		}
 
 		peerRow, peerErr := q.GetPeerByID(ctx, dmRow.PeerID)
 		if peerErr != nil {
 			if errors.Is(peerErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("peer not found"))
+				return connect.NewError(connect.CodeNotFound, "peer not found")
 			}
 			return fmt.Errorf("lookup DM request peer: %w", peerErr)
 		}
@@ -561,25 +561,25 @@ func (s *Service) CancelDMRequest(
 
 	s.notifyEvents(brokerEventIDs)
 	if expired {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("DM request has expired"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "DM request has expired")
 	}
 
-	return connect.NewResponse(&wicketv1.CancelDMRequestResponse{
+	return &wicketv1.CancelDMRequestResponse{
 		Request: respReq,
-	}), nil
+	}, nil
 }
 
 // RequestDirectMessage implements PeerService.RequestDirectMessage.
 func (s *Service) RequestDirectMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
-	env := req.Msg
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
+	env := req
 	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing sender envelope authentication"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
 	}
 	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("DM request is for another server"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "DM request is for another server")
 	}
 
 	sender, err := s.resolveVerifiedPeerSender(ctx, env)
@@ -596,26 +596,26 @@ func (s *Service) RequestDirectMessage(
 		&dmReq,
 	); verifyErr != nil {
 		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed DM request payload"))
+			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed DM request payload")
 		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid DM request signature"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid DM request signature")
 	}
 
 	if sender.blocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 	}
 	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
 	}
 
 	requestID := strings.TrimSpace(dmReq.GetRequestId())
 	sharedGroupID := strings.TrimSpace(dmReq.GetSharedGroupId())
 	if requestID == "" || sharedGroupID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request_id and shared_group_id are required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "request_id and shared_group_id are required")
 	}
 	requesterDisplayName, nameErr := nameutil.Validate(dmReq.GetRequesterDisplayName(), "requester_display_name")
 	if nameErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, nameErr)
+		return nil, connect.NewError(connect.CodeInvalidArgument, nameErr.Error()).WithCause(nameErr)
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -632,12 +632,12 @@ func (s *Service) RequestDirectMessage(
 		activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				return connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
 		if activeKey.IsBlocked != 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+			return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 		}
 
 		expEvIDs, expErr := expirePendingDMRequestsTx(ctx, q, nowMs)
@@ -659,7 +659,7 @@ func (s *Service) RequestDirectMessage(
 			return fmt.Errorf("check shared group membership: %w", sharedErr)
 		}
 		if !shared {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("sender does not share an active group"))
+			return connect.NewError(connect.CodePermissionDenied, "sender does not share an active group")
 		}
 
 		// Never overwrite the local display_name of an existing 1-on-1 contact.
@@ -747,7 +747,7 @@ func (s *Service) RequestDirectMessage(
 		existing, dupErr := q.GetDMRequestByRequestID(ctx, requestID)
 		if dupErr == nil {
 			if existing.PeerID != senderPeer.ID || existing.Direction != dmRequestDirectionIncoming {
-				return connect.NewError(connect.CodePermissionDenied, errors.New("request_id conflicts with an existing request"))
+				return connect.NewError(connect.CodePermissionDenied, "request_id conflicts with an existing request")
 			}
 			receivedAtMs = existing.CreatedAt
 			return nil
@@ -832,20 +832,20 @@ func (s *Service) RequestDirectMessage(
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(signedResp), nil
+	return signedResp, nil
 }
 
 // RespondDirectMessage implements PeerService.RespondDirectMessage.
 func (s *Service) RespondDirectMessage(
 	ctx context.Context,
-	req *connect.Request[wicketv1.SignedEnvelope],
-) (*connect.Response[wicketv1.SignedEnvelope], error) {
-	env := req.Msg
+	req *wicketv1.SignedEnvelope,
+) (*wicketv1.SignedEnvelope, error) {
+	env := req
 	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing sender envelope authentication"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
 	}
 	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("DM response is for another server"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "DM response is for another server")
 	}
 
 	sender, err := s.resolveVerifiedPeerSender(ctx, env)
@@ -862,21 +862,21 @@ func (s *Service) RespondDirectMessage(
 		&respReq,
 	); verifyErr != nil {
 		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("malformed DM response payload"))
+			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed DM response payload")
 		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("invalid DM response signature"))
+		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid DM response signature")
 	}
 
 	if sender.blocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 	}
 	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
 	}
 
 	requestID := strings.TrimSpace(respReq.GetRequestId())
 	if requestID == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request_id is required"))
+		return nil, connect.NewError(connect.CodeInvalidArgument, "request_id is required")
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -892,12 +892,12 @@ func (s *Service) RespondDirectMessage(
 		activeKey, keyErr := q.GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				return connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 			}
 			return fmt.Errorf("verify sender key in tx: %w", keyErr)
 		}
 		if activeKey.IsBlocked != 0 {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+			return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 		}
 
 		senderPeer, peerErr := q.GetPeerByID(ctx, activeKey.PeerID)
@@ -908,15 +908,15 @@ func (s *Service) RespondDirectMessage(
 		dmRow, lookupErr := q.GetDMRequestByRequestID(ctx, requestID)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("DM request not found"))
+				return connect.NewError(connect.CodeNotFound, "DM request not found")
 			}
 			return fmt.Errorf("lookup DM request: %w", lookupErr)
 		}
 		if dmRow.Direction != dmRequestDirectionOutgoing || dmRow.PeerID != senderPeer.ID {
-			return connect.NewError(connect.CodePermissionDenied, errors.New("DM request does not belong to sender"))
+			return connect.NewError(connect.CodePermissionDenied, "DM request does not belong to sender")
 		}
 		if dmRow.Status == DMRequestStatusExpired || dmRow.Status == DMRequestStatusCancelled {
-			return connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("DM request is %s", dmRow.Status))
+			return connect.Errorf(connect.CodeFailedPrecondition, "DM request is %s", dmRow.Status)
 		}
 		if dmRow.Status != DMRequestStatusPending {
 			return nil
@@ -952,7 +952,7 @@ func (s *Service) RespondDirectMessage(
 				return fmt.Errorf("check shared group membership: %w", sharedErr)
 			}
 			if !shared {
-				return connect.NewError(connect.CodeFailedPrecondition, errors.New("no active shared group with this peer"))
+				return connect.NewError(connect.CodeFailedPrecondition, "no active shared group with this peer")
 			}
 			contact, _, dmErr := promotePeerAndEnsureDMTx(ctx, q, senderPeer, nowMs)
 			if dmErr != nil {
@@ -1007,7 +1007,7 @@ func (s *Service) RespondDirectMessage(
 
 	s.notifyEvents(brokerEventIDs)
 	if expired {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("DM request has expired"))
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "DM request has expired")
 	}
 
 	respMsg := &wicketv1.RespondDirectMessageResponse{
@@ -1018,7 +1018,7 @@ func (s *Service) RespondDirectMessage(
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(signedResp), nil
+	return signedResp, nil
 }
 
 type verifiedPeerSender struct {
@@ -1068,20 +1068,20 @@ func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.S
 					blocked:   recheckKey.IsBlocked != 0,
 				}
 			case errors.Is(recheckErr, sql.ErrNoRows):
-				return verifiedPeerSender{}, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
+				return verifiedPeerSender{}, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 			default:
-				return verifiedPeerSender{}, connect.NewError(connect.CodeInternal, fmt.Errorf("recheck sender key: %w", recheckErr))
+				return verifiedPeerSender{}, connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr)
 			}
 		default:
-			return verifiedPeerSender{}, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup pending sender peer: %w", pendErr))
+			return verifiedPeerSender{}, connect.Errorf(connect.CodeInternal, "lookup pending sender peer: %v", pendErr).WithCause(pendErr)
 		}
 
 	default:
-		return verifiedPeerSender{}, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup sender key: %w", err))
+		return verifiedPeerSender{}, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
 	}
 
 	if sender.suiteID != env.GetSuiteId() {
-		return verifiedPeerSender{}, connect.NewError(connect.CodeUnauthenticated, errors.New("sender key suite mismatch"))
+		return verifiedPeerSender{}, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
 	}
 	return sender, nil
 }
@@ -1099,8 +1099,8 @@ func (s *Service) deliverRequestDirectMessageTask(ctx context.Context, dc contro
 		wicketv1connect.PeerServiceRequestDirectMessageProcedure,
 		&dmReq,
 		&dmResp,
-		func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*connect.Response[wicketv1.SignedEnvelope], error) {
-			return client.RequestDirectMessage(ctx, connect.NewRequest(env))
+		func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+			return client.RequestDirectMessage(ctx, env)
 		},
 	); err != nil {
 		return err
@@ -1180,8 +1180,8 @@ func (s *Service) deliverRespondDirectMessageTask(ctx context.Context, dc contro
 		wicketv1connect.PeerServiceRespondDirectMessageProcedure,
 		&respReq,
 		&respResp,
-		func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*connect.Response[wicketv1.SignedEnvelope], error) {
-			return client.RespondDirectMessage(ctx, connect.NewRequest(env))
+		func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+			return client.RespondDirectMessage(ctx, env)
 		},
 	); err != nil {
 		return err
@@ -1233,7 +1233,7 @@ func promotePeerAndEnsureDMTx(
 		return nil, "", fmt.Errorf("list peer keys: %w", err)
 	}
 	if len(keys) == 0 {
-		return nil, "", connect.NewError(connect.CodeFailedPrecondition, errors.New("peer has no verified signing key"))
+		return nil, "", connect.NewError(connect.CodeFailedPrecondition, "peer has no verified signing key")
 	}
 
 	if peerRow.IsContact == 0 {
