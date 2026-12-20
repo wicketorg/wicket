@@ -13,6 +13,7 @@ import {
   type UIEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,6 +46,99 @@ import {
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
 const DOUBLE_TAP_WINDOW_MS = 300;
+const POPOVER_MARGIN_PX = 12;
+
+interface OpenMessageMenu {
+  messageId: string;
+  x: number;
+  y: number;
+}
+
+function MessageActionPopover({
+  anchorX,
+  anchorY,
+  detailsExpanded,
+  canRetry,
+  isRetrying,
+  retryDisabled,
+  onToggleDetails,
+  onRetry,
+  onClose,
+}: {
+  anchorX: number;
+  anchorY: number;
+  detailsExpanded: boolean;
+  canRetry: boolean;
+  isRetrying: boolean;
+  retryDisabled: boolean;
+  onToggleDetails: () => void;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState({ left: anchorX, top: anchorY });
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) {
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const maxLeft = Math.max(
+      POPOVER_MARGIN_PX,
+      window.innerWidth - rect.width - POPOVER_MARGIN_PX,
+    );
+    const left = Math.min(Math.max(anchorX, POPOVER_MARGIN_PX), maxLeft);
+
+    const fitsBelow =
+      anchorY + rect.height + POPOVER_MARGIN_PX <= window.innerHeight;
+    const preferredTop = fitsBelow ? anchorY : anchorY - rect.height;
+    const maxTop = Math.max(
+      POPOVER_MARGIN_PX,
+      window.innerHeight - rect.height - POPOVER_MARGIN_PX,
+    );
+    const top = Math.min(Math.max(preferredTop, POPOVER_MARGIN_PX), maxTop);
+
+    setCoords({ left, top });
+  }, [anchorX, anchorY]);
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="Message actions"
+      data-message-menu="true"
+      style={{ left: coords.left, top: coords.top }}
+      className="fixed z-40 flex min-w-40 max-w-[calc(100vw-24px)] flex-col rounded-xl border border-wk-line bg-wk-bg p-1 text-xs shadow-lg"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          onToggleDetails();
+          onClose();
+        }}
+        className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
+      >
+        {detailsExpanded ? "Hide delivery details" : "Delivery details"}
+      </button>
+      {canRetry ? (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={retryDisabled}
+          onClick={() => {
+            onRetry();
+            onClose();
+          }}
+          className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-950/50 dark:focus-visible:ring-red-400"
+        >
+          {isRetrying ? "Retrying…" : "Retry"}
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 function isNearBottom(element: HTMLElement): boolean {
   return (
@@ -186,18 +280,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [expandedDeliveryIds, setExpandedDeliveryIds] = useState<
     Record<string, boolean>
   >({});
-  const [openMenuMessageId, setOpenMenuMessageId] = useState<string | null>(
-    null,
-  );
+  const [openMenu, setOpenMenu] = useState<OpenMessageMenu | null>(null);
   const lastTapRef = useRef<{ messageId: string; at: number } | null>(null);
 
   useEffect(() => {
-    if (!openMenuMessageId) {
+    if (!openMenu) {
       return;
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
-        setOpenMenuMessageId(null);
+        setOpenMenu(null);
       }
     };
     const handlePointerDown = (event: PointerEvent) => {
@@ -208,22 +300,56 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       ) {
         return;
       }
-      setOpenMenuMessageId(null);
+      setOpenMenu(null);
     };
+    const handleResize = () => setOpenMenu(null);
     document.addEventListener("keydown", handleKeyDown);
     document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("resize", handleResize);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("resize", handleResize);
     };
-  }, [openMenuMessageId]);
+  }, [openMenu]);
+
+  const openMessageMenuAt = (
+    element: HTMLElement,
+    messageId: string,
+    clientX: number,
+    clientY: number,
+  ) => {
+    if (clientX === 0 && clientY === 0) {
+      const rect = element.getBoundingClientRect();
+      setOpenMenu({ messageId, x: rect.left, y: rect.bottom + 4 });
+      return;
+    }
+    setOpenMenu({ messageId, x: clientX, y: clientY });
+  };
 
   const handleMessageContextMenu = (
     event: MouseEvent<HTMLDivElement>,
     messageId: string,
   ) => {
     event.preventDefault();
-    setOpenMenuMessageId(messageId);
+    openMessageMenuAt(
+      event.currentTarget,
+      messageId,
+      event.clientX,
+      event.clientY,
+    );
+  };
+
+  const handleMessageDoubleClick = (
+    event: MouseEvent<HTMLDivElement>,
+    messageId: string,
+  ) => {
+    openMessageMenuAt(
+      event.currentTarget,
+      messageId,
+      event.clientX,
+      event.clientY,
+    );
   };
 
   const handleMessageTouchEnd = (
@@ -231,6 +357,10 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     messageId: string,
   ) => {
     if (event.changedTouches.length !== 1) {
+      return;
+    }
+    const touch = event.changedTouches[0];
+    if (!touch) {
       return;
     }
     const now = Date.now();
@@ -242,7 +372,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     ) {
       event.preventDefault();
       lastTapRef.current = null;
-      setOpenMenuMessageId(messageId);
+      openMessageMenuAt(
+        event.currentTarget,
+        messageId,
+        touch.clientX,
+        touch.clientY,
+      );
       return;
     }
     lastTapRef.current = { messageId, at: now };
@@ -311,6 +446,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
 
   const handleMessageScroll = (event: UIEvent<HTMLDivElement>) => {
     isNearBottomRef.current = isNearBottom(event.currentTarget);
+    if (openMenu) {
+      setOpenMenu(null);
+    }
   };
 
   useEffect(() => {
@@ -645,7 +783,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   const deliveryDetailsExpanded = Boolean(
                     expandedDeliveryIds[msg.id],
                   );
-                  const isMenuOpen = openMenuMessageId === msg.id;
                   const showStatus =
                     Boolean(statusLabel) &&
                     (isLastInRun ||
@@ -699,7 +836,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         }
                         onDoubleClick={
                           canInspectDeliveries
-                            ? () => setOpenMenuMessageId(msg.id)
+                            ? (event) => handleMessageDoubleClick(event, msg.id)
                             : undefined
                         }
                         onTouchEnd={
@@ -717,43 +854,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                           {msg.body}
                         </p>
                       </div>
-
-                      {canInspectDeliveries && isMenuOpen ? (
-                        <div
-                          role="menu"
-                          aria-label="Message actions"
-                          data-message-menu="true"
-                          className="mt-1 flex flex-col rounded-xl border border-wk-line bg-wk-bg p-1 text-xs shadow-sm"
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              toggleDeliveryDetails(msg.id);
-                              setOpenMenuMessageId(null);
-                            }}
-                            className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
-                          >
-                            {deliveryDetailsExpanded
-                              ? "Hide delivery details"
-                              : "Delivery details"}
-                          </button>
-                          {isFailed && !isLeft ? (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              disabled={retryMutation.isPending}
-                              onClick={() => {
-                                retryMutation.mutate(msg.id);
-                                setOpenMenuMessageId(null);
-                              }}
-                              className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 disabled:opacity-60 dark:text-red-300 dark:hover:bg-red-950/50 dark:focus-visible:ring-red-400"
-                            >
-                              {isRetrying ? "Retrying…" : "Retry"}
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : null}
 
                       {showMetaRow ? (
                         <div
@@ -891,6 +991,35 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           onClose={() => setMembersOpen(false)}
         />
       ) : null}
+
+      {openMenu
+        ? (() => {
+            const targetMsg = messages.find((m) => m.id === openMenu.messageId);
+            if (!targetMsg) {
+              return null;
+            }
+            const targetFailed =
+              targetMsg.direction === MessageDirection.OUTGOING &&
+              (targetMsg.status === MessageStatus.FAILED ||
+                (isGroup && targetMsg.failedCount > 0));
+            return (
+              <MessageActionPopover
+                anchorX={openMenu.x}
+                anchorY={openMenu.y}
+                detailsExpanded={Boolean(expandedDeliveryIds[targetMsg.id])}
+                canRetry={targetFailed && !isLeft}
+                isRetrying={
+                  retryMutation.isPending &&
+                  retryMutation.variables === targetMsg.id
+                }
+                retryDisabled={retryMutation.isPending}
+                onToggleDetails={() => toggleDeliveryDetails(targetMsg.id)}
+                onRetry={() => retryMutation.mutate(targetMsg.id)}
+                onClose={() => setOpenMenu(null)}
+              />
+            );
+          })()
+        : null}
     </div>
   );
 }

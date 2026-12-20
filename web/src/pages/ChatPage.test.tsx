@@ -1005,23 +1005,23 @@ describe("ChatPage", () => {
       screen.queryByRole("button", { name: "Details" }),
     ).not.toBeInTheDocument();
 
-    // Right-click opens message menu and Escape closes it
+    // Right-click opens floating popover message menu (position: fixed) and Escape closes it
     const deliveredBubble = screen.getByText("All set!");
-    const deliveredItem = deliveredBubble.closest("li") as HTMLElement;
     await user.pointer({ keys: "[MouseRight]", target: deliveredBubble });
-    expect(
-      within(deliveredItem).getByRole("menu", { name: "Message actions" }),
-    ).toBeInTheDocument();
+    const rightClickMenu = screen.getByRole("menu", {
+      name: "Message actions",
+    });
+    expect(rightClickMenu).toHaveClass("fixed");
     await user.keyboard("{Escape}");
     expect(
-      within(deliveredItem).queryByRole("menu", { name: "Message actions" }),
+      screen.queryByRole("menu", { name: "Message actions" }),
     ).not.toBeInTheDocument();
 
-    // Expand delivery details via message context menu (double-click)
+    // Expand delivery details via message popover menu (double-click)
     const partialBubble = screen.getByText("Heading out now");
     const partialItem = partialBubble.closest("li") as HTMLElement;
     await user.dblClick(partialBubble);
-    const menu = within(partialItem).getByRole("menu", {
+    const menu = screen.getByRole("menu", {
       name: "Message actions",
     });
     await user.click(
