@@ -107,3 +107,6 @@ Not relevant: one outbound request per contact per migration.
   - Needs: 1, 2
   - Done when: useful decisions moved to code comments or the commit description; deferred work has a delta plan; this file deleted.
   - Checks: `make gen && make lint && make test`
+
+## Overlaps
+- `group-chat`: `PeerService`, `peers.base_url`, and outbound control queue. Agreed: accepted with a note (`group-chat` adds `control_outbox`, which this plan can reuse; this plan must also cover `peers.is_contact = 0` group-only peers).

@@ -122,3 +122,7 @@ Not relevant: one outbound request per contact per rotation.
   - Needs: 1, 2
   - Done when: useful decisions moved to code comments or the commit description; deferred work has a delta plan; this file deleted.
   - Checks: `make gen && make lint && make test`
+
+## Overlaps
+- `group-chat`: `PeerService`, `peers`/`peer_keys`, `group_events.actor_key_id`, and outbound control queue. Agreed: accepted with a note (`group-chat` adds `control_outbox`, which this plan can reuse; this plan must fan out rotations to `peers.is_contact = 0` group-only peers and resolve rotated keys for `group_events.actor_key_id`).
+- `message-encryption`: server signing/encryption key lifecycle and `server_keys` / `WICKET_KEY_ENCRYPTION_KEY` storage. Agreed: to be settled when `message-encryption` is grilled.
