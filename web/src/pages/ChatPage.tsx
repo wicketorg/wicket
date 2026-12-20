@@ -265,7 +265,10 @@ function MessageDeliveriesDialog({
               No recipient details yet.
             </p>
           ) : (
-            <ul aria-label="Delivery details" className="space-y-2.5">
+            <ul
+              aria-label="Delivery details"
+              className="divide-y divide-wk-line/60"
+            >
               {(deliveriesQuery.data?.deliveries ?? []).map((delivery) => {
                 const host = formatServerHost(delivery.baseUrl);
                 const statusLabel =
@@ -275,7 +278,7 @@ function MessageDeliveriesDialog({
                 return (
                   <li
                     key={delivery.peerId}
-                    className="space-y-0.5 rounded-xl border border-wk-line bg-wk-side px-3 py-2"
+                    className="space-y-0.5 py-2 first:pt-0 last:pb-0"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 truncate text-wk-text">
