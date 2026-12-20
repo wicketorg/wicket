@@ -1,10 +1,10 @@
 ---
 title: Continuous integration
-description: GitHub Actions triggers, CI jobs, security settings, and Dependabot configuration.
+description: GitHub Actions triggers, CI jobs, site deployment, security settings, and Dependabot configuration.
 order: 3
 ---
 
-GitHub Actions runs CI from `.github/workflows/ci.yml`. Dependabot is configured in `.github/dependabot.yml`.
+GitHub Actions runs CI from `.github/workflows/ci.yml` and deploys the website from `.github/workflows/deploy-site.yml`. Dependabot is configured in `.github/dependabot.yml`.
 
 ## Triggers
 
@@ -28,12 +28,25 @@ Both jobs run on `ubuntu-latest`, stop after 20 minutes, and get tool versions f
 
 The generated-code check fails if `make gen` changes or adds any file.
 
+## Website deployment
+
+`.github/workflows/deploy-site.yml` builds and deploys `site/dist` to the `wicket-chat` Cloudflare Pages project (`main` branch).
+
+| Item | Value |
+| --- | --- |
+| Triggers | Push to `main` matching `site/**`, `docs/**` (excluding `docs/deltas/**`), `Makefile`, `mise.toml`, or `.github/workflows/deploy-site.yml`; manual (`workflow_dispatch`, deploys only from `main`) |
+| Concurrency | `group: deploy-site`, `cancel-in-progress: false` (active deploys are not cancelled) |
+| Runner and timeout | `ubuntu-latest`, 15 minutes |
+| Steps | Checkout, install Node.js from `mise.toml`, restore `~/.npm` cache, `npm ci` in `site/`, `make site-lint`, `make site-build`, deploy `site/dist` via `cloudflare/wrangler-action` (`wrangler pages deploy site/dist --project-name=wicket-chat --branch=main`) |
+| Token permissions | `contents: read` |
+| Secrets | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
+
 ## Security
 
 | Item | Value |
 | --- | --- |
 | Token permissions | `contents: read` |
-| Secrets | None |
+| Secrets | None in `ci.yml`; `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in `deploy-site.yml` |
 | Action references | Full commit SHA, with the version in a comment |
 | Checkout credentials | Not stored (`persist-credentials: false`) |
 

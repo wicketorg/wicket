@@ -124,7 +124,7 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
   - Done when: `/security/`, `/roadmap/`, `/code-of-conduct/`, and `/terms/` render with agreed content (draft `/roadmap/` from current repo alpha state and existing delta plans, plain-language draft `/terms/` without a jurisdiction clause), follow the shared layout and theme tokens, and have no broken internal or footer links (story 6).
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
   - Note: Owner review of `/terms/` and `/roadmap/` is deferred to step 5 before publishing.
-- [ ] 4. Add Cloudflare Pages deploy workflow on `main` (MR)
+- [x] 4. Add Cloudflare Pages deploy workflow on `main` (MR)
   - Needs: 2, 3
   - Done when: a SHA-pinned GitHub Actions workflow builds `site/` and deploys `site/dist` to Cloudflare Pages via `wrangler pages deploy` on push to `main`; `docs/reference/ci.md` documents the deploy workflow and its secrets.
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
