@@ -79,6 +79,15 @@ enum MessageStatus {
   MESSAGE_STATUS_RECEIVED = 4;
 }
 
+message SystemEvent {
+  string type = 1;
+  string actor_peer_id = 2;
+  bool actor_is_self = 3;
+  string target_peer_id = 4;
+  bool target_is_self = 5;
+  string new_name = 6;
+}
+
 message Message {
   string id = 1;
   string conversation_id = 2;
@@ -95,6 +104,7 @@ message Message {
   int32 delivered_count = 13;
   int32 pending_count = 14;
   int32 failed_count = 15;
+  SystemEvent system_event = 16;
 }
 
 message Conversation {

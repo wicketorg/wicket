@@ -14,6 +14,8 @@ ALTER TABLE conversations ADD COLUMN left_at INTEGER;
 ALTER TABLE conversation_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member'));
 
 ALTER TABLE messages ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0, 1));
+ALTER TABLE messages ADD COLUMN system_event_json TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX idx_messages_conversation_public_id ON messages (conversation_id, public_id);
 
 CREATE TABLE group_invites (
     id INTEGER PRIMARY KEY,
@@ -156,6 +158,8 @@ DROP TABLE IF EXISTS group_invites;
 DELETE FROM conversations WHERE kind = 'group';
 DELETE FROM peers WHERE is_contact = 0;
 
+DROP INDEX IF EXISTS idx_messages_conversation_public_id;
+ALTER TABLE messages DROP COLUMN system_event_json;
 ALTER TABLE messages DROP COLUMN is_system;
 ALTER TABLE conversation_members DROP COLUMN role;
 ALTER TABLE conversations DROP COLUMN left_at;

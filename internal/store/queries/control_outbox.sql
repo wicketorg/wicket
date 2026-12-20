@@ -34,6 +34,26 @@ WHERE next_attempt_at <= ?
 ORDER BY next_attempt_at ASC, id ASC
 LIMIT ?;
 
+-- name: ListDueControlOutboxFair :many
+SELECT co.id, co.rpc_type, co.peer_id, co.dedupe_key, co.payload, co.attempts, co.next_attempt_at, co.max_retry_until, co.last_error, co.created_at, co.updated_at
+FROM control_outbox co
+WHERE co.next_attempt_at <= sqlc.arg(next_attempt_at)
+  AND (
+      SELECT COUNT(*)
+      FROM control_outbox co2
+      WHERE co2.peer_id = co.peer_id
+        AND co2.next_attempt_at <= sqlc.arg(next_attempt_at)
+        AND (co2.next_attempt_at < co.next_attempt_at OR (co2.next_attempt_at = co.next_attempt_at AND co2.id < co.id))
+  ) < sqlc.arg(per_peer_limit)
+ORDER BY co.next_attempt_at ASC, co.id ASC
+LIMIT sqlc.arg(row_limit);
+
+-- name: ListGroupControlOutbox :many
+SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+FROM control_outbox
+WHERE rpc_type IN ('deliver_group_invite', 'deliver_group_event')
+ORDER BY id ASC;
+
 -- name: UpdateControlOutboxRetry :exec
 UPDATE control_outbox
 SET attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ?

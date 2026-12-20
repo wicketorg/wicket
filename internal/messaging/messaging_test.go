@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"connectrpc.com/connect"
 
@@ -991,7 +990,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 					return resp, err
 				})
 			},
-			wantError: "peer response does not match the delivery request",
+			wantError: "Peer response failed verification.",
 		},
 		{
 			name: "wrong_response_audience",
@@ -1009,7 +1008,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 					return resp, err
 				})
 			},
-			wantError: "peer response does not match the delivery request",
+			wantError: "Peer response failed verification.",
 		},
 	}
 
@@ -1385,9 +1384,12 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 	if err != nil {
 		t.Fatalf("GetOwnerMessageByPublicID: %v", err)
 	}
-	if msgRow.ErrorMessage == "" || len(msgRow.ErrorMessage) > 512 || !utf8.ValidString(msgRow.ErrorMessage) {
-		t.Fatalf("expected valid UTF-8 error_message <= 512 bytes, got len=%d valid=%v",
-			len(msgRow.ErrorMessage), utf8.ValidString(msgRow.ErrorMessage))
+	const wantLocalErr = "Peer denied permission for this request."
+	if msgRow.ErrorMessage != wantLocalErr {
+		t.Fatalf("error_message = %q, want fixed local string %q", msgRow.ErrorMessage, wantLocalErr)
+	}
+	if strings.Contains(msgRow.ErrorMessage, "é") {
+		t.Fatalf("raw remote error text leaked into error_message: %q", msgRow.ErrorMessage)
 	}
 
 	var sawFailed bool
@@ -1395,12 +1397,12 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 		if msc := ev.GetMessageStatusChanged(); msc != nil &&
 			msc.GetMessageId() == msgID &&
 			msc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_FAILED &&
-			msc.GetErrorMessage() == msgRow.ErrorMessage {
+			msc.GetErrorMessage() == wantLocalErr {
 			sawFailed = true
 		}
 	}
 	if !sawFailed {
-		t.Fatalf("expected MessageStatusChanged(failed) event with matching truncated error for %s", msgID)
+		t.Fatalf("expected MessageStatusChanged(failed) event with fixed local error for %s", msgID)
 	}
 }
 

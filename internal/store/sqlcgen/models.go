@@ -139,18 +139,19 @@ type Invite struct {
 }
 
 type Message struct {
-	ID             int64
-	PublicID       string
-	ConversationID int64
-	SenderPeerID   sql.NullInt64
-	Direction      string
-	ContentType    string
-	Body           string
-	Status         string
-	ErrorMessage   string
-	CreatedAt      int64
-	UpdatedAt      int64
-	IsSystem       int64
+	ID              int64
+	PublicID        string
+	ConversationID  int64
+	SenderPeerID    sql.NullInt64
+	Direction       string
+	ContentType     string
+	Body            string
+	Status          string
+	ErrorMessage    string
+	CreatedAt       int64
+	UpdatedAt       int64
+	IsSystem        int64
+	SystemEventJson string
 }
 
 type MessageDelivery struct {

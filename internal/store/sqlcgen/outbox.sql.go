@@ -9,6 +9,32 @@ import (
 	"context"
 )
 
+const deleteOutboxByConversation = `-- name: DeleteOutboxByConversation :exec
+DELETE FROM outbox
+WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
+`
+
+func (q *Queries) DeleteOutboxByConversation(ctx context.Context, conversationID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteOutboxByConversation, conversationID)
+	return err
+}
+
+const deleteOutboxByConversationAndPeer = `-- name: DeleteOutboxByConversationAndPeer :exec
+DELETE FROM outbox
+WHERE peer_id = ?
+  AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
+`
+
+type DeleteOutboxByConversationAndPeerParams struct {
+	PeerID         int64
+	ConversationID int64
+}
+
+func (q *Queries) DeleteOutboxByConversationAndPeer(ctx context.Context, arg DeleteOutboxByConversationAndPeerParams) error {
+	_, err := q.db.ExecContext(ctx, deleteOutboxByConversationAndPeer, arg.PeerID, arg.ConversationID)
+	return err
+}
+
 const deleteOutboxByID = `-- name: DeleteOutboxByID :exec
 DELETE FROM outbox
 WHERE id = ?
@@ -41,6 +67,28 @@ func (q *Queries) GetNextOutboxAttemptAt(ctx context.Context) (int64, error) {
 	var next_attempt_at int64
 	err := row.Scan(&next_attempt_at)
 	return next_attempt_at, err
+}
+
+const getOutboxByID = `-- name: GetOutboxByID :one
+SELECT id, message_id, peer_id, attempts, next_attempt_at, last_error, created_at, updated_at
+FROM outbox
+WHERE id = ?
+`
+
+func (q *Queries) GetOutboxByID(ctx context.Context, id int64) (Outbox, error) {
+	row := q.db.QueryRowContext(ctx, getOutboxByID, id)
+	var i Outbox
+	err := row.Scan(
+		&i.ID,
+		&i.MessageID,
+		&i.PeerID,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const insertOutbox = `-- name: InsertOutbox :one
@@ -98,6 +146,59 @@ type ListDueOutboxParams struct {
 
 func (q *Queries) ListDueOutbox(ctx context.Context, arg ListDueOutboxParams) ([]Outbox, error) {
 	rows, err := q.db.QueryContext(ctx, listDueOutbox, arg.NextAttemptAt, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Outbox{}
+	for rows.Next() {
+		var i Outbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.MessageID,
+			&i.PeerID,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueOutboxFair = `-- name: ListDueOutboxFair :many
+SELECT o.id, o.message_id, o.peer_id, o.attempts, o.next_attempt_at, o.last_error, o.created_at, o.updated_at
+FROM outbox o
+WHERE o.next_attempt_at <= ?1
+  AND (
+      SELECT COUNT(*)
+      FROM outbox o2
+      WHERE o2.peer_id = o.peer_id
+        AND o2.next_attempt_at <= ?1
+        AND (o2.next_attempt_at < o.next_attempt_at OR (o2.next_attempt_at = o.next_attempt_at AND o2.id < o.id))
+  ) < ?2
+ORDER BY o.next_attempt_at ASC, o.id ASC
+LIMIT ?3
+`
+
+type ListDueOutboxFairParams struct {
+	NextAttemptAt int64
+	PerPeerLimit  int64
+	RowLimit      int64
+}
+
+func (q *Queries) ListDueOutboxFair(ctx context.Context, arg ListDueOutboxFairParams) ([]Outbox, error) {
+	rows, err := q.db.QueryContext(ctx, listDueOutboxFair, arg.NextAttemptAt, arg.PerPeerLimit, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

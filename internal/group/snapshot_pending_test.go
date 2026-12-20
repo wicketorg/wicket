@@ -100,7 +100,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		if insErr != nil {
 			return insErr
 		}
-		_, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv.ID, localKey.KeyID, nowMs)
+		_, _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv.ID, localKey.KeyID, nowMs)
 		return foldErr
 	})
 	if err != nil {
@@ -148,7 +148,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		}, nowMs+10); insErr != nil {
 			return insErr
 		}
-		_, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv.ID, localKey.KeyID, nowMs+10)
+		_, _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv.ID, localKey.KeyID, nowMs+10)
 		return foldErr
 	})
 	if err != nil {
@@ -196,7 +196,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		if insErr != nil {
 			return insErr
 		}
-		if _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv2.ID, localKey.KeyID, nowMs); foldErr != nil {
+		if _, _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv2.ID, localKey.KeyID, nowMs); foldErr != nil {
 			return foldErr
 		}
 		if insEvErr := insertGroupEventFromReqTx(t.Context(), q, &wicketv1.DeliverGroupEventRequest{
@@ -210,7 +210,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		}, nowMs+20); insEvErr != nil {
 			return insEvErr
 		}
-		_, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv2.ID, localKey.KeyID, nowMs+20)
+		_, _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv2.ID, localKey.KeyID, nowMs+20)
 		return foldErr
 	})
 	if err != nil {
@@ -279,7 +279,7 @@ func TestInviteToGroupCountsPendingPeersAgainstMaxMembers(t *testing.T) {
 		if insErr != nil {
 			return insErr
 		}
-		if _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv.ID, localKey.KeyID, nowMs); foldErr != nil {
+		if _, _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv.ID, localKey.KeyID, nowMs); foldErr != nil {
 			return foldErr
 		}
 		var upErr error

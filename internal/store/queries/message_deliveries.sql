@@ -9,7 +9,7 @@ ON CONFLICT (message_id, peer_id) DO UPDATE SET
 -- name: UpdateMessageDeliveryStatus :exec
 UPDATE message_deliveries
 SET status = ?, error_message = ?, updated_at = ?
-WHERE message_id = ? AND peer_id = ?;
+WHERE message_id = ? AND peer_id = ? AND status = 'pending';
 
 -- name: ListMessageDeliveriesByMessageID :many
 SELECT
@@ -41,7 +41,45 @@ FROM message_deliveries
 WHERE message_id = ? AND status = 'failed'
 ORDER BY id ASC;
 
+-- name: ListFailedActiveGroupDeliveryPeerIDs :many
+SELECT md.peer_id
+FROM message_deliveries md
+JOIN conversation_members cm ON cm.peer_id = md.peer_id AND cm.conversation_id = ?
+WHERE md.message_id = ? AND md.status = 'failed'
+ORDER BY md.id ASC;
+
 -- name: ResetFailedMessageDeliveries :exec
 UPDATE message_deliveries
 SET status = 'pending', error_message = '', updated_at = ?
 WHERE message_id = ? AND status = 'failed';
+
+-- name: ResetFailedGroupMessageDeliveries :exec
+UPDATE message_deliveries
+SET status = 'pending', error_message = '', updated_at = ?
+WHERE message_id = ? AND status = 'failed'
+  AND peer_id IN (SELECT peer_id FROM conversation_members WHERE conversation_id = ?);
+
+-- name: ListPendingMessageIDsByConversationAndPeer :many
+SELECT DISTINCT md.message_id
+FROM message_deliveries md
+JOIN messages m ON m.id = md.message_id
+WHERE m.conversation_id = ? AND md.peer_id = ? AND md.status = 'pending'
+ORDER BY md.message_id ASC;
+
+-- name: ListPendingMessageIDsByConversation :many
+SELECT DISTINCT md.message_id
+FROM message_deliveries md
+JOIN messages m ON m.id = md.message_id
+WHERE m.conversation_id = ? AND md.status = 'pending'
+ORDER BY md.message_id ASC;
+
+-- name: DeletePendingMessageDeliveriesByConversationAndPeer :exec
+DELETE FROM message_deliveries
+WHERE peer_id = ?
+  AND status = 'pending'
+  AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?);
+
+-- name: DeletePendingMessageDeliveriesByConversation :exec
+DELETE FROM message_deliveries
+WHERE status = 'pending'
+  AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?);

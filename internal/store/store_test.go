@@ -285,12 +285,21 @@ func TestCascadeDeletes(t *testing.T) {
 		}
 		msgID = msg.ID
 
-		// Incoming message sharing the same public_id as the outgoing message;
-		// deleting the peer sets sender_peer_id = NULL and must not collide
-		// with idx_messages_owner_public_id.
+		// Incoming message in another conversation sharing the same public_id
+		// as the outgoing message; deleting the peer sets sender_peer_id = NULL
+		// and must not collide with idx_messages_owner_public_id.
+		conv2, txErr := q.InsertConversation(ctx, sqlcgen.InsertConversationParams{
+			PublicID:  uuid.NewV7().String(),
+			Kind:      "dm",
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+		if txErr != nil {
+			return txErr
+		}
 		incoming, txErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
 			PublicID:       sharedMsgID,
-			ConversationID: conv.ID,
+			ConversationID: conv2.ID,
 			SenderPeerID:   sql.NullInt64{Int64: peer.ID, Valid: true},
 			Direction:      "incoming",
 			ContentType:    "text/plain",
@@ -561,23 +570,76 @@ func TestMessageIdempotency(t *testing.T) {
 		t.Fatal("expected duplicate (sender_peer_id, public_id) to be rejected")
 	}
 
-	// 3. Same public_id from a different sender_peer_id must be allowed.
-	msgB, err := st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+	// 3. Same public_id from a different sender_peer_id in the SAME conversation must be rejected.
+	_, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
 		PublicID:       sharedPubID,
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
 		Direction:      "incoming",
 		ContentType:    "text/plain",
-		Body:           "from B",
+		Body:           "from B colliding",
 		Status:         "received",
 		CreatedAt:      now + 3,
 		UpdatedAt:      now + 3,
 	})
-	if err != nil {
-		t.Fatalf("expected same public_id from peerB to succeed, got: %v", err)
+	if err == nil {
+		t.Fatal("expected duplicate public_id from different sender in same conversation to be rejected")
 	}
 
-	// 4. Verify newest-first cursor pagination.
+	// 4. Same public_id from a different sender_peer_id in a DIFFERENT conversation must succeed.
+	convOther, err := st.Writer().InsertConversation(ctx, sqlcgen.InsertConversationParams{
+		PublicID:  uuid.NewV7().String(),
+		Kind:      "group",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("InsertConversation(other): %v", err)
+	}
+	if _, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       sharedPubID,
+		ConversationID: convOther.ID,
+		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
+		Direction:      "incoming",
+		ContentType:    "text/plain",
+		Body:           "from B other conv",
+		Status:         "received",
+		CreatedAt:      now + 3,
+		UpdatedAt:      now + 3,
+	}); err != nil {
+		t.Fatalf("expected same public_id in distinct conversation to succeed, got: %v", err)
+	}
+
+	// 5. Same public_id as an outgoing message in the same conversation must be rejected.
+	if _, err = st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       ownerPubID,
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
+		Direction:      "incoming",
+		ContentType:    "text/plain",
+		Body:           "spoofed owner id",
+		Status:         "received",
+		CreatedAt:      now + 4,
+		UpdatedAt:      now + 4,
+	}); err == nil {
+		t.Fatal("expected incoming message colliding with outgoing public_id in same conversation to be rejected")
+	}
+
+	// 6. Verify newest-first cursor pagination.
+	msgB, err := st.Writer().InsertMessage(ctx, sqlcgen.InsertMessageParams{
+		PublicID:       uuid.NewV7().String(),
+		ConversationID: conv.ID,
+		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
+		Direction:      "incoming",
+		ContentType:    "text/plain",
+		Body:           "from B distinct",
+		Status:         "received",
+		CreatedAt:      now + 5,
+		UpdatedAt:      now + 5,
+	})
+	if err != nil {
+		t.Fatalf("insert peerB distinct message: %v", err)
+	}
 	page1, err := st.Reader().ListMessages(ctx, sqlcgen.ListMessagesParams{
 		ConversationID: conv.ID,
 		Limit:          2,
@@ -902,6 +964,7 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 		{"conversations", "left_at"},
 		{"conversation_members", "role"},
 		{"messages", "is_system"},
+		{"messages", "system_event_json"},
 	}
 
 	// Verify 00002 is applied after Open.

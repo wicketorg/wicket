@@ -443,11 +443,13 @@ func (s *Service) RenameGroup(
 
 		var folded *FoldedState
 		var woke bool
+		var settleIDs []int64
 		var foldErr error
-		convProto, folded, woke, foldErr = s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr = s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -468,7 +470,11 @@ func (s *Service) RenameGroup(
 		}
 
 		if folded.AppliedEvents[evReq.GetEventId()] {
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("You renamed the group to %s", name), nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("You renamed the group to %s", name), &wicketv1.SystemEvent{
+				Type:        EventGroupRenamed,
+				ActorIsSelf: true,
+				NewName:     name,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -703,10 +709,11 @@ func (s *Service) RevokeGroupInvite(
 			return insErr
 		}
 
-		convProto, _, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, _, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -1021,11 +1028,13 @@ func (s *Service) RespondGroupInvite(
 
 		var folded *FoldedState
 		var woke bool
+		var settleIDs []int64
 		var foldErr error
-		convProto, folded, woke, foldErr = s.foldAndMaterializeTx(ctx, q, convID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr = s.foldAndMaterializeTx(ctx, q, convID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if convProto.GetLeftAtUnixMs() != 0 {
 			return connect.NewError(connect.CodeFailedPrecondition, errors.New("group invite did not grant active membership"))
 		}
@@ -1055,7 +1064,11 @@ func (s *Service) RespondGroupInvite(
 		}
 
 		if folded.AppliedEvents[joinReq.GetEventId()] {
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, convID, inv.GroupID, "You joined", nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, convID, inv.GroupID, "You joined", &wicketv1.SystemEvent{
+				Type:         EventMemberJoined,
+				ActorIsSelf:  true,
+				TargetIsSelf: true,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -1151,10 +1164,11 @@ func (s *Service) PromoteGroupMember(
 			return insErr
 		}
 
-		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -1173,7 +1187,11 @@ func (s *Service) PromoteGroupMember(
 
 		if folded.AppliedEvents[evReq.GetEventId()] {
 			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is now an admin", label), nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is now an admin", label), &wicketv1.SystemEvent{
+				Type:         EventMemberPromoted,
+				ActorIsSelf:  true,
+				TargetPeerId: target.PeerPublicID,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -1260,10 +1278,11 @@ func (s *Service) DemoteGroupAdmin(
 			return insErr
 		}
 
-		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -1282,7 +1301,11 @@ func (s *Service) DemoteGroupAdmin(
 
 		if folded.AppliedEvents[evReq.GetEventId()] {
 			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is no longer an admin", label), nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s is no longer an admin", label), &wicketv1.SystemEvent{
+				Type:         EventAdminDemoted,
+				ActorIsSelf:  true,
+				TargetPeerId: target.PeerPublicID,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -1371,10 +1394,11 @@ func (s *Service) StepDownGroupAdmin(
 			return insErr
 		}
 
-		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -1392,7 +1416,10 @@ func (s *Service) StepDownGroupAdmin(
 		}
 
 		if folded.AppliedEvents[evReq.GetEventId()] {
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You stepped down as admin", nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You stepped down as admin", &wicketv1.SystemEvent{
+				Type:        EventAdminSteppedDown,
+				ActorIsSelf: true,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -1544,10 +1571,11 @@ func (s *Service) RemoveGroupMember(
 			eventIDs = append(eventIDs, evInv.ID)
 		}
 
-		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -1570,7 +1598,11 @@ func (s *Service) RemoveGroupMember(
 
 		if folded.AppliedEvents[evReq.GetEventId()] {
 			label := memberDisplayLabel(target.DisplayName, target.BaseUrl)
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s was removed", label), nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, fmt.Sprintf("%s was removed", label), &wicketv1.SystemEvent{
+				Type:         EventMemberRemoved,
+				ActorIsSelf:  true,
+				TargetPeerId: target.PeerPublicID,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -1672,10 +1704,11 @@ func (s *Service) LeaveGroup(
 			return insErr
 		}
 
-		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		eventIDs = append(eventIDs, settleIDs...)
 		if woke {
 			enqueued = true
 		}
@@ -1688,7 +1721,10 @@ func (s *Service) LeaveGroup(
 		}
 
 		if folded.AppliedEvents[evReq.GetEventId()] {
-			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You left", nowMs)
+			sysEvID, sysErr := insertSystemMessageTx(ctx, q, conv.ID, conv.PublicID, "You left", &wicketv1.SystemEvent{
+				Type:        EventMemberLeft,
+				ActorIsSelf: true,
+			}, nowMs)
 			if sysErr != nil {
 				return sysErr
 			}
@@ -1888,15 +1924,15 @@ func (s *Service) foldAndMaterializeTx(
 	convID int64,
 	ownKeyID string,
 	nowMs int64,
-) (*wicketv1.Conversation, *FoldedState, bool, error) {
+) (*wicketv1.Conversation, *FoldedState, bool, []int64, error) {
 	conv, err := q.GetConversationByID(ctx, convID)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("reload group conversation: %w", err)
+		return nil, nil, false, nil, fmt.Errorf("reload group conversation: %w", err)
 	}
 
 	folded, err := foldConversationTx(ctx, q, conv, ownKeyID, nowMs)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, nil, err
 	}
 
 	var leftAt sql.NullInt64
@@ -1912,12 +1948,12 @@ func (s *Service) foldAndMaterializeTx(
 		ID:        conv.ID,
 	})
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("update group conversation state: %w", err)
+		return nil, nil, false, nil, fmt.Errorf("update group conversation state: %w", err)
 	}
 
 	existingMembers, err := q.ListGroupMembersWithDetails(ctx, conv.ID)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("list existing group members: %w", err)
+		return nil, nil, false, nil, fmt.Errorf("list existing group members: %w", err)
 	}
 	existingPeerIDs := make(map[int64]struct{}, len(existingMembers))
 	for _, em := range existingMembers {
@@ -1944,7 +1980,7 @@ func (s *Service) foldAndMaterializeTx(
 	for _, m := range sortedMembers {
 		peerID, pendingKeyID, queued, peerErr := s.ensureRosterPeerTx(ctx, q, conv.ID, m, allowPending, nowMs)
 		if peerErr != nil {
-			return nil, nil, false, peerErr
+			return nil, nil, false, nil, peerErr
 		}
 		if queued {
 			enqueuedVerify = true
@@ -1964,7 +2000,22 @@ func (s *Service) foldAndMaterializeTx(
 			Role:           m.Role,
 			CreatedAt:      nowMs,
 		}); err != nil {
-			return nil, nil, false, fmt.Errorf("upsert conversation member role: %w", err)
+			return nil, nil, false, nil, fmt.Errorf("upsert conversation member role: %w", err)
+		}
+	}
+
+	var settleEventIDs []int64
+	if updatedConv.LeftAt.Valid {
+		if err := q.DeleteOutboxByConversation(ctx, conv.ID); err != nil {
+			return nil, nil, false, nil, fmt.Errorf("delete group outbox rows on leave: %w", err)
+		}
+		evIDs, settleErr := settlePendingDeliveriesTx(ctx, q, conv.ID, conv.PublicID, nil, "You are no longer a member of this group.", nowMs)
+		if settleErr != nil {
+			return nil, nil, false, nil, settleErr
+		}
+		settleEventIDs = append(settleEventIDs, evIDs...)
+		if err := pruneControlOutboxForGroupTx(ctx, q, conv.PublicID); err != nil {
+			return nil, nil, false, nil, err
 		}
 	}
 
@@ -1974,14 +2025,31 @@ func (s *Service) foldAndMaterializeTx(
 				ConversationID: conv.ID,
 				PeerID:         existingPeerID,
 			}); err != nil {
-				return nil, nil, false, fmt.Errorf("delete departed conversation member: %w", err)
+				return nil, nil, false, nil, fmt.Errorf("delete departed conversation member: %w", err)
+			}
+			if !updatedConv.LeftAt.Valid {
+				if err := q.DeleteOutboxByConversationAndPeer(ctx, sqlcgen.DeleteOutboxByConversationAndPeerParams{
+					PeerID:         existingPeerID,
+					ConversationID: conv.ID,
+				}); err != nil {
+					return nil, nil, false, nil, fmt.Errorf("delete departed peer outbox rows: %w", err)
+				}
+				pid := existingPeerID
+				evIDs, settleErr := settlePendingDeliveriesTx(ctx, q, conv.ID, conv.PublicID, &pid, "No active recipients remain.", nowMs)
+				if settleErr != nil {
+					return nil, nil, false, nil, settleErr
+				}
+				settleEventIDs = append(settleEventIDs, evIDs...)
+				if err := pruneControlOutboxForGroupPeerTx(ctx, q, conv.PublicID, existingPeerID); err != nil {
+					return nil, nil, false, nil, err
+				}
 			}
 		}
 	}
 
 	existingPending, pendErr := q.ListGroupPendingPeersByConversationID(ctx, conv.ID)
 	if pendErr != nil {
-		return nil, nil, false, fmt.Errorf("list existing group pending peers: %w", pendErr)
+		return nil, nil, false, nil, fmt.Errorf("list existing group pending peers: %w", pendErr)
 	}
 	for _, ep := range existingPending {
 		if _, keep := desiredPendingKeyIDs[ep.ExpectedKeyID]; !keep {
@@ -1989,7 +2057,7 @@ func (s *Service) foldAndMaterializeTx(
 				ConversationID: conv.ID,
 				ExpectedKeyID:  ep.ExpectedKeyID,
 			}); delErr != nil {
-				return nil, nil, false, fmt.Errorf("delete stale group pending peer: %w", delErr)
+				return nil, nil, false, nil, fmt.Errorf("delete stale group pending peer: %w", delErr)
 			}
 		}
 	}
@@ -2011,7 +2079,181 @@ func (s *Service) foldAndMaterializeTx(
 		convProto.LeftAtUnixMs = updatedConv.LeftAt.Int64
 	}
 
-	return convProto, folded, enqueuedVerify, nil
+	return convProto, folded, enqueuedVerify, settleEventIDs, nil
+}
+
+func settlePendingDeliveriesTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	convID int64,
+	convPublicID string,
+	peerID *int64,
+	emptyErrMsg string,
+	nowMs int64,
+) ([]int64, error) {
+	var msgIDs []int64
+	var err error
+	if peerID == nil {
+		msgIDs, err = q.ListPendingMessageIDsByConversation(ctx, convID)
+		if err != nil {
+			return nil, fmt.Errorf("list pending group message IDs: %w", err)
+		}
+		if len(msgIDs) == 0 {
+			return nil, nil
+		}
+		if err = q.DeletePendingMessageDeliveriesByConversation(ctx, convID); err != nil {
+			return nil, fmt.Errorf("delete pending group message deliveries: %w", err)
+		}
+	} else {
+		msgIDs, err = q.ListPendingMessageIDsByConversationAndPeer(ctx, sqlcgen.ListPendingMessageIDsByConversationAndPeerParams{
+			ConversationID: convID,
+			PeerID:         *peerID,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list pending peer message IDs: %w", err)
+		}
+		if len(msgIDs) == 0 {
+			return nil, nil
+		}
+		if err = q.DeletePendingMessageDeliveriesByConversationAndPeer(ctx, sqlcgen.DeletePendingMessageDeliveriesByConversationAndPeerParams{
+			PeerID:         *peerID,
+			ConversationID: convID,
+		}); err != nil {
+			return nil, fmt.Errorf("delete pending peer message deliveries: %w", err)
+		}
+	}
+
+	var eventIDs []int64
+	for _, msgID := range msgIDs {
+		msgRow, lookupErr := q.GetMessageByID(ctx, msgID)
+		if lookupErr != nil {
+			if errors.Is(lookupErr, sql.ErrNoRows) {
+				continue
+			}
+			return nil, fmt.Errorf("load message %d for delivery settlement: %w", msgID, lookupErr)
+		}
+		if msgRow.Status != "pending" {
+			continue
+		}
+
+		counts, countErr := q.CountMessageDeliveriesByStatus(ctx, msgID)
+		if countErr != nil {
+			return nil, fmt.Errorf("count message deliveries for %d: %w", msgID, countErr)
+		}
+
+		var aggStatus string
+		var aggProto wicketv1.MessageStatus
+		var aggErr string
+		switch {
+		case counts.PendingCount > 0:
+			aggStatus = "pending"
+			aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_PENDING
+			aggErr = ""
+		case counts.FailedCount > 0 || counts.DeliveredCount == 0:
+			aggStatus = "failed"
+			aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
+			aggErr = cmp.Or(msgRow.ErrorMessage, emptyErrMsg)
+		default:
+			aggStatus = "sent"
+			aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_SENT
+			aggErr = ""
+		}
+
+		statusChanged := msgRow.Status != aggStatus
+		if statusChanged {
+			if _, updErr := q.UpdatePendingMessageStatus(ctx, sqlcgen.UpdatePendingMessageStatusParams{
+				Status:       aggStatus,
+				ErrorMessage: aggErr,
+				UpdatedAt:    nowMs,
+				ID:           msgID,
+			}); updErr != nil {
+				if errors.Is(updErr, sql.ErrNoRows) {
+					statusChanged = false
+				} else {
+					return nil, fmt.Errorf("update settled group message %d status: %w", msgID, updErr)
+				}
+			}
+		}
+
+		evDeliv, evErr := events.InsertTx(
+			ctx,
+			q,
+			events.MessageDeliveryChanged(
+				msgRow.PublicID,
+				convPublicID,
+				aggProto,
+				int32(counts.DeliveredCount), //nolint:gosec // group member count is bounded by 50
+				int32(counts.PendingCount),   //nolint:gosec // group member count is bounded by 50
+				int32(counts.FailedCount),    //nolint:gosec // group member count is bounded by 50
+			),
+			nowMs,
+		)
+		if evErr != nil {
+			return nil, evErr
+		}
+		eventIDs = append(eventIDs, evDeliv.ID)
+
+		if statusChanged {
+			evStatus, stErr := events.InsertTx(
+				ctx,
+				q,
+				events.MessageStatusChanged(msgRow.PublicID, convPublicID, aggProto, aggErr),
+				nowMs,
+			)
+			if stErr != nil {
+				return nil, stErr
+			}
+			eventIDs = append(eventIDs, evStatus.ID)
+		}
+	}
+	return eventIDs, nil
+}
+
+func pruneControlOutboxForGroupTx(ctx context.Context, q *sqlcgen.Queries, groupID string) error {
+	rows, err := q.ListGroupControlOutbox(ctx)
+	if err != nil {
+		return fmt.Errorf("list group control outbox rows: %w", err)
+	}
+	return pruneMatchingControlOutboxTx(ctx, q, rows, groupID, true)
+}
+
+func pruneControlOutboxForGroupPeerTx(ctx context.Context, q *sqlcgen.Queries, groupID string, peerID int64) error {
+	rows, err := q.ListControlOutboxByPeerID(ctx, peerID)
+	if err != nil {
+		return fmt.Errorf("list peer control outbox rows: %w", err)
+	}
+	return pruneMatchingControlOutboxTx(ctx, q, rows, groupID, false)
+}
+
+func pruneMatchingControlOutboxTx(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.ControlOutbox, groupID string, localLeave bool) error {
+	for _, row := range rows {
+		var shouldDelete bool
+		switch row.RpcType {
+		case controloutbox.RPCTypeDeliverGroupInvite:
+			var req wicketv1.DeliverGroupInviteRequest
+			if unmarshalDiscardUnknown(row.Payload, &req) == nil && req.GetProof().GetGroupId() == groupID {
+				shouldDelete = true
+			}
+		case controloutbox.RPCTypeDeliverGroupEvent:
+			var req wicketv1.DeliverGroupEventRequest
+			if unmarshalDiscardUnknown(row.Payload, &req) == nil && req.GetGroupId() == groupID {
+				if localLeave {
+					shouldDelete = req.GetEventType() != EventMemberLeft
+				} else {
+					shouldDelete = req.GetEventType() != EventMemberRemoved &&
+						req.GetEventType() != EventInviteRevoked &&
+						req.GetEventType() != EventMemberLeft
+				}
+			}
+		}
+		if !shouldDelete {
+			continue
+		}
+		if err := q.DeleteControlOutboxByID(ctx, row.ID); err != nil {
+			return fmt.Errorf("delete stale control outbox row %d: %w", row.ID, err)
+		}
+	}
+	return nil
 }
 
 func insertSystemMessageTx(
@@ -2020,14 +2262,20 @@ func insertSystemMessageTx(
 	convID int64,
 	convPublicID string,
 	body string,
+	sysEvent *wicketv1.SystemEvent,
 	nowMs int64,
 ) (int64, error) {
+	sysEventJSON, err := events.EncodeSystemEvent(sysEvent)
+	if err != nil {
+		return 0, err
+	}
 	msgRow, err := q.InsertSystemMessage(ctx, sqlcgen.InsertSystemMessageParams{
-		PublicID:       uuid.NewV7().String(),
-		ConversationID: convID,
-		Body:           body,
-		CreatedAt:      nowMs,
-		UpdatedAt:      nowMs,
+		PublicID:        uuid.NewV7().String(),
+		ConversationID:  convID,
+		Body:            body,
+		CreatedAt:       nowMs,
+		UpdatedAt:       nowMs,
+		SystemEventJson: sysEventJSON,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("insert system message: %w", err)
@@ -2047,6 +2295,7 @@ func insertSystemMessageTx(
 		Status:          wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED,
 		CreatedAtUnixMs: msgRow.CreatedAt,
 		IsSystem:        true,
+		SystemEvent:     sysEvent,
 	}
 	ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(protoMsg), nowMs)
 	if evErr != nil {
@@ -2158,12 +2407,13 @@ func (s *Service) materializePromotedPeerTx(
 		return m.PeerID == peerID
 	})
 
-	convProto, _, wakeOutbox, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
+	convProto, _, wakeOutbox, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, conv.ID, localKey.KeyID, nowMs)
 	if foldErr != nil {
 		return nil, false, foldErr
 	}
 
-	eventIDs := make([]int64, 0, 1)
+	eventIDs := make([]int64, 0, 1+len(settleIDs))
+	eventIDs = append(eventIDs, settleIDs...)
 	if !wasMember {
 		afterMembers, afterErr := q.ListGroupMembersWithDetails(ctx, conv.ID)
 		if afterErr != nil {

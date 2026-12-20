@@ -687,10 +687,11 @@ func (s *Service) DeliverGroupEvent(
 			return fmt.Errorf("insert group event: %w", insErr)
 		}
 
-		convProto, folded, woke, foldErr := s.foldAndMaterializeTx(ctx, q, currentConv.ID, localKey.KeyID, nowMs)
+		convProto, folded, woke, settleIDs, foldErr := s.foldAndMaterializeTx(ctx, q, currentConv.ID, localKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		brokerEventIDs = append(brokerEventIDs, settleIDs...)
 		if woke {
 			wakeOutbox = true
 		}
@@ -705,8 +706,8 @@ func (s *Service) DeliverGroupEvent(
 		}
 
 		if folded.AppliedEvents[eventReq.GetEventId()] {
-			if sysBody := remoteEventSystemMessage(&eventReq, members, afterMembers, localKey.KeyID); sysBody != "" {
-				sysEvID, sysErr := insertSystemMessageTx(ctx, q, currentConv.ID, currentConv.PublicID, sysBody, nowMs)
+			if sysBody, sysEvent := remoteEventSystemMessage(&eventReq, members, afterMembers, localKey.KeyID); sysBody != "" {
+				sysEvID, sysErr := insertSystemMessageTx(ctx, q, currentConv.ID, currentConv.PublicID, sysBody, sysEvent, nowMs)
 				if sysErr != nil {
 					return sysErr
 				}
@@ -1195,6 +1196,27 @@ func (s *Service) deliverGroupInviteTask(ctx context.Context, dc controloutbox.D
 		return controloutbox.Permanent(fmt.Errorf("unmarshal DeliverGroupInviteRequest: %w", err))
 	}
 
+	conv, convErr := s.store.Reader().GetConversationByPublicID(ctx, inviteReq.GetProof().GetGroupId())
+	if convErr != nil {
+		if errors.Is(convErr, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("load group conversation for invite task: %w", convErr)
+	}
+	if conv.Kind != "group" || conv.LeftAt.Valid {
+		return nil
+	}
+	inv, invErr := s.store.Reader().GetGroupInviteByInviteID(ctx, inviteReq.GetProof().GetInviteId())
+	if invErr != nil {
+		if errors.Is(invErr, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("load group invite for task: %w", invErr)
+	}
+	if inv.Status != InviteStatusPending {
+		return nil
+	}
+
 	var inviteResp wicketv1.DeliverGroupInviteResponse
 	if err := s.controlOutbox.SignedPeerCall(
 		ctx,
@@ -1210,7 +1232,7 @@ func (s *Service) deliverGroupInviteTask(ctx context.Context, dc controloutbox.D
 	}
 
 	if inviteResp.GetInviteId() != inviteReq.GetProof().GetInviteId() {
-		return controloutbox.Permanent(errors.New("peer acknowledged unexpected invite_id"))
+		return controloutbox.Permanent(fmt.Errorf("%w: peer acknowledged unexpected invite_id", peerclient.ErrInvalidResponse))
 	}
 	return nil
 }
@@ -1269,6 +1291,14 @@ func (s *Service) deliverGroupEventTask(ctx context.Context, dc controloutbox.De
 		return controloutbox.Permanent(fmt.Errorf("unmarshal DeliverGroupEventRequest: %w", err))
 	}
 
+	allowed, checkErr := s.shouldDeliverGroupEvent(ctx, dc, &eventReq)
+	if checkErr != nil {
+		return checkErr
+	}
+	if !allowed {
+		return nil
+	}
+
 	var eventResp wicketv1.DeliverGroupEventResponse
 	if err := s.controlOutbox.SignedPeerCall(
 		ctx,
@@ -1289,6 +1319,59 @@ func (s *Service) deliverGroupEventTask(ctx context.Context, dc controloutbox.De
 		s.reconcileAdminSnapshot(ctx, dc, &eventReq, snap)
 	}
 	return nil
+}
+
+func (s *Service) shouldDeliverGroupEvent(ctx context.Context, dc controloutbox.DeliveryContext, eventReq *wicketv1.DeliverGroupEventRequest) (bool, error) {
+	conv, err := s.store.Reader().GetConversationByPublicID(ctx, eventReq.GetGroupId())
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("load group conversation for event task: %w", err)
+	}
+	if conv.Kind != "group" {
+		return false, nil
+	}
+	isMember, err := s.store.Reader().IsConversationMember(ctx, sqlcgen.IsConversationMemberParams{
+		ConversationID: conv.ID,
+		PeerID:         dc.Peer.ID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("check group membership for event task: %w", err)
+	}
+
+	switch eventReq.GetEventType() {
+	case EventMemberLeft:
+		return isMember, nil
+	case EventMemberRemoved:
+		if conv.LeftAt.Valid {
+			return false, nil
+		}
+		return isMember || (eventReq.GetTargetKeyId() != "" && dc.PeerKey.KeyID == eventReq.GetTargetKeyId()), nil
+	case EventInviteRevoked:
+		if conv.LeftAt.Valid {
+			return false, nil
+		}
+		if isMember {
+			return true, nil
+		}
+		if eventReq.GetInviteId() == "" {
+			return false, nil
+		}
+		inv, invErr := s.store.Reader().GetGroupInviteByInviteID(ctx, eventReq.GetInviteId())
+		if invErr != nil {
+			if errors.Is(invErr, sql.ErrNoRows) {
+				return false, nil
+			}
+			return false, fmt.Errorf("load revoked invite for event task: %w", invErr)
+		}
+		return inv.GroupID == conv.PublicID && inv.InviteeKeyID == dc.PeerKey.KeyID, nil
+	default:
+		if conv.LeftAt.Valid {
+			return false, nil
+		}
+		return isMember, nil
+	}
 }
 
 func (s *Service) reconcileAdminSnapshot(
@@ -1336,8 +1419,7 @@ func (s *Service) reconcileAdminSnapshot(
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 
-	var brokerEventID int64
-	notifyBroker := false
+	var brokerEventIDs []int64
 	wakeOutbox := false
 
 	txErr := s.store.WithTx(dbCtx, func(q *sqlcgen.Queries) error {
@@ -1416,10 +1498,11 @@ func (s *Service) reconcileAdminSnapshot(
 			}
 		}
 
-		convProto, _, woke, foldErr := s.foldAndMaterializeTx(dbCtx, q, conv.ID, dc.LocalKey.KeyID, nowMs)
+		convProto, _, woke, settleIDs, foldErr := s.foldAndMaterializeTx(dbCtx, q, conv.ID, dc.LocalKey.KeyID, nowMs)
 		if foldErr != nil {
 			return foldErr
 		}
+		brokerEventIDs = append(brokerEventIDs, settleIDs...)
 		if woke {
 			wakeOutbox = true
 		}
@@ -1483,8 +1566,7 @@ func (s *Service) reconcileAdminSnapshot(
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
-		notifyBroker = true
+		brokerEventIDs = append(brokerEventIDs, ev.ID)
 		return nil
 	})
 	if txErr != nil {
@@ -1492,8 +1574,8 @@ func (s *Service) reconcileAdminSnapshot(
 		return
 	}
 
-	if notifyBroker {
-		s.store.Broker().Notify(brokerEventID)
+	if len(brokerEventIDs) > 0 {
+		s.notifyEvents(brokerEventIDs)
 	}
 	if wakeOutbox {
 		s.wakeControlOutbox()
@@ -1505,7 +1587,8 @@ func remoteEventSystemMessage(
 	beforeMembers []sqlcgen.ListGroupMembersWithDetailsRow,
 	afterMembers []sqlcgen.ListGroupMembersWithDetailsRow,
 	ownKeyID string,
-) string {
+) (string, *wicketv1.SystemEvent) {
+	actorPeerID := cmp.Or(findMemberPeerID(beforeMembers, ev.GetActorKeyId()), findMemberPeerID(afterMembers, ev.GetActorKeyId()))
 	switch ev.GetEventType() {
 	case EventMemberJoined:
 		name := cmp.Or(
@@ -1515,34 +1598,73 @@ func remoteEventSystemMessage(
 			strings.TrimSpace(ev.GetTargetBaseUrl()),
 			"A member",
 		)
-		return fmt.Sprintf("%s joined", name)
+		joinerPeerID := cmp.Or(findMemberPeerID(afterMembers, ev.GetActorKeyId()), findMemberPeerID(beforeMembers, ev.GetActorKeyId()))
+		return fmt.Sprintf("%s joined", name), &wicketv1.SystemEvent{
+			Type:         EventMemberJoined,
+			ActorPeerId:  joinerPeerID,
+			TargetPeerId: joinerPeerID,
+		}
 	case EventMemberLeft:
-		return fmt.Sprintf("%s left", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"))
+		return fmt.Sprintf("%s left", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member")), &wicketv1.SystemEvent{
+			Type:        EventMemberLeft,
+			ActorPeerId: actorPeerID,
+		}
 	case EventMemberRemoved:
 		if ev.GetTargetKeyId() == ownKeyID {
-			return "You were removed"
+			return "You were removed", &wicketv1.SystemEvent{
+				Type:         EventMemberRemoved,
+				ActorPeerId:  actorPeerID,
+				TargetIsSelf: true,
+			}
 		}
-		return fmt.Sprintf("%s was removed", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member"))
+		return fmt.Sprintf("%s was removed", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member")), &wicketv1.SystemEvent{
+			Type:         EventMemberRemoved,
+			ActorPeerId:  actorPeerID,
+			TargetPeerId: findMemberPeerID(beforeMembers, ev.GetTargetKeyId()),
+		}
 	case EventMemberPromoted:
 		if ev.GetTargetKeyId() == ownKeyID {
-			return "You are now an admin"
+			return "You are now an admin", &wicketv1.SystemEvent{
+				Type:         EventMemberPromoted,
+				ActorPeerId:  actorPeerID,
+				TargetIsSelf: true,
+			}
 		}
-		return fmt.Sprintf("%s is now an admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member"))
+		return fmt.Sprintf("%s is now an admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member")), &wicketv1.SystemEvent{
+			Type:         EventMemberPromoted,
+			ActorPeerId:  actorPeerID,
+			TargetPeerId: findMemberPeerID(beforeMembers, ev.GetTargetKeyId()),
+		}
 	case EventAdminDemoted:
 		if ev.GetTargetKeyId() == ownKeyID {
-			return "You are no longer an admin"
+			return "You are no longer an admin", &wicketv1.SystemEvent{
+				Type:         EventAdminDemoted,
+				ActorPeerId:  actorPeerID,
+				TargetIsSelf: true,
+			}
 		}
-		return fmt.Sprintf("%s is no longer an admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member"))
+		return fmt.Sprintf("%s is no longer an admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetTargetKeyId()), "A member")), &wicketv1.SystemEvent{
+			Type:         EventAdminDemoted,
+			ActorPeerId:  actorPeerID,
+			TargetPeerId: findMemberPeerID(beforeMembers, ev.GetTargetKeyId()),
+		}
 	case EventAdminSteppedDown:
-		return fmt.Sprintf("%s stepped down as admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"))
+		return fmt.Sprintf("%s stepped down as admin", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member")), &wicketv1.SystemEvent{
+			Type:        EventAdminSteppedDown,
+			ActorPeerId: actorPeerID,
+		}
 	case EventGroupRenamed:
 		name := nameutil.Sanitize(ev.GetGroupName())
 		if name == "" {
-			return ""
+			return "", nil
 		}
-		return fmt.Sprintf("%s renamed the group to %s", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"), name)
+		return fmt.Sprintf("%s renamed the group to %s", cmp.Or(findMemberLabel(beforeMembers, ev.GetActorKeyId()), "A member"), name), &wicketv1.SystemEvent{
+			Type:        EventGroupRenamed,
+			ActorPeerId: actorPeerID,
+			NewName:     name,
+		}
 	default:
-		return ""
+		return "", nil
 	}
 }
 
@@ -1550,6 +1672,15 @@ func findMemberLabel(members []sqlcgen.ListGroupMembersWithDetailsRow, keyID str
 	for _, m := range members {
 		if m.KeyID == keyID {
 			return memberDisplayLabel(m.DisplayName, m.BaseUrl)
+		}
+	}
+	return ""
+}
+
+func findMemberPeerID(members []sqlcgen.ListGroupMembersWithDetailsRow, keyID string) string {
+	for _, m := range members {
+		if m.KeyID == keyID {
+			return m.PeerPublicID
 		}
 	}
 	return ""

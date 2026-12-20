@@ -65,6 +65,7 @@ SELECT
     lm.error_message AS last_message_error_message,
     lm.created_at AS last_message_created_at,
     CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
+    CAST(COALESCE(lm.system_event_json, '') AS TEXT) AS last_message_system_event_json,
     CAST(COALESCE(lsp.public_id, '') AS TEXT) AS last_message_sender_peer_public_id,
     CAST(COALESCE(lsp.display_name, '') AS TEXT) AS last_message_sender_display_name,
     CAST(COALESCE(lsp.base_url, '') AS TEXT) AS last_message_sender_base_url,
@@ -143,7 +144,7 @@ INSERT INTO messages (
     updated_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
 
 -- name: InsertSystemMessage :one
 INSERT INTO messages (
@@ -157,18 +158,19 @@ INSERT INTO messages (
     error_message,
     created_at,
     updated_at,
-    is_system
+    is_system,
+    system_event_json
 )
-VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system;
+VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
 
 -- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE id = ?;
 
 -- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing';
 
@@ -178,12 +180,12 @@ FROM messages
 WHERE public_id = ?;
 
 -- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?;
 
 -- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -203,6 +205,7 @@ SELECT
     m.created_at,
     m.updated_at,
     m.is_system,
+    m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
     CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
     CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
@@ -241,6 +244,7 @@ SELECT
     m.created_at,
     m.updated_at,
     m.is_system,
+    m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
     CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
     CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
@@ -266,7 +270,7 @@ ORDER BY m.id DESC
 LIMIT ?;
 
 -- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -276,4 +280,10 @@ LIMIT 1;
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
+
+-- name: UpdatePendingMessageStatus :one
+UPDATE messages
+SET status = ?, error_message = ?, updated_at = ?
+WHERE id = ? AND status = 'pending'
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;

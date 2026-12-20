@@ -111,7 +111,7 @@ func (q *Queries) GetDMConversationByPeerID(ctx context.Context, peerID int64) (
 }
 
 const getLatestMessageByConversationID = `-- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -134,12 +134,13 @@ func (q *Queries) GetLatestMessageByConversationID(ctx context.Context, conversa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
 
 const getMessageByConversationAndPublicID = `-- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -167,12 +168,13 @@ func (q *Queries) GetMessageByConversationAndPublicID(ctx context.Context, arg G
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
 
 const getMessageByID = `-- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE id = ?
 `
@@ -193,12 +195,13 @@ func (q *Queries) GetMessageByID(ctx context.Context, id int64) (Message, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
 
 const getOwnerMessageByPublicID = `-- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing'
 `
@@ -219,12 +222,13 @@ func (q *Queries) GetOwnerMessageByPublicID(ctx context.Context, publicID string
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
 
 const getPeerMessageByPublicID = `-- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?
 `
@@ -250,6 +254,7 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
@@ -320,7 +325,7 @@ INSERT INTO messages (
     updated_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 `
 
 type InsertMessageParams struct {
@@ -363,6 +368,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (M
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
@@ -379,18 +385,20 @@ INSERT INTO messages (
     error_message,
     created_at,
     updated_at,
-    is_system
+    is_system,
+    system_event_json
 )
-VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 `
 
 type InsertSystemMessageParams struct {
-	PublicID       string
-	ConversationID int64
-	Body           string
-	CreatedAt      int64
-	UpdatedAt      int64
+	PublicID        string
+	ConversationID  int64
+	Body            string
+	CreatedAt       int64
+	UpdatedAt       int64
+	SystemEventJson string
 }
 
 func (q *Queries) InsertSystemMessage(ctx context.Context, arg InsertSystemMessageParams) (Message, error) {
@@ -400,6 +408,7 @@ func (q *Queries) InsertSystemMessage(ctx context.Context, arg InsertSystemMessa
 		arg.Body,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+		arg.SystemEventJson,
 	)
 	var i Message
 	err := row.Scan(
@@ -415,6 +424,7 @@ func (q *Queries) InsertSystemMessage(ctx context.Context, arg InsertSystemMessa
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }
@@ -545,6 +555,7 @@ SELECT
     lm.error_message AS last_message_error_message,
     lm.created_at AS last_message_created_at,
     CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
+    CAST(COALESCE(lm.system_event_json, '') AS TEXT) AS last_message_system_event_json,
     CAST(COALESCE(lsp.public_id, '') AS TEXT) AS last_message_sender_peer_public_id,
     CAST(COALESCE(lsp.display_name, '') AS TEXT) AS last_message_sender_display_name,
     CAST(COALESCE(lsp.base_url, '') AS TEXT) AS last_message_sender_base_url,
@@ -607,6 +618,7 @@ type ListConversationsWithDetailsRow struct {
 	LastMessageErrorMessage       sql.NullString
 	LastMessageCreatedAt          sql.NullInt64
 	LastMessageIsSystem           int64
+	LastMessageSystemEventJson    string
 	LastMessageSenderPeerPublicID string
 	LastMessageSenderDisplayName  string
 	LastMessageSenderBaseUrl      string
@@ -648,6 +660,7 @@ func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConve
 			&i.LastMessageErrorMessage,
 			&i.LastMessageCreatedAt,
 			&i.LastMessageIsSystem,
+			&i.LastMessageSystemEventJson,
 			&i.LastMessageSenderPeerPublicID,
 			&i.LastMessageSenderDisplayName,
 			&i.LastMessageSenderBaseUrl,
@@ -682,6 +695,7 @@ SELECT
     m.created_at,
     m.updated_at,
     m.is_system,
+    m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
     CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
     CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
@@ -725,6 +739,7 @@ type ListMessagesRow struct {
 	CreatedAt          int64
 	UpdatedAt          int64
 	IsSystem           int64
+	SystemEventJson    string
 	SenderPeerPublicID string
 	SenderDisplayName  string
 	SenderBaseUrl      string
@@ -755,6 +770,7 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.IsSystem,
+			&i.SystemEventJson,
 			&i.SenderPeerPublicID,
 			&i.SenderDisplayName,
 			&i.SenderBaseUrl,
@@ -789,6 +805,7 @@ SELECT
     m.created_at,
     m.updated_at,
     m.is_system,
+    m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
     CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
     CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
@@ -833,6 +850,7 @@ type ListMessagesBeforeIDRow struct {
 	CreatedAt          int64
 	UpdatedAt          int64
 	IsSystem           int64
+	SystemEventJson    string
 	SenderPeerPublicID string
 	SenderDisplayName  string
 	SenderBaseUrl      string
@@ -863,6 +881,7 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.IsSystem,
+			&i.SystemEventJson,
 			&i.SenderPeerPublicID,
 			&i.SenderDisplayName,
 			&i.SenderBaseUrl,
@@ -920,7 +939,7 @@ const updateMessageStatus = `-- name: UpdateMessageStatus :one
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
 `
 
 type UpdateMessageStatusParams struct {
@@ -951,6 +970,47 @@ func (q *Queries) UpdateMessageStatus(ctx context.Context, arg UpdateMessageStat
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
+		&i.SystemEventJson,
+	)
+	return i, err
+}
+
+const updatePendingMessageStatus = `-- name: UpdatePendingMessageStatus :one
+UPDATE messages
+SET status = ?, error_message = ?, updated_at = ?
+WHERE id = ? AND status = 'pending'
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+`
+
+type UpdatePendingMessageStatusParams struct {
+	Status       string
+	ErrorMessage string
+	UpdatedAt    int64
+	ID           int64
+}
+
+func (q *Queries) UpdatePendingMessageStatus(ctx context.Context, arg UpdatePendingMessageStatusParams) (Message, error) {
+	row := q.db.QueryRowContext(ctx, updatePendingMessageStatus,
+		arg.Status,
+		arg.ErrorMessage,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	var i Message
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.ConversationID,
+		&i.SenderPeerID,
+		&i.Direction,
+		&i.ContentType,
+		&i.Body,
+		&i.Status,
+		&i.ErrorMessage,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.IsSystem,
+		&i.SystemEventJson,
 	)
 	return i, err
 }

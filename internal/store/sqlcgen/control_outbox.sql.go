@@ -175,6 +175,104 @@ func (q *Queries) ListDueControlOutbox(ctx context.Context, arg ListDueControlOu
 	return items, nil
 }
 
+const listDueControlOutboxFair = `-- name: ListDueControlOutboxFair :many
+SELECT co.id, co.rpc_type, co.peer_id, co.dedupe_key, co.payload, co.attempts, co.next_attempt_at, co.max_retry_until, co.last_error, co.created_at, co.updated_at
+FROM control_outbox co
+WHERE co.next_attempt_at <= ?1
+  AND (
+      SELECT COUNT(*)
+      FROM control_outbox co2
+      WHERE co2.peer_id = co.peer_id
+        AND co2.next_attempt_at <= ?1
+        AND (co2.next_attempt_at < co.next_attempt_at OR (co2.next_attempt_at = co.next_attempt_at AND co2.id < co.id))
+  ) < ?2
+ORDER BY co.next_attempt_at ASC, co.id ASC
+LIMIT ?3
+`
+
+type ListDueControlOutboxFairParams struct {
+	NextAttemptAt int64
+	PerPeerLimit  int64
+	RowLimit      int64
+}
+
+func (q *Queries) ListDueControlOutboxFair(ctx context.Context, arg ListDueControlOutboxFairParams) ([]ControlOutbox, error) {
+	rows, err := q.db.QueryContext(ctx, listDueControlOutboxFair, arg.NextAttemptAt, arg.PerPeerLimit, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ControlOutbox{}
+	for rows.Next() {
+		var i ControlOutbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.RpcType,
+			&i.PeerID,
+			&i.DedupeKey,
+			&i.Payload,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.MaxRetryUntil,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupControlOutbox = `-- name: ListGroupControlOutbox :many
+SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+FROM control_outbox
+WHERE rpc_type IN ('deliver_group_invite', 'deliver_group_event')
+ORDER BY id ASC
+`
+
+func (q *Queries) ListGroupControlOutbox(ctx context.Context) ([]ControlOutbox, error) {
+	rows, err := q.db.QueryContext(ctx, listGroupControlOutbox)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ControlOutbox{}
+	for rows.Next() {
+		var i ControlOutbox
+		if err := rows.Scan(
+			&i.ID,
+			&i.RpcType,
+			&i.PeerID,
+			&i.DedupeKey,
+			&i.Payload,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.MaxRetryUntil,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateControlOutboxRetry = `-- name: UpdateControlOutboxRetry :exec
 UPDATE control_outbox
 SET attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ?

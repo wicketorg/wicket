@@ -272,11 +272,15 @@ func TestControlOutboxBoundedWorkerPool(t *testing.T) {
 		},
 	})
 
-	p := insertVerifiedPeer(t, st, "https://pool.example.com")
+	// Spread 16 tasks across 4 distinct peers (4 each) so the 2-in-flight-per-peer
+	// cap allows all DefaultMaxWorkers (8) slots to fill concurrently.
 	nowMs := nowFn().UnixMilli()
-	for i := range 16 {
-		if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, fmt.Sprintf("k-%d", i), nil, nowMs, time.Hour); err != nil {
-			t.Fatalf("EnqueueTx %d: %v", i, err)
+	for peerIdx := range 4 {
+		p := insertVerifiedPeer(t, st, fmt.Sprintf("https://pool-%d.example.com", peerIdx))
+		for i := range 4 {
+			if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, fmt.Sprintf("k-%d-%d", peerIdx, i), nil, nowMs, time.Hour); err != nil {
+				t.Fatalf("EnqueueTx %d-%d: %v", peerIdx, i, err)
+			}
 		}
 	}
 
@@ -924,4 +928,103 @@ func TestPendingPeerNegativeCacheDoesNotBurnAttempts(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("calls = %d, want 1 (must not re-dial while negatively cached)", calls.Load())
 	}
+}
+
+func TestControlOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
+	t.Parallel()
+
+	nowFn := time.Now
+	st := openTestStore(t, nowFn)
+
+	w, err := controloutbox.NewWorker(st, controloutbox.Config{
+		IsOwnAudience: func(string) bool { return true },
+		MaxWorkers:    4,
+		Now:           nowFn,
+		PollInterval:  10 * time.Millisecond,
+		Backoff:       func(int64) time.Duration { return time.Hour },
+	})
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+
+	peerA := insertVerifiedPeer(t, st, "https://stalled-a.example.com")
+	peerB := insertVerifiedPeer(t, st, "https://fast-b.example.com")
+
+	var aActive atomic.Int32
+	var aMax atomic.Int32
+	var bDone atomic.Bool
+	aTwo := make(chan struct{})
+	releaseA := make(chan struct{})
+	const secret = "SECRET_REMOTE_CONTROL_ERR"
+
+	w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
+		RequiresPeerKey: false,
+		Deliver: func(_ context.Context, dc controloutbox.DeliveryContext) error {
+			if dc.Peer.ID == peerB.ID {
+				bDone.Store(true)
+				return nil
+			}
+			cur := aActive.Add(1)
+			for {
+				prev := aMax.Load()
+				if cur <= prev || aMax.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur == 2 {
+				select {
+				case <-aTwo:
+				default:
+					close(aTwo)
+				}
+			}
+			<-releaseA
+			aActive.Add(-1)
+			return connect.NewError(connect.CodeUnavailable, errors.New(secret))
+		},
+	})
+
+	nowMs := nowFn().UnixMilli()
+	for i := range 6 {
+		if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerA.ID, fmt.Sprintf("a-%d", i), nil, nowMs, 24*time.Hour); err != nil {
+			t.Fatalf("EnqueueTx A-%d: %v", i, err)
+		}
+	}
+	if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerB.ID, "b-0", nil, nowMs, 24*time.Hour); err != nil {
+		t.Fatalf("EnqueueTx B: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	<-aTwo
+	waitUntil(t, bDone.Load, "peer B delivered while peer A capped at 2")
+	if got := aMax.Load(); got > 2 {
+		t.Fatalf("peer A max concurrent = %d, want <= 2", got)
+	}
+
+	close(releaseA)
+	waitUntil(t, func() bool {
+		rows, listErr := st.Reader().ListControlOutboxByPeerID(t.Context(), peerA.ID)
+		if listErr != nil {
+			return false
+		}
+		for _, r := range rows {
+			if r.Attempts >= 1 {
+				if r.LastError != "Peer server is currently unavailable." {
+					t.Errorf("last_error = %q, want fixed local string", r.LastError)
+				}
+				return true
+			}
+		}
+		return false
+	}, "peer A retry error mapped locally")
 }

@@ -315,6 +315,7 @@ func (s *Service) RetryMessage(
 	nowMs := s.now().UnixMilli()
 	var protoMsg *wicketv1.Message
 	var eventIDs []int64
+	noActiveFailed := false
 
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		msgRow, lookupErr := q.GetOwnerMessageByPublicID(ctx, msgPublicID)
@@ -345,19 +346,67 @@ func (s *Service) RetryMessage(
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("you are no longer a member of this group"))
 			}
 
-			failedPeerIDs, failErr := q.ListFailedDeliveryPeerIDs(ctx, msgRow.ID)
+			allFailedPeerIDs, failErr := q.ListFailedDeliveryPeerIDs(ctx, msgRow.ID)
 			if failErr != nil {
 				return fmt.Errorf("list failed deliveries: %w", failErr)
 			}
-			if len(failedPeerIDs) == 0 {
+			if len(allFailedPeerIDs) == 0 {
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("message has no failed deliveries to retry"))
 			}
 
-			if resetErr := q.ResetFailedMessageDeliveries(ctx, sqlcgen.ResetFailedMessageDeliveriesParams{
-				UpdatedAt: nowMs,
-				MessageID: msgRow.ID,
+			failedPeerIDs, activeErr := q.ListFailedActiveGroupDeliveryPeerIDs(ctx, sqlcgen.ListFailedActiveGroupDeliveryPeerIDsParams{
+				ConversationID: conv.ID,
+				MessageID:      msgRow.ID,
+			})
+			if activeErr != nil {
+				return fmt.Errorf("list active failed deliveries: %w", activeErr)
+			}
+			if len(failedPeerIDs) == 0 {
+				noActiveFailed = true
+				counts, countErr := q.CountMessageDeliveriesByStatus(ctx, msgRow.ID)
+				if countErr != nil {
+					return fmt.Errorf("count message deliveries: %w", countErr)
+				}
+				aggStatus := statusFailed
+				aggProto := wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
+				aggErr := "No active recipients remain for retry."
+				if counts.PendingCount > 0 {
+					aggStatus = statusPending
+					aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_PENDING
+					aggErr = ""
+				}
+				statusChanged := msgRow.Status != aggStatus
+				if statusChanged || (aggStatus == statusFailed && msgRow.ErrorMessage != aggErr) {
+					if _, updErr := q.UpdateMessageStatus(ctx, sqlcgen.UpdateMessageStatusParams{
+						Status:       aggStatus,
+						ErrorMessage: aggErr,
+						UpdatedAt:    nowMs,
+						ID:           msgRow.ID,
+					}); updErr != nil {
+						return fmt.Errorf("update group message status: %w", updErr)
+					}
+				}
+				if statusChanged {
+					evStatus, stErr := events.InsertTx(
+						ctx,
+						q,
+						events.MessageStatusChanged(msgRow.PublicID, conv.PublicID, aggProto, aggErr),
+						nowMs,
+					)
+					if stErr != nil {
+						return stErr
+					}
+					eventIDs = append(eventIDs, evStatus.ID)
+				}
+				return nil
+			}
+
+			if resetErr := q.ResetFailedGroupMessageDeliveries(ctx, sqlcgen.ResetFailedGroupMessageDeliveriesParams{
+				UpdatedAt:      nowMs,
+				MessageID:      msgRow.ID,
+				ConversationID: conv.ID,
 			}); resetErr != nil {
-				return fmt.Errorf("reset failed deliveries: %w", resetErr)
+				return fmt.Errorf("reset failed active deliveries: %w", resetErr)
 			}
 
 			for _, peerID := range failedPeerIDs {
@@ -491,6 +540,9 @@ func (s *Service) RetryMessage(
 	for _, id := range eventIDs {
 		s.store.Broker().Notify(id)
 	}
+	if noActiveFailed {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no active failed recipients remain to retry"))
+	}
 	s.wakeOutbox()
 
 	return connect.NewResponse(&wicketv1.RetryMessageResponse{
@@ -609,6 +661,17 @@ func (s *Service) DeliverMessage(
 		}
 		if !errors.Is(lookupErr, sql.ErrNoRows) {
 			return fmt.Errorf("check duplicate incoming message: %w", lookupErr)
+		}
+
+		_, convLookupErr := q.GetMessageByConversationAndPublicID(ctx, sqlcgen.GetMessageByConversationAndPublicIDParams{
+			ConversationID: conv.ID,
+			PublicID:       messageID,
+		})
+		if convLookupErr == nil {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("message_id conflicts with an existing message in this conversation"))
+		}
+		if !errors.Is(convLookupErr, sql.ErrNoRows) {
+			return fmt.Errorf("check conversation message_id uniqueness: %w", convLookupErr)
 		}
 
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
@@ -852,6 +915,17 @@ func (s *Service) DeliverGroupMessage(
 		}
 		if !errors.Is(lookupErr, sql.ErrNoRows) {
 			return fmt.Errorf("check duplicate incoming group message: %w", lookupErr)
+		}
+
+		_, convLookupErr := q.GetMessageByConversationAndPublicID(ctx, sqlcgen.GetMessageByConversationAndPublicIDParams{
+			ConversationID: conv.ID,
+			PublicID:       messageID,
+		})
+		if convLookupErr == nil {
+			return connect.NewError(connect.CodePermissionDenied, errors.New("message_id conflicts with an existing message in this conversation"))
+		}
+		if !errors.Is(convLookupErr, sql.ErrNoRows) {
+			return fmt.Errorf("check group conversation message_id uniqueness: %w", convLookupErr)
 		}
 
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
@@ -1146,6 +1220,7 @@ func messageToProto(row sqlcgen.Message, conversationPublicID string) *wicketv1.
 		ErrorMessage:    row.ErrorMessage,
 		CreatedAtUnixMs: row.CreatedAt,
 		IsSystem:        row.IsSystem == 1,
+		SystemEvent:     events.DecodeSystemEvent(row.SystemEventJson),
 	}
 }
 
@@ -1166,6 +1241,7 @@ func listMessageRowToProto(row sqlcgen.ListMessagesRow, conversationPublicID str
 		DeliveredCount:    int32(row.DeliveredCount), //nolint:gosec // group member count is bounded by 50
 		PendingCount:      int32(row.PendingCount),   //nolint:gosec // group member count is bounded by 50
 		FailedCount:       int32(row.FailedCount),    //nolint:gosec // group member count is bounded by 50
+		SystemEvent:       events.DecodeSystemEvent(row.SystemEventJson),
 	}
 }
 
@@ -1208,6 +1284,7 @@ func conversationRowToProto(row sqlcgen.ListConversationsWithDetailsRow) *wicket
 			DeliveredCount:    int32(row.LastMessageDeliveredCount), //nolint:gosec // group member count is bounded by 50
 			PendingCount:      int32(row.LastMessagePendingCount),   //nolint:gosec // group member count is bounded by 50
 			FailedCount:       int32(row.LastMessageFailedCount),    //nolint:gosec // group member count is bounded by 50
+			SystemEvent:       events.DecodeSystemEvent(row.LastMessageSystemEventJson),
 		}
 	}
 	return conv

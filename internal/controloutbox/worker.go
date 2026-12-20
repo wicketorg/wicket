@@ -12,10 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"connectrpc.com/connect"
@@ -67,7 +65,7 @@ const (
 	RPCTypeRespondDirectMessage = "respond_direct_message"
 
 	finalizeDBTimeout   = 5 * time.Second
-	maxErrorMessageLen  = 512
+	maxInFlightPerPeer  = 2
 	maxBackoffShiftBits = 30
 )
 
@@ -213,6 +211,7 @@ type Worker struct {
 
 	mu              sync.Mutex
 	inFlight        map[int64]struct{}
+	inFlightPerPeer map[int64]int
 	pendingInFlight map[pendingInFlightKey]struct{}
 }
 
@@ -310,6 +309,7 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		doneCh:                 make(chan struct{}, 1),
 		handlers:               make(map[string]Handler),
 		inFlight:               make(map[int64]struct{}, maxWorkers),
+		inFlightPerPeer:        make(map[int64]int, maxWorkers),
 		pendingInFlight:        make(map[pendingInFlightKey]struct{}),
 	}
 	if cfg.Backoff != nil {
@@ -768,14 +768,14 @@ func (w *Worker) SignedPeerCall(
 
 	respEnv := rpcResp.Msg
 	if respEnv == nil {
-		return Permanent(errors.New("peer returned empty signed response"))
+		return Permanent(fmt.Errorf("%w: peer returned empty signed response", peerclient.ErrInvalidResponse))
 	}
 	if respEnv.GetSuiteId() != dc.PeerKey.SuiteID ||
 		subtle.ConstantTimeCompare([]byte(respEnv.GetKeyId()), []byte(dc.PeerKey.KeyID)) != 1 {
-		return Permanent(errors.New("peer response key did not match pinned peer key"))
+		return Permanent(fmt.Errorf("%w: peer response key did not match pinned peer key", peerclient.ErrInvalidResponse))
 	}
 	if !w.isOwnAudience(respEnv.GetAudience()) || subtle.ConstantTimeCompare(respEnv.GetRequestHash(), reqHash) != 1 {
-		return Permanent(errors.New("peer response does not match request"))
+		return Permanent(fmt.Errorf("%w: peer response does not match request", peerclient.ErrInvalidResponse))
 	}
 
 	if err := w.coder.VerifyAndUnmarshal(
@@ -788,7 +788,7 @@ func (w *Worker) SignedPeerCall(
 		if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
 			return fmt.Errorf("verify peer response timestamp: %w", err)
 		}
-		return Permanent(fmt.Errorf("verify peer response: %w", err))
+		return Permanent(fmt.Errorf("%w: verify peer response: %w", peerclient.ErrInvalidResponse, err))
 	}
 
 	return nil
@@ -804,9 +804,10 @@ func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 	}
 
 	limit := int64(w.maxWorkers + inFlightCount)
-	rows, err := w.store.Reader().ListDueControlOutbox(ctx, sqlcgen.ListDueControlOutboxParams{
+	rows, err := w.store.Reader().ListDueControlOutboxFair(ctx, sqlcgen.ListDueControlOutboxFairParams{
 		NextAttemptAt: w.now().UnixMilli(),
-		Limit:         limit,
+		PerPeerLimit:  maxInFlightPerPeer,
+		RowLimit:      limit,
 	})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -829,7 +830,12 @@ func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 			w.mu.Unlock()
 			continue
 		}
+		if w.inFlightPerPeer[row.PeerID] >= maxInFlightPerPeer {
+			w.mu.Unlock()
+			continue
+		}
 		w.inFlight[row.ID] = struct{}{}
+		w.inFlightPerPeer[row.PeerID]++
 		w.mu.Unlock()
 
 		wg.Go(func() {
@@ -837,6 +843,11 @@ func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
 			defer func() {
 				w.mu.Lock()
 				delete(w.inFlight, row.ID)
+				if w.inFlightPerPeer[row.PeerID] <= 1 {
+					delete(w.inFlightPerPeer, row.PeerID)
+				} else {
+					w.inFlightPerPeer[row.PeerID]--
+				}
 				w.mu.Unlock()
 				if progressed {
 					select {
@@ -1110,8 +1121,15 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 }
 
 func (w *Worker) handleFailure(parentCtx context.Context, row sqlcgen.ControlOutbox, handler Handler, deliverErr error) bool {
-	errMsg := truncateErrorMessage(deliverErr.Error())
 	permanent := errors.Is(deliverErr, ErrPermanent) || peerclient.IsPermanentPeerError(deliverErr)
+	w.logger.Warn("control_outbox: delivery attempt failed",
+		"outbox_id", row.ID,
+		"rpc_type", row.RpcType,
+		"peer_id", row.PeerID,
+		"permanent", permanent,
+		"error", deliverErr,
+	)
+	errMsg := peerclient.LocalErrorMessage(deliverErr)
 	if permanent {
 		return w.failPermanent(parentCtx, row, handler.OnPermanentFailure, errMsg)
 	}
@@ -1244,16 +1262,4 @@ func (w *Worker) defaultBackoff(attempt int64) time.Duration {
 		return delay
 	}
 	return half + time.Duration(n.Int64())
-}
-
-func truncateErrorMessage(msg string) string {
-	clean := strings.ToValidUTF8(strings.TrimSpace(msg), "")
-	if len(clean) <= maxErrorMessageLen {
-		return clean
-	}
-	cut := maxErrorMessageLen
-	for cut > 0 && !utf8.RuneStart(clean[cut]) {
-		cut--
-	}
-	return clean[:cut]
 }

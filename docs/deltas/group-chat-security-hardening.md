@@ -198,7 +198,7 @@ Edit the unreleased group-chat migration (`00002_group_chat.sql`) in place:
   - Needs: 2
   - Done when: NFC normalization + `Cc`/`Cf` stripping + 120-rune cap and self-asserted name rules hold; `RevokeGroupInvite` and `RemoveGroupMember` revoke pending invites and fold rejects pre-removal invites; rejoin requires a known admin/owner or valid descendant snapshot; `MEMBER_LEFT` uses deterministic fallback promotion; 30-day DM expiry, `CancelDMRequest`, `HasActiveSharedGroup` re-check, per-key-ID and per-(group, actor) limiters with idle eviction, invite cap/pruning, and `SetPeerBlocked` pass tests (stories 2, 3, 5, 6).
   - Checks: `make gen && make lint && make test`
-- [ ] 4. Messaging uniqueness, structured system notices, and outbox hardening (MR)
+- [x] 4. Messaging uniqueness, structured system notices, and outbox hardening (MR)
   - Needs: 2, 3
   - Done when: `UNIQUE(conversation_id, public_id)` prevents cross-group/duplicate message collisions; system notices persist `system_event_json` and return `SystemEvent` on `Message`; both outboxes reload rows, verify active membership and `left_at`, guard `pending` updates, prune departed peers on leave/removal/retry, cap 2 in-flight per peer, and map remote errors to fixed local strings (stories 4, 5, 6).
   - Checks: `make gen && make lint && make test`

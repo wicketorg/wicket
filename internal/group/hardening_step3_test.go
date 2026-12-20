@@ -1392,7 +1392,7 @@ func TestDeliverGroupInviteSupersedesAndSanitizes(t *testing.T) {
 	}
 
 	// remoteEventSystemMessage strips Cc/Cf and normalizes NFD on TargetDisplayName and GroupName.
-	joinMsg := remoteEventSystemMessage(&wicketv1.DeliverGroupEventRequest{
+	joinMsg, joinEv := remoteEventSystemMessage(&wicketv1.DeliverGroupEventRequest{
 		EventType:         EventMemberJoined,
 		ActorKeyId:        "unknown-key",
 		TargetDisplayName: "E\u0301ve\u202e\u200b",
@@ -1400,12 +1400,18 @@ func TestDeliverGroupInviteSupersedesAndSanitizes(t *testing.T) {
 	if joinMsg != "\u00c9ve joined" {
 		t.Fatalf("join system message = %q, want %q", joinMsg, "\u00c9ve joined")
 	}
-	renameMsg := remoteEventSystemMessage(&wicketv1.DeliverGroupEventRequest{
+	if joinEv == nil || joinEv.GetType() != EventMemberJoined {
+		t.Fatalf("join system event = %+v, want type %q", joinEv, EventMemberJoined)
+	}
+	renameMsg, renameEv := remoteEventSystemMessage(&wicketv1.DeliverGroupEventRequest{
 		EventType:  EventGroupRenamed,
 		ActorKeyId: "unknown-key",
 		GroupName:  "Cafe\u0301\u202e\u200b",
 	}, nil, nil, localKey.KeyID)
 	if renameMsg != "A member renamed the group to Caf\u00e9" {
 		t.Fatalf("rename system message = %q, want %q", renameMsg, "A member renamed the group to Caf\u00e9")
+	}
+	if renameEv == nil || renameEv.GetType() != EventGroupRenamed || renameEv.GetNewName() != "Caf\u00e9" {
+		t.Fatalf("rename system event = %+v, want type %q new_name %q", renameEv, EventGroupRenamed, "Caf\u00e9")
 	}
 }

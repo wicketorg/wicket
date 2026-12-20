@@ -31,6 +31,70 @@ func (q *Queries) CountMessageDeliveriesByStatus(ctx context.Context, messageID 
 	return i, err
 }
 
+const deletePendingMessageDeliveriesByConversation = `-- name: DeletePendingMessageDeliveriesByConversation :exec
+DELETE FROM message_deliveries
+WHERE status = 'pending'
+  AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
+`
+
+func (q *Queries) DeletePendingMessageDeliveriesByConversation(ctx context.Context, conversationID int64) error {
+	_, err := q.db.ExecContext(ctx, deletePendingMessageDeliveriesByConversation, conversationID)
+	return err
+}
+
+const deletePendingMessageDeliveriesByConversationAndPeer = `-- name: DeletePendingMessageDeliveriesByConversationAndPeer :exec
+DELETE FROM message_deliveries
+WHERE peer_id = ?
+  AND status = 'pending'
+  AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)
+`
+
+type DeletePendingMessageDeliveriesByConversationAndPeerParams struct {
+	PeerID         int64
+	ConversationID int64
+}
+
+func (q *Queries) DeletePendingMessageDeliveriesByConversationAndPeer(ctx context.Context, arg DeletePendingMessageDeliveriesByConversationAndPeerParams) error {
+	_, err := q.db.ExecContext(ctx, deletePendingMessageDeliveriesByConversationAndPeer, arg.PeerID, arg.ConversationID)
+	return err
+}
+
+const listFailedActiveGroupDeliveryPeerIDs = `-- name: ListFailedActiveGroupDeliveryPeerIDs :many
+SELECT md.peer_id
+FROM message_deliveries md
+JOIN conversation_members cm ON cm.peer_id = md.peer_id AND cm.conversation_id = ?
+WHERE md.message_id = ? AND md.status = 'failed'
+ORDER BY md.id ASC
+`
+
+type ListFailedActiveGroupDeliveryPeerIDsParams struct {
+	ConversationID int64
+	MessageID      int64
+}
+
+func (q *Queries) ListFailedActiveGroupDeliveryPeerIDs(ctx context.Context, arg ListFailedActiveGroupDeliveryPeerIDsParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedActiveGroupDeliveryPeerIDs, arg.ConversationID, arg.MessageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var peer_id int64
+		if err := rows.Scan(&peer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, peer_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFailedDeliveryPeerIDs = `-- name: ListFailedDeliveryPeerIDs :many
 SELECT peer_id
 FROM message_deliveries
@@ -123,6 +187,91 @@ func (q *Queries) ListMessageDeliveriesByMessageID(ctx context.Context, messageI
 	return items, nil
 }
 
+const listPendingMessageIDsByConversation = `-- name: ListPendingMessageIDsByConversation :many
+SELECT DISTINCT md.message_id
+FROM message_deliveries md
+JOIN messages m ON m.id = md.message_id
+WHERE m.conversation_id = ? AND md.status = 'pending'
+ORDER BY md.message_id ASC
+`
+
+func (q *Queries) ListPendingMessageIDsByConversation(ctx context.Context, conversationID int64) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingMessageIDsByConversation, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var message_id int64
+		if err := rows.Scan(&message_id); err != nil {
+			return nil, err
+		}
+		items = append(items, message_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPendingMessageIDsByConversationAndPeer = `-- name: ListPendingMessageIDsByConversationAndPeer :many
+SELECT DISTINCT md.message_id
+FROM message_deliveries md
+JOIN messages m ON m.id = md.message_id
+WHERE m.conversation_id = ? AND md.peer_id = ? AND md.status = 'pending'
+ORDER BY md.message_id ASC
+`
+
+type ListPendingMessageIDsByConversationAndPeerParams struct {
+	ConversationID int64
+	PeerID         int64
+}
+
+func (q *Queries) ListPendingMessageIDsByConversationAndPeer(ctx context.Context, arg ListPendingMessageIDsByConversationAndPeerParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingMessageIDsByConversationAndPeer, arg.ConversationID, arg.PeerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var message_id int64
+		if err := rows.Scan(&message_id); err != nil {
+			return nil, err
+		}
+		items = append(items, message_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resetFailedGroupMessageDeliveries = `-- name: ResetFailedGroupMessageDeliveries :exec
+UPDATE message_deliveries
+SET status = 'pending', error_message = '', updated_at = ?
+WHERE message_id = ? AND status = 'failed'
+  AND peer_id IN (SELECT peer_id FROM conversation_members WHERE conversation_id = ?)
+`
+
+type ResetFailedGroupMessageDeliveriesParams struct {
+	UpdatedAt      int64
+	MessageID      int64
+	ConversationID int64
+}
+
+func (q *Queries) ResetFailedGroupMessageDeliveries(ctx context.Context, arg ResetFailedGroupMessageDeliveriesParams) error {
+	_, err := q.db.ExecContext(ctx, resetFailedGroupMessageDeliveries, arg.UpdatedAt, arg.MessageID, arg.ConversationID)
+	return err
+}
+
 const resetFailedMessageDeliveries = `-- name: ResetFailedMessageDeliveries :exec
 UPDATE message_deliveries
 SET status = 'pending', error_message = '', updated_at = ?
@@ -142,7 +291,7 @@ func (q *Queries) ResetFailedMessageDeliveries(ctx context.Context, arg ResetFai
 const updateMessageDeliveryStatus = `-- name: UpdateMessageDeliveryStatus :exec
 UPDATE message_deliveries
 SET status = ?, error_message = ?, updated_at = ?
-WHERE message_id = ? AND peer_id = ?
+WHERE message_id = ? AND peer_id = ? AND status = 'pending'
 `
 
 type UpdateMessageDeliveryStatusParams struct {
