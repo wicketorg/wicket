@@ -101,15 +101,15 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
 - Keep all 4 handoff scene illustrations and inline brand icons as SVG.
 
 ### Delivery
-- Deploy order: manual Cloudflare Pages project setup (`wicket.chat` custom domain and `www.wicket.chat` -> `wicket.chat` redirect) and GitHub Actions secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) must finish before enabling the deploy workflow on `main`. Independent of Wicket server releases.
+- Deploy order: code steps 1-4 can be built on the feature branch first; complete the manual review of `/terms/` and `/roadmap/` (step 5) and Cloudflare Pages + GitHub Actions secrets setup (`wicket.chat` custom domain, `www.wicket.chat` -> `wicket.chat` redirect, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) (step 6) before merging the deploy workflow (step 4) to `main`. Independent of Wicket server releases.
 - Flag: Not relevant: standalone static website with no runtime feature toggling.
 - Rollback: Cloudflare Pages instant rollback to a previous deployment, or `git revert` on `main` triggering a fresh deploy.
 - Repo rules (`AGENTS.md`): "Commit-per-step workflow", "Strict linting", "npm security", "Documentation".
 - CI and audit: add `site/` lint and build to `.github/workflows/ci.yml` (`check` job), add `osv-scanner` scan of `site/package-lock.json` to `make audit`, add `/site` to `.github/dependabot.yml`, and deploy `site/dist` via `wrangler pages deploy` from a SHA-pinned GitHub Actions workflow on `main`.
 
 ## Open questions
-- Terms of service governing jurisdiction and owner/legal review before publishing. (blocks 3)
-- Any additional roadmap items beyond current alpha state, domain migration, and key rotation. (blocks 3)
+- Terms of service governing jurisdiction and owner/legal review before publishing. (blocks 5)
+- Any additional roadmap items beyond current alpha state, domain migration, and key rotation. (blocks 5)
 
 ## Steps
 - [x] 1. Scaffold `site/` Astro project, design tokens, theme toggle, shared layout, home page, and CI/Makefile checks (MR)
@@ -121,18 +121,23 @@ Not relevant: static HTML/CSS/JS served from Cloudflare Pages with no backend AP
   - Checks: `make gen && make lint && make test && make site-lint && make site-build && make audit`
 - [ ] 3. Project and legal pages: Security policy, Roadmap, Code of conduct, and Terms of service (MR)
   - Needs: 1, 2
-  - Done when: `/security/`, `/roadmap/`, `/code-of-conduct/`, and `/terms/` render with agreed content, follow the shared layout and theme tokens, and have no broken internal or footer links (story 6).
+  - Done when: `/security/`, `/roadmap/`, `/code-of-conduct/`, and `/terms/` render with agreed content (draft `/roadmap/` from current repo alpha state and existing delta plans, plain-language draft `/terms/` without a jurisdiction clause), follow the shared layout and theme tokens, and have no broken internal or footer links (story 6).
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
-- [ ] 4. Provision Cloudflare Pages project, custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
-  - Done when: Cloudflare Pages project exists with `wicket.chat` custom domain and `www.wicket.chat` -> `wicket.chat` redirect configured, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub Actions secrets.
-- [ ] 5. Add Cloudflare Pages deploy workflow on `main` (MR)
-  - Needs: 2, 3, 4
+  - Note: Owner review of `/terms/` and `/roadmap/` is deferred to step 5 before publishing.
+- [ ] 4. Add Cloudflare Pages deploy workflow on `main` (MR)
+  - Needs: 2, 3
   - Done when: a SHA-pinned GitHub Actions workflow builds `site/` and deploys `site/dist` to Cloudflare Pages via `wrangler pages deploy` on push to `main`; `docs/reference/ci.md` documents the deploy workflow and its secrets.
   - Checks: `make gen && make lint && make test && make site-lint && make site-build`
-- [ ] 6. Verify live site at `https://wicket.chat` on desktop and mobile (manual)
-  - Needs: 5 deployed
+  - Note: Complete steps 5 and 6 before merging to `main` so the first deploy runs with approved copy and configured secrets.
+- [ ] 5. Review Terms of service and Roadmap before publishing (manual)
+  - Needs: 3
+  - Done when: owner has reviewed `/terms/` (adding governing jurisdiction if desired) and `/roadmap/` (adding any extra planned items) and confirmed both are ready to publish.
+- [ ] 6. Provision Cloudflare Pages project, custom domain (`wicket.chat` and `www` redirect), and GitHub Actions secrets (manual)
+  - Done when: Cloudflare Pages project exists with `wicket.chat` custom domain and `www.wicket.chat` -> `wicket.chat` redirect configured, and `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub Actions secrets.
+- [ ] 7. Verify live site at `https://wicket.chat` on desktop and mobile (manual)
+  - Needs: 4 deployed, 5, 6
   - Done when: `https://wicket.chat` loads over HTTPS, `www.wicket.chat` redirects to `https://wicket.chat`, all routes and docs search work, light/dark toggle works without FOUC, and mobile menus work on small viewports (stories 1-6).
-- [ ] 7. Delete this plan (MR)
-  - Needs: 1, 2, 3, 4, 5, 6
+- [ ] 8. Delete this plan (MR)
+  - Needs: 1, 2, 3, 4, 5, 6, 7
   - Done when: useful decisions moved to code comments or the MR description; deferred work has issues; this file deleted.
   - Checks: `make gen && make lint && make test`
