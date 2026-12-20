@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/acme/autocert"
 
@@ -30,6 +31,8 @@ const (
 	defaultReadHeaderTimeout = 10 * time.Second
 	defaultIdleTimeout       = 120 * time.Second
 	defaultShutdownTimeout   = 10 * time.Second
+	healthcheckTimeout       = 5 * time.Second
+	minEnvTokenLen           = 32
 )
 
 // ServeConfig holds resolved configuration for `wicket serve`.
@@ -43,6 +46,7 @@ type ServeConfig struct {
 	AllowPrivatePeers bool
 	SetupToken        string
 	RecoveryToken     string
+	ClientIPHeader    string
 }
 
 // CLIOptions configures I/O and test hooks for RunCLI.
@@ -56,9 +60,9 @@ type CLIOptions struct {
 	OnReady         func(addr string)
 }
 
-// RunCLI executes the Wicket CLI (`serve` by default, or `recover`).
+// RunCLI executes the Wicket CLI (`serve` by default, `recover`, or `healthcheck`).
 // Wicket uses Go stdlib flag plus a WICKET_* env helper rather than cobra/viper
-// because two subcommands and seven flags need no config file or heavy
+// because three subcommands and eight flags need no config file or heavy
 // dependency tree.
 func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 	if opts.Getenv == nil {
@@ -90,8 +94,10 @@ func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 		return runServe(ctx, args[1:], opts)
 	case "recover":
 		return runRecover(ctx, args[1:], opts)
+	case "healthcheck":
+		return runHealthcheck(ctx, args[1:], opts)
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected \"serve\" or \"recover\")", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected \"serve\", \"recover\", or \"healthcheck\")", args[0])
 	}
 }
 
@@ -124,6 +130,7 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 		AllowPrivatePeers: allowPrivateDefault,
 		SetupToken:        strings.TrimSpace(getenv("WICKET_SETUP_TOKEN")),
 		RecoveryToken:     strings.TrimSpace(getenv("WICKET_RECOVERY_TOKEN")),
+		ClientIPHeader:    strings.TrimSpace(getenv("WICKET_CLIENT_IP_HEADER")),
 	}
 
 	fs := flag.NewFlagSet("wicket serve", flag.ContinueOnError)
@@ -134,6 +141,7 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	fs.StringVar(&cfg.PublicURL, "public-url", cfg.PublicURL, "external HTTPS origin (required when --domain is unset; env: WICKET_PUBLIC_URL)")
 	fs.StringVar(&cfg.TLSCert, "tls-cert", cfg.TLSCert, "path to TLS certificate PEM (env: WICKET_TLS_CERT)")
 	fs.StringVar(&cfg.TLSKey, "tls-key", cfg.TLSKey, "path to TLS private key PEM (env: WICKET_TLS_KEY)")
+	fs.StringVar(&cfg.ClientIPHeader, "client-ip-header", cfg.ClientIPHeader, "proxy header that holds the client IP; set only if the proxy always overwrites it (env: WICKET_CLIENT_IP_HEADER)")
 	fs.BoolVar(&cfg.AllowPrivatePeers, "allow-private-peers", cfg.AllowPrivatePeers, "allow loopback and private network HTTPS peers (env: WICKET_ALLOW_PRIVATE_PEERS)")
 
 	if err := fs.Parse(args); err != nil {
@@ -149,9 +157,19 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	cfg.PublicURL = strings.TrimSpace(cfg.PublicURL)
 	cfg.TLSCert = strings.TrimSpace(cfg.TLSCert)
 	cfg.TLSKey = strings.TrimSpace(cfg.TLSKey)
+	cfg.ClientIPHeader = strings.TrimSpace(cfg.ClientIPHeader)
 
 	if cfg.DataDir == "" {
 		return ServeConfig{}, errors.New("--data-dir must not be empty")
+	}
+
+	for _, env := range []struct{ name, token string }{
+		{"WICKET_SETUP_TOKEN", cfg.SetupToken},
+		{"WICKET_RECOVERY_TOKEN", cfg.RecoveryToken},
+	} {
+		if env.token != "" && utf8.RuneCountInString(env.token) < minEnvTokenLen {
+			return ServeConfig{}, fmt.Errorf("%s must be at least %d characters", env.name, minEnvTokenLen)
+		}
 	}
 
 	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
@@ -198,6 +216,7 @@ func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 		AllowPrivatePeers: cfg.AllowPrivatePeers,
 		SetupToken:        cfg.SetupToken,
 		RecoveryToken:     cfg.RecoveryToken,
+		ClientIPHeader:    cfg.ClientIPHeader,
 		Logger:            opts.Logger,
 	})
 	if err != nil {
@@ -210,7 +229,7 @@ func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 	}()
 
 	if app.BootstrapTokenGenerated {
-		_, _ = fmt.Fprintf(opts.Stdout, "First-run setup token: %s\n", app.BootstrapToken)
+		_, _ = fmt.Fprintf(opts.Stdout, "First-run setup token: %s (expires in 24 h; restart for a new token)\n", app.BootstrapToken)
 	}
 
 	app.StartBackground(ctx)
@@ -412,4 +431,79 @@ func runRecover(ctx context.Context, args []string, opts CLIOptions) error {
 
 	_, _ = fmt.Fprintf(opts.Stdout, "Recovery token: %s\nExpires at:     %s\n", token, expiresAt.UTC().Format(time.RFC3339))
 	return nil
+}
+
+// runHealthcheck calls /healthz on the local listener. It takes the `serve`
+// listen flags and env, but does not need the public URL or the database.
+func runHealthcheck(ctx context.Context, args []string, opts CLIOptions) error {
+	listen := cmp.Or(strings.TrimSpace(opts.Getenv("WICKET_LISTEN")), defaultListenAddr)
+	domain := strings.TrimSpace(opts.Getenv("WICKET_DOMAIN"))
+	tlsCert := strings.TrimSpace(opts.Getenv("WICKET_TLS_CERT"))
+	tlsKey := strings.TrimSpace(opts.Getenv("WICKET_TLS_KEY"))
+
+	fs := flag.NewFlagSet("wicket healthcheck", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(fs.Output(), "Usage of wicket healthcheck:\n"+
+			"Calls /healthz on the local listener and fails if the status is not 200.\n"+
+			"The container HEALTHCHECK reads WICKET_* env only: configure container deployments with env, not CMD flags.\n")
+		fs.PrintDefaults()
+	}
+	fs.StringVar(&domain, "domain", domain, "domain for direct ACME TLS on :443 (env: WICKET_DOMAIN)")
+	fs.StringVar(&listen, "listen", listen, "listen address when --domain is unset (env: WICKET_LISTEN)")
+	fs.StringVar(&tlsCert, "tls-cert", tlsCert, "path to TLS certificate PEM (env: WICKET_TLS_CERT)")
+	fs.StringVar(&tlsKey, "tls-key", tlsKey, "path to TLS private key PEM (env: WICKET_TLS_KEY)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+
+	url, serverName, err := healthcheckTarget(strings.TrimSpace(listen), strings.ToLower(strings.TrimSpace(domain)), strings.TrimSpace(tlsCert) != "" && strings.TrimSpace(tlsKey) != "")
+	if err != nil {
+		return err
+	}
+
+	client := &http.Client{
+		Timeout: healthcheckTimeout,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				ServerName:         serverName,
+				InsecureSkipVerify: true, //nolint:gosec // liveness call to this server's own local listener; its cert does not name the dial address
+			},
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("healthcheck: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// healthcheckTarget returns the local /healthz URL and TLS server name for the
+// serve mode: ACME on :443 when domain is set, else TLS or plain HTTP on listen.
+func healthcheckTarget(listen, domain string, useTLS bool) (url, serverName string, err error) {
+	scheme, addr := "http", listen
+	if domain != "" {
+		scheme, addr = "https", ":443"
+	} else if useTLS {
+		scheme = "https"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid listen address %q: %w", addr, err)
+	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port) + "/healthz", domain, nil
 }

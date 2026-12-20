@@ -68,8 +68,24 @@ func Open(ctx context.Context, dbPath string, opts ...Option) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
-	if err = os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+	dir := filepath.Dir(absPath)
+	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create database directory: %w", err)
+	}
+	if err = os.Chmod(dir, 0o700); err != nil { //nolint:gosec // directory needs the execute bit
+		return nil, fmt.Errorf("make database directory %s private (use a dedicated directory owned by the server user): %w", dir, err)
+	}
+	f, err := os.OpenFile(absPath, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // operator-configured database path
+	if err != nil {
+		return nil, fmt.Errorf("create database file: %w", err)
+	}
+	if err = errors.Join(f.Chmod(0o600), f.Close()); err != nil {
+		return nil, fmt.Errorf("chmod database file: %w", err)
+	}
+	for _, sidecar := range []string{absPath + "-wal", absPath + "-shm"} {
+		if err = os.Chmod(sidecar, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("chmod database file: %w", err)
+		}
 	}
 
 	writer, err := sql.Open("sqlite", buildDSN(absPath, true))

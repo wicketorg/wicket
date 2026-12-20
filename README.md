@@ -132,12 +132,13 @@ Every CLI flag can be set via a `WICKET_*` environment variable (flags override 
 
 | Flag | Environment variable | Default | Description |
 | --- | --- | --- | --- |
-| `--data-dir` | `WICKET_DATA_DIR` | `./data` | Directory for `wicket.db` and `certs/` |
+| `--data-dir` | `WICKET_DATA_DIR` | `./data` | Directory for `wicket.db` and `certs/`. Wicket sets it to mode 0700 and `wicket.db` to 0600 |
 | `--domain` | `WICKET_DOMAIN` | | Hostname for direct ACME TLS on `:443` and `:80` |
 | `--listen` | `WICKET_LISTEN` | `:8080` | Listen address when `--domain` is unset |
 | `--public-url` | `WICKET_PUBLIC_URL` | | External HTTPS origin (required when `--domain` is unset) |
 | `--tls-cert` | `WICKET_TLS_CERT` | | Path to TLS certificate PEM |
 | `--tls-key` | `WICKET_TLS_KEY` | | Path to TLS private key PEM |
+| `--client-ip-header` | `WICKET_CLIENT_IP_HEADER` | | Request header that holds the client IP for rate limits. The header must hold exactly one IP (for example `Fly-Client-IP`, `X-Real-IP`, or `CF-Connecting-IP`; `fly.toml` sets `Fly-Client-IP`). Do not use `X-Forwarded-For`. Set it only when your proxy always overwrites this header; otherwise clients can set their own IP. Empty means use the connection address |
 | `--allow-private-peers` | `WICKET_ALLOW_PRIVATE_PEERS` | `false` | Allow loopback and private network HTTPS peers |
-| | `WICKET_SETUP_TOKEN` | | Optional one-time first-run setup token (ignored once initialized) |
-| | `WICKET_RECOVERY_TOKEN` | | Optional one-time recovery token (ignored once consumed) |
+| | `WICKET_SETUP_TOKEN` | | Optional one-time first-run setup token (ignored once initialized). At least 32 characters. Expires 24 h after first start; set a new value to replace an expired token |
+| | `WICKET_RECOVERY_TOKEN` | | Optional one-time recovery token (ignored once consumed). At least 32 characters. Expires 24 h after first start; set a new value to replace an expired token |

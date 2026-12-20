@@ -6,6 +6,7 @@ import {
   startAuthentication,
   startRegistration,
 } from "@simplewebauthn/browser";
+import type { AuthClient } from "./api";
 
 export interface WebAuthnRunner {
   startRegistration: (
@@ -40,6 +41,22 @@ export function decodeWebAuthnOptions<T>(bytes: Uint8Array): T {
 
 export function encodeWebAuthnCredential(credential: unknown): Uint8Array {
   return textEncoder.encode(JSON.stringify(credential));
+}
+
+export async function signInWithPasskey(
+  auth: AuthClient,
+  webauthn: WebAuthnRunner,
+) {
+  const beginResp = await auth.beginLogin({});
+  const optionsJSON =
+    decodeWebAuthnOptions<PublicKeyCredentialRequestOptionsJSON>(
+      beginResp.requestOptionsJson,
+    );
+  const credential = await webauthn.startAuthentication(optionsJSON);
+  return auth.finishLogin({
+    challengeId: beginResp.challengeId,
+    credentialJson: encodeWebAuthnCredential(credential),
+  });
 }
 
 export function formatWebAuthnError(err: unknown): string | null {

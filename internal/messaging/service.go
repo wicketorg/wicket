@@ -60,6 +60,9 @@ type Config struct {
 	// Waker is notified after SendMessage or RetryMessage commits an outbox row.
 	Waker OutboxWaker
 
+	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
+	IsOwnAudience func(audience string) bool
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 }
@@ -67,16 +70,20 @@ type Config struct {
 // Service implements messaging ClientService RPCs (SendMessage, RetryMessage,
 // ListConversations, ListMessages) and PeerService.DeliverMessage.
 type Service struct {
-	store *store.Store
-	coder *peercrypto.EnvelopeCoder
-	waker OutboxWaker
-	now   func() time.Time
+	store         *store.Store
+	coder         *peercrypto.EnvelopeCoder
+	waker         OutboxWaker
+	isOwnAudience func(string) bool
+	now           func() time.Time
 }
 
 // NewService constructs a messaging Service backed by st.
 func NewService(st *store.Store, cfg Config) (*Service, error) {
 	if st == nil {
 		return nil, errors.New("store is required")
+	}
+	if cfg.IsOwnAudience == nil {
+		return nil, errors.New("IsOwnAudience is required")
 	}
 
 	registry := cfg.Registry
@@ -98,10 +105,11 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		store: st,
-		coder: coder,
-		waker: cfg.Waker,
-		now:   nowFn,
+		store:         st,
+		coder:         coder,
+		waker:         cfg.Waker,
+		isOwnAudience: cfg.IsOwnAudience,
+		now:           nowFn,
 	}, nil
 }
 
@@ -326,9 +334,12 @@ func (s *Service) DeliverMessage(
 	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing sender envelope authentication"))
 	}
+	if !s.isOwnAudience(env.GetAudience()) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("message is for another server"))
+	}
 
 	// Resolve sender's pinned public key by indexed key_id BEFORE parsing payload.
-	peerKey, err := s.store.Reader().GetPeerKeyByKeyID(ctx, env.GetKeyId())
+	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unknown sender key"))
@@ -452,12 +463,18 @@ func (s *Service) DeliverMessage(
 		MessageId:        messageID,
 		ReceivedAtUnixMs: receivedAtMs,
 	}
+	reqHash, err := peercrypto.RequestHash(env, wicketv1connect.PeerServiceDeliverMessageProcedure)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("hash deliver request: %w", err))
+	}
 	signedResp, err := s.coder.SignMessage(
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
 		peercrypto.DirectionResponse,
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
+		peerKey.BaseUrl,
+		reqHash,
 		deliverResp,
 	)
 	if err != nil {

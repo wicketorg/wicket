@@ -61,6 +61,9 @@ type OutboxConfig struct {
 	// Coder signs outbound requests and verifies signed responses.
 	Coder *peercrypto.EnvelopeCoder
 
+	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
+	IsOwnAudience func(audience string) bool
+
 	// MaxWorkers bounds concurrent deliveries. Defaults to DefaultMaxWorkers (8).
 	MaxWorkers int
 
@@ -98,6 +101,7 @@ type OutboxWorker struct {
 	store           *store.Store
 	peerClient      *peerclient.Client
 	coder           *peercrypto.EnvelopeCoder
+	isOwnAudience   func(string) bool
 	logger          *slog.Logger
 	maxWorkers      int
 	deliveryTimeout time.Duration
@@ -119,6 +123,9 @@ type OutboxWorker struct {
 func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 	if st == nil {
 		return nil, errors.New("store is required")
+	}
+	if cfg.IsOwnAudience == nil {
+		return nil, errors.New("IsOwnAudience is required")
 	}
 
 	registry := cfg.Registry
@@ -186,6 +193,7 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		store:           st,
 		peerClient:      pc,
 		coder:           coder,
+		isOwnAudience:   cfg.IsOwnAudience,
 		logger:          logger,
 		maxWorkers:      maxWorkers,
 		deliveryTimeout: deliveryTimeout,
@@ -417,10 +425,16 @@ func (w *OutboxWorker) sendSignedDelivery(
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
+		peerBaseURL,
+		nil,
 		deliverReq,
 	)
 	if err != nil {
 		return true, fmt.Errorf("sign message request: %w", err)
+	}
+	reqHash, err := peercrypto.RequestHash(signedReq, wicketv1connect.PeerServiceDeliverMessageProcedure)
+	if err != nil {
+		return true, fmt.Errorf("hash message request: %w", err)
 	}
 
 	remoteClient, err := w.peerClient.PeerServiceClient(peerBaseURL)
@@ -440,6 +454,9 @@ func (w *OutboxWorker) sendSignedDelivery(
 	if respEnv.GetSuiteId() != peerKey.SuiteID ||
 		subtle.ConstantTimeCompare([]byte(respEnv.GetKeyId()), []byte(peerKey.KeyID)) != 1 {
 		return true, errors.New("peer response key did not match pinned contact key")
+	}
+	if !w.isOwnAudience(respEnv.GetAudience()) || subtle.ConstantTimeCompare(respEnv.GetRequestHash(), reqHash) != 1 {
+		return true, errors.New("peer response does not match the delivery request")
 	}
 
 	var deliverResp wicketv1.DeliverMessageResponse

@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketchat/wicket/internal/auth"
+	"github.com/wicketchat/wicket/internal/edge"
 	"github.com/wicketchat/wicket/internal/events"
 	"github.com/wicketchat/wicket/internal/messaging"
 	"github.com/wicketchat/wicket/internal/peer"
@@ -42,6 +45,10 @@ type AppConfig struct {
 
 	// RecoveryToken is the optional WICKET_RECOVERY_TOKEN one-time recovery token.
 	RecoveryToken string
+
+	// ClientIPHeader names the proxy header that holds the client IP
+	// (WICKET_CLIENT_IP_HEADER). Empty means use the connection's remote address.
+	ClientIPHeader string
 
 	// PeerClientConfig optionally overrides the outbound peer client configuration
 	// (for injecting test transports or custom CAs).
@@ -132,6 +139,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	authSvc, err := auth.NewService(st, auth.Config{
 		PublicURL: publicURL,
 		Now:       nowFn,
+		Logger:    logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize auth service: %w", err)
@@ -160,6 +168,18 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		peercrypto.WithClock(nowFn),
 	)
 
+	peerSvc, err := peer.NewService(st, peer.Config{
+		PublicURL:  publicURL,
+		Registry:   registry,
+		Coder:      coder,
+		PeerClient: pc,
+		Now:        nowFn,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize peer service: %w", err)
+	}
+
 	var outboxCfg messaging.OutboxConfig
 	if cfg.OutboxConfig != nil {
 		outboxCfg = *cfg.OutboxConfig
@@ -173,6 +193,9 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	if outboxCfg.Coder == nil {
 		outboxCfg.Coder = coder
 	}
+	if outboxCfg.IsOwnAudience == nil {
+		outboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+	}
 	if outboxCfg.Now == nil {
 		outboxCfg.Now = nowFn
 	}
@@ -184,22 +207,12 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		return nil, fmt.Errorf("initialize outbox worker: %w", err)
 	}
 
-	peerSvc, err := peer.NewService(st, peer.Config{
-		PublicURL:  publicURL,
-		Registry:   registry,
-		Coder:      coder,
-		PeerClient: pc,
-		Now:        nowFn,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("initialize peer service: %w", err)
-	}
-
 	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Registry: registry,
-		Coder:    coder,
-		Waker:    outboxWorker,
-		Now:      nowFn,
+		Registry:      registry,
+		Coder:         coder,
+		Waker:         outboxWorker,
+		IsOwnAudience: peerSvc.IsOwnAudience,
+		Now:           nowFn,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize messaging service: %w", err)
@@ -239,7 +252,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		pruneCfg:                pruneCfg,
 		logger:                  logger,
 	}
-	a.handler = buildHTTPHandler(a, staticFS)
+	a.handler = buildHTTPHandler(a, staticFS, cfg.ClientIPHeader)
 	a.closeOnce = sync.OnceValue(func() error {
 		a.StopBackground()
 		return a.Store.Close()
@@ -306,11 +319,27 @@ func resolveStaticFS(override fs.FS) fs.FS {
 	return src
 }
 
-func buildHTTPHandler(app *App, staticFS fs.FS) http.Handler {
-	mux := http.NewServeMux()
+const (
+	authRate      = 20 // per minute
+	authBurst     = 10
+	peerRate      = 60 // per minute
+	peerBurst     = 30
+	authMaxBody   = 64 << 10
+	clientMaxBody = 256 << 10
+	readDeadline  = 30 * time.Second
+)
 
-	authPath, authHandler := wicketv1connect.NewAuthServiceHandler(app.Auth)
-	mux.Handle(authPath, auth.ProtectAuthHandler(authHandler))
+func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Handler {
+	withClientKey := edge.WithClientKey(clientIPHeader)
+	withReadDeadline := edge.ReadDeadline(readDeadline)
+	mux := http.NewServeMux()
+	// Body limits are per route; never one global MaxBytesReader on the mux.
+
+	authPath, authHandler := wicketv1connect.NewAuthServiceHandler(app.Auth, connect.WithReadMaxBytes(authMaxBody))
+	mux.Handle(authPath, withClientKey(
+		edge.NewLimiter(authRate, authBurst).Middleware(
+			peerclient.MaxBytesMiddleware(authMaxBody)(
+				withReadDeadline(auth.ProtectAuthHandler(authHandler))))))
 
 	clientPath, clientHandler := wicketv1connect.NewClientServiceHandler(
 		&clientServiceAdapter{
@@ -320,20 +349,39 @@ func buildHTTPHandler(app *App, staticFS fs.FS) http.Handler {
 			events:    app.Events,
 		},
 		connect.WithInterceptors(app.Auth.SessionInterceptor()),
+		connect.WithReadMaxBytes(clientMaxBody),
 	)
-	mux.Handle(clientPath, auth.CSRFMiddleware(clientHandler))
+	mux.Handle(clientPath, withClientKey(
+		peerclient.MaxBytesMiddleware(clientMaxBody)(
+			withReadDeadline(auth.CSRFMiddleware(clientHandler)))))
 
+	// NewPeerServiceHandler applies the peerclient.MaxBodyBytes limit.
+	// The rate limit is per client key only. Contacts get no quota: RemoveContact
+	// stops all their traffic.
 	peerPath, peerHandler := peerclient.NewPeerServiceHandler(&peerServiceAdapter{
 		peer:      app.Peer,
 		messaging: app.Messaging,
 	})
-	mux.Handle(peerPath, peerHandler)
+	mux.Handle(peerPath, withClientKey(
+		edge.NewLimiter(peerRate, peerBurst).Middleware(
+			withReadDeadline(peerHandler))))
 
 	mux.HandleFunc("GET /invite", handleInvitePage)
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.Handle("/", newSPAHandler(staticFS))
 
-	return mux
+	return edge.SecurityHeaders(!isLocalURL(app.PublicURL))(mux)
+}
+
+// isLocalURL reports a localhost public URL. WebAuthn refuses IP addresses as
+// the RP ID, so the public URL host is never an IP address.
+func isLocalURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
 type clientServiceAdapter struct {
@@ -367,6 +415,10 @@ func (c *clientServiceAdapter) FinishAddPasskey(ctx context.Context, req *connec
 
 func (c *clientServiceAdapter) DeletePasskey(ctx context.Context, req *connect.Request[wicketv1.DeletePasskeyRequest]) (*connect.Response[wicketv1.DeletePasskeyResponse], error) {
 	return c.auth.DeletePasskey(ctx, req)
+}
+
+func (c *clientServiceAdapter) SignOutEverywhere(ctx context.Context, req *connect.Request[wicketv1.SignOutEverywhereRequest]) (*connect.Response[wicketv1.SignOutEverywhereResponse], error) {
+	return c.auth.SignOutEverywhere(ctx, req)
 }
 
 func (c *clientServiceAdapter) CreateInvite(ctx context.Context, req *connect.Request[wicketv1.CreateInviteRequest]) (*connect.Response[wicketv1.CreateInviteResponse], error) {
@@ -426,4 +478,8 @@ func (p *peerServiceAdapter) AcceptInvite(ctx context.Context, req *connect.Requ
 
 func (p *peerServiceAdapter) DeliverMessage(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
 	return p.messaging.DeliverMessage(ctx, req)
+}
+
+func (p *peerServiceAdapter) GetServerKey(ctx context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	return p.peer.GetServerKey(ctx, req)
 }

@@ -2,11 +2,15 @@ package auth_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
 	json "encoding/json/v2"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -90,6 +94,13 @@ func (h *stubClientHandler) DeletePasskey(
 	req *connect.Request[wicketv1.DeletePasskeyRequest],
 ) (*connect.Response[wicketv1.DeletePasskeyResponse], error) {
 	return h.authSvc.DeletePasskey(ctx, req)
+}
+
+func (h *stubClientHandler) SignOutEverywhere(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SignOutEverywhereRequest],
+) (*connect.Response[wicketv1.SignOutEverywhereResponse], error) {
+	return h.authSvc.SignOutEverywhere(ctx, req)
 }
 
 func (h *stubClientHandler) SubscribeEvents(
@@ -578,6 +589,66 @@ func TestLoginLogoutAndSignCountUpdate(t *testing.T) {
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("expected InvalidArgument for expired challenge, got %v", err)
 	}
+}
+
+func TestBootstrapTokensExpireAfter24h(t *testing.T) {
+	// beginSetupAtExpiry checks that token works 1 minute before the 24 h
+	// expiry and fails at expiry, also after ensure (a restart) runs again.
+	beginSetupAtExpiry := func(t *testing.T, h *testHarness, token string, ensure func() error) {
+		t.Helper()
+		ctx := t.Context()
+		h.clock.Advance(24*time.Hour - time.Minute)
+		if _, err := h.authClient.BeginSetup(ctx, connect.NewRequest(&wicketv1.BeginSetupRequest{
+			Token:       token,
+			DisplayName: "Alice",
+		})); err != nil {
+			t.Fatalf("BeginSetup before expiry: %v", err)
+		}
+		h.clock.Advance(time.Minute)
+		if err := ensure(); err != nil {
+			t.Fatalf("ensure token after expiry: %v", err)
+		}
+		_, err := h.authClient.BeginSetup(ctx, connect.NewRequest(&wicketv1.BeginSetupRequest{
+			Token:       token,
+			DisplayName: "Alice",
+		}))
+		if connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("expected Unauthenticated after expiry, got %v", err)
+		}
+	}
+
+	t.Run("generated setup token", func(t *testing.T) {
+		h := newTestHarness(t)
+		token, _, err := h.svc.EnsureBootstrapToken(t.Context(), "")
+		if err != nil {
+			t.Fatalf("EnsureBootstrapToken: %v", err)
+		}
+		beginSetupAtExpiry(t, h, token, func() error { return nil })
+	})
+
+	t.Run("env setup token", func(t *testing.T) {
+		h := newTestHarness(t)
+		const envToken = "env-setup-token-0123456789abcdef"
+		ensure := func() error {
+			_, _, err := h.svc.EnsureBootstrapToken(t.Context(), envToken)
+			return err
+		}
+		if err := ensure(); err != nil {
+			t.Fatalf("EnsureBootstrapToken(env): %v", err)
+		}
+		beginSetupAtExpiry(t, h, envToken, ensure)
+	})
+
+	t.Run("env recovery token", func(t *testing.T) {
+		h := newTestHarness(t)
+		h.setupFirstRun(t, "Alice", "Key")
+		const envToken = "env-recovery-token-0123456789abc"
+		ensure := func() error { return h.svc.EnsureEnvRecoveryToken(t.Context(), envToken) }
+		if err := ensure(); err != nil {
+			t.Fatalf("EnsureEnvRecoveryToken: %v", err)
+		}
+		beginSetupAtExpiry(t, h, envToken, ensure)
+	})
 }
 
 func TestRecoveryFlowCLITokenAndEnvToken(t *testing.T) {
@@ -1075,4 +1146,250 @@ func TestCrossOriginProtection(t *testing.T) {
 	if sameResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK for same-origin ClientService request, got %d", sameResp.StatusCode)
 	}
+}
+
+func TestUserVerificationRequired(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := t.Context()
+
+	token, _, err := h.svc.EnsureBootstrapToken(ctx, "")
+	if err != nil {
+		t.Fatalf("ensure bootstrap token: %v", err)
+	}
+	beginSetup, err := h.authClient.BeginSetup(ctx, connect.NewRequest(&wicketv1.BeginSetupRequest{
+		Token:       token,
+		DisplayName: "Alice",
+	}))
+	if err != nil {
+		t.Fatalf("BeginSetup: %v", err)
+	}
+	if !strings.Contains(string(beginSetup.Msg.GetCreationOptionsJson()), `"userVerification":"required"`) {
+		t.Fatalf("setup options do not require UV: %s", beginSetup.Msg.GetCreationOptionsJson())
+	}
+	noUV := webauthntest.NewAuthenticator(h.baseURL)
+	noUV.SkipUserVerification = true
+	credJSON, _, err := noUV.CreateCredential(beginSetup.Msg.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+	_, err = h.authClient.FinishSetup(ctx, connect.NewRequest(&wicketv1.FinishSetupRequest{
+		ChallengeId:    beginSetup.Msg.GetChallengeId(),
+		CredentialJson: credJSON,
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("FinishSetup without UV: expected InvalidArgument, got %v", err)
+	}
+
+	cred := h.setupFirstRun(t, "Alice", "Laptop")
+
+	beginAdd, err := h.clientAPI.BeginAddPasskey(ctx, connect.NewRequest(&wicketv1.BeginAddPasskeyRequest{}))
+	if err != nil {
+		t.Fatalf("BeginAddPasskey: %v", err)
+	}
+	if !strings.Contains(string(beginAdd.Msg.GetCreationOptionsJson()), `"userVerification":"required"`) {
+		t.Fatalf("add passkey options do not require UV: %s", beginAdd.Msg.GetCreationOptionsJson())
+	}
+	addJSON, _, err := noUV.CreateCredential(beginAdd.Msg.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential(add): %v", err)
+	}
+	_, err = h.clientAPI.FinishAddPasskey(ctx, connect.NewRequest(&wicketv1.FinishAddPasskeyRequest{
+		ChallengeId:    beginAdd.Msg.GetChallengeId(),
+		Name:           "Phone",
+		CredentialJson: addJSON,
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("FinishAddPasskey without UV: expected InvalidArgument, got %v", err)
+	}
+
+	beginLogin, err := h.authClient.BeginLogin(ctx, connect.NewRequest(&wicketv1.BeginLoginRequest{}))
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	if !strings.Contains(string(beginLogin.Msg.GetRequestOptionsJson()), `"userVerification":"required"`) {
+		t.Fatalf("login options do not require UV: %s", beginLogin.Msg.GetRequestOptionsJson())
+	}
+	h.auth.SkipUserVerification = true
+	assertionJSON, err := h.auth.Assert(beginLogin.Msg.GetRequestOptionsJson(), cred)
+	if err != nil {
+		t.Fatalf("Assert: %v", err)
+	}
+	_, err = h.authClient.FinishLogin(ctx, connect.NewRequest(&wicketv1.FinishLoginRequest{
+		ChallengeId:    beginLogin.Msg.GetChallengeId(),
+		CredentialJson: assertionJSON,
+	}))
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("FinishLogin without UV: expected Unauthenticated, got %v", err)
+	}
+}
+
+func TestSessionIdleTimeout(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := t.Context()
+	h.setupFirstRun(t, "Alice", "Laptop")
+
+	for range 2 {
+		h.clock.Advance(6 * 24 * time.Hour)
+		if _, err := h.clientAPI.GetProfile(ctx, connect.NewRequest(&wicketv1.GetProfileRequest{})); err != nil {
+			t.Fatalf("GetProfile within idle limit: %v", err)
+		}
+	}
+
+	h.clock.Advance(7*24*time.Hour + time.Minute)
+	_, err := h.clientAPI.GetProfile(ctx, connect.NewRequest(&wicketv1.GetProfileRequest{}))
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("expected Unauthenticated for idle session, got %v", err)
+	}
+}
+
+func TestFinishLoginDeletesOldSession(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := t.Context()
+	cred := h.setupFirstRun(t, "Alice", "Laptop")
+
+	baseURL, err := url.Parse(h.baseURL)
+	if err != nil {
+		t.Fatalf("parse base URL: %v", err)
+	}
+	var oldToken string
+	for _, c := range h.httpClient.Jar.Cookies(baseURL) {
+		if c.Name == "wicket_session" {
+			oldToken = c.Value
+		}
+	}
+	if oldToken == "" {
+		t.Fatal("no session cookie after setup")
+	}
+
+	beginLogin, err := h.authClient.BeginLogin(ctx, connect.NewRequest(&wicketv1.BeginLoginRequest{}))
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	assertionJSON, err := h.auth.Assert(beginLogin.Msg.GetRequestOptionsJson(), cred)
+	if err != nil {
+		t.Fatalf("Assert: %v", err)
+	}
+	if _, err = h.authClient.FinishLogin(ctx, connect.NewRequest(&wicketv1.FinishLoginRequest{
+		ChallengeId:    beginLogin.Msg.GetChallengeId(),
+		CredentialJson: assertionJSON,
+	})); err != nil {
+		t.Fatalf("FinishLogin: %v", err)
+	}
+
+	oldHash := sha256.Sum256([]byte(oldToken))
+	if _, err = h.st.Reader().GetSessionByTokenHash(ctx, oldHash[:]); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old session lookup: expected sql.ErrNoRows, got %v", err)
+	}
+	if _, err = h.clientAPI.GetProfile(ctx, connect.NewRequest(&wicketv1.GetProfileRequest{})); err != nil {
+		t.Fatalf("GetProfile with new session: %v", err)
+	}
+}
+
+func TestStepUpAndOtherSessionRevocation(t *testing.T) {
+	h := newTestHarness(t)
+	ctx := t.Context()
+	cred := h.setupFirstRun(t, "Alice", "Laptop")
+
+	list, err := h.clientAPI.ListPasskeys(ctx, connect.NewRequest(&wicketv1.ListPasskeysRequest{}))
+	if err != nil {
+		t.Fatalf("ListPasskeys: %v", err)
+	}
+	firstID := list.Msg.GetPasskeys()[0].GetId()
+
+	otherHash := sha256.Sum256([]byte("other-device"))
+	insertOther := func() {
+		t.Helper()
+		nowMs := h.clock.Now().UnixMilli()
+		if _, insertErr := h.st.Writer().InsertSession(ctx, sqlcgen.InsertSessionParams{
+			TokenHash:  otherHash[:],
+			CreatedAt:  nowMs,
+			ExpiresAt:  nowMs + time.Hour.Milliseconds(),
+			LastSeenAt: nowMs,
+		}); insertErr != nil {
+			t.Fatalf("InsertSession: %v", insertErr)
+		}
+	}
+	requireOtherGone := func(step string) {
+		t.Helper()
+		if _, lookupErr := h.st.Reader().GetSessionByTokenHash(ctx, otherHash[:]); !errors.Is(lookupErr, sql.ErrNoRows) {
+			t.Fatalf("%s: other session lookup: expected sql.ErrNoRows, got %v", step, lookupErr)
+		}
+		if _, profileErr := h.clientAPI.GetProfile(ctx, connect.NewRequest(&wicketv1.GetProfileRequest{})); profileErr != nil {
+			t.Fatalf("%s: caller session must stay valid: %v", step, profileErr)
+		}
+	}
+
+	insertOther()
+	h.clock.Advance(5*time.Minute + time.Second)
+	stepUpCalls := map[string]func() error{
+		"BeginAddPasskey": func() error {
+			_, callErr := h.clientAPI.BeginAddPasskey(ctx, connect.NewRequest(&wicketv1.BeginAddPasskeyRequest{}))
+			return callErr
+		},
+		"FinishAddPasskey": func() error {
+			_, callErr := h.clientAPI.FinishAddPasskey(ctx, connect.NewRequest(&wicketv1.FinishAddPasskeyRequest{
+				ChallengeId: "x", CredentialJson: []byte("{}"),
+			}))
+			return callErr
+		},
+		"DeletePasskey": func() error {
+			_, callErr := h.clientAPI.DeletePasskey(ctx, connect.NewRequest(&wicketv1.DeletePasskeyRequest{Id: firstID}))
+			return callErr
+		},
+		"SignOutEverywhere": func() error {
+			_, callErr := h.clientAPI.SignOutEverywhere(ctx, connect.NewRequest(&wicketv1.SignOutEverywhereRequest{}))
+			return callErr
+		},
+	}
+	for name, call := range stepUpCalls {
+		callErr := call()
+		if connect.CodeOf(callErr) != connect.CodePermissionDenied || !strings.Contains(callErr.Error(), "step-up required") {
+			t.Fatalf("%s with old session: expected PermissionDenied step-up required, got %v", name, callErr)
+		}
+	}
+
+	// A new login gives a fresh session that passes step-up.
+	beginLogin, err := h.authClient.BeginLogin(ctx, connect.NewRequest(&wicketv1.BeginLoginRequest{}))
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	assertionJSON, err := h.auth.Assert(beginLogin.Msg.GetRequestOptionsJson(), cred)
+	if err != nil {
+		t.Fatalf("Assert: %v", err)
+	}
+	if _, err = h.authClient.FinishLogin(ctx, connect.NewRequest(&wicketv1.FinishLoginRequest{
+		ChallengeId:    beginLogin.Msg.GetChallengeId(),
+		CredentialJson: assertionJSON,
+	})); err != nil {
+		t.Fatalf("FinishLogin: %v", err)
+	}
+
+	beginAdd, err := h.clientAPI.BeginAddPasskey(ctx, connect.NewRequest(&wicketv1.BeginAddPasskeyRequest{}))
+	if err != nil {
+		t.Fatalf("BeginAddPasskey: %v", err)
+	}
+	credJSON, _, err := webauthntest.NewAuthenticator(h.baseURL).CreateCredential(beginAdd.Msg.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+	if _, err = h.clientAPI.FinishAddPasskey(ctx, connect.NewRequest(&wicketv1.FinishAddPasskeyRequest{
+		ChallengeId:    beginAdd.Msg.GetChallengeId(),
+		Name:           "Phone",
+		CredentialJson: credJSON,
+	})); err != nil {
+		t.Fatalf("FinishAddPasskey: %v", err)
+	}
+	requireOtherGone("FinishAddPasskey")
+
+	insertOther()
+	if _, err = h.clientAPI.DeletePasskey(ctx, connect.NewRequest(&wicketv1.DeletePasskeyRequest{Id: firstID})); err != nil {
+		t.Fatalf("DeletePasskey: %v", err)
+	}
+	requireOtherGone("DeletePasskey")
+
+	insertOther()
+	if _, err = h.clientAPI.SignOutEverywhere(ctx, connect.NewRequest(&wicketv1.SignOutEverywhereRequest{})); err != nil {
+		t.Fatalf("SignOutEverywhere: %v", err)
+	}
+	requireOtherGone("SignOutEverywhere")
 }

@@ -548,6 +548,41 @@ describe("useEventStream live updates", () => {
     expect(client.listContacts.mock.calls.length).toBe(contactsAfter15);
   });
 
+  it("reconnects when the stream ends with Unauthenticated but the session is still valid", async () => {
+    const { clients, auth, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const waitSpy = vi.fn(async () => undefined);
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 0,
+      wait: waitSpy,
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    act(() => {
+      streams[0]?.fail(
+        new ConnectError("authentication required", Code.Unauthenticated),
+      );
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect(auth.getAuthStatus).toHaveBeenCalledTimes(2);
+    expect(
+      screen.queryByRole("heading", { name: "Sign in to Wicket" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("stops reconnecting and redirects to login on Unauthenticated", async () => {
     const { clients, auth, client } = createMockClients();
     const streams: ControlledStream[] = [];

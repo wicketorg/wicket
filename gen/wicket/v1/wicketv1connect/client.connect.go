@@ -51,6 +51,9 @@ const (
 	// ClientServiceDeletePasskeyProcedure is the fully-qualified name of the ClientService's
 	// DeletePasskey RPC.
 	ClientServiceDeletePasskeyProcedure = "/wicket.v1.ClientService/DeletePasskey"
+	// ClientServiceSignOutEverywhereProcedure is the fully-qualified name of the ClientService's
+	// SignOutEverywhere RPC.
+	ClientServiceSignOutEverywhereProcedure = "/wicket.v1.ClientService/SignOutEverywhere"
 	// ClientServiceCreateInviteProcedure is the fully-qualified name of the ClientService's
 	// CreateInvite RPC.
 	ClientServiceCreateInviteProcedure = "/wicket.v1.ClientService/CreateInvite"
@@ -94,6 +97,8 @@ type ClientServiceClient interface {
 	BeginAddPasskey(context.Context, *connect.Request[v1.BeginAddPasskeyRequest]) (*connect.Response[v1.BeginAddPasskeyResponse], error)
 	FinishAddPasskey(context.Context, *connect.Request[v1.FinishAddPasskeyRequest]) (*connect.Response[v1.FinishAddPasskeyResponse], error)
 	DeletePasskey(context.Context, *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error)
+	// Step-up required. Deletes all other sessions; the caller stays signed in.
+	SignOutEverywhere(context.Context, *connect.Request[v1.SignOutEverywhereRequest]) (*connect.Response[v1.SignOutEverywhereResponse], error)
 	CreateInvite(context.Context, *connect.Request[v1.CreateInviteRequest]) (*connect.Response[v1.CreateInviteResponse], error)
 	ListInvites(context.Context, *connect.Request[v1.ListInvitesRequest]) (*connect.Response[v1.ListInvitesResponse], error)
 	RevokeInvite(context.Context, *connect.Request[v1.RevokeInviteRequest]) (*connect.Response[v1.RevokeInviteResponse], error)
@@ -152,6 +157,12 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			httpClient,
 			baseURL+ClientServiceDeletePasskeyProcedure,
 			connect.WithSchema(clientServiceMethods.ByName("DeletePasskey")),
+			connect.WithClientOptions(opts...),
+		),
+		signOutEverywhere: connect.NewClient[v1.SignOutEverywhereRequest, v1.SignOutEverywhereResponse](
+			httpClient,
+			baseURL+ClientServiceSignOutEverywhereProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("SignOutEverywhere")),
 			connect.WithClientOptions(opts...),
 		),
 		createInvite: connect.NewClient[v1.CreateInviteRequest, v1.CreateInviteResponse](
@@ -231,6 +242,7 @@ type clientServiceClient struct {
 	beginAddPasskey   *connect.Client[v1.BeginAddPasskeyRequest, v1.BeginAddPasskeyResponse]
 	finishAddPasskey  *connect.Client[v1.FinishAddPasskeyRequest, v1.FinishAddPasskeyResponse]
 	deletePasskey     *connect.Client[v1.DeletePasskeyRequest, v1.DeletePasskeyResponse]
+	signOutEverywhere *connect.Client[v1.SignOutEverywhereRequest, v1.SignOutEverywhereResponse]
 	createInvite      *connect.Client[v1.CreateInviteRequest, v1.CreateInviteResponse]
 	listInvites       *connect.Client[v1.ListInvitesRequest, v1.ListInvitesResponse]
 	revokeInvite      *connect.Client[v1.RevokeInviteRequest, v1.RevokeInviteResponse]
@@ -272,6 +284,11 @@ func (c *clientServiceClient) FinishAddPasskey(ctx context.Context, req *connect
 // DeletePasskey calls wicket.v1.ClientService.DeletePasskey.
 func (c *clientServiceClient) DeletePasskey(ctx context.Context, req *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error) {
 	return c.deletePasskey.CallUnary(ctx, req)
+}
+
+// SignOutEverywhere calls wicket.v1.ClientService.SignOutEverywhere.
+func (c *clientServiceClient) SignOutEverywhere(ctx context.Context, req *connect.Request[v1.SignOutEverywhereRequest]) (*connect.Response[v1.SignOutEverywhereResponse], error) {
+	return c.signOutEverywhere.CallUnary(ctx, req)
 }
 
 // CreateInvite calls wicket.v1.ClientService.CreateInvite.
@@ -337,6 +354,8 @@ type ClientServiceHandler interface {
 	BeginAddPasskey(context.Context, *connect.Request[v1.BeginAddPasskeyRequest]) (*connect.Response[v1.BeginAddPasskeyResponse], error)
 	FinishAddPasskey(context.Context, *connect.Request[v1.FinishAddPasskeyRequest]) (*connect.Response[v1.FinishAddPasskeyResponse], error)
 	DeletePasskey(context.Context, *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error)
+	// Step-up required. Deletes all other sessions; the caller stays signed in.
+	SignOutEverywhere(context.Context, *connect.Request[v1.SignOutEverywhereRequest]) (*connect.Response[v1.SignOutEverywhereResponse], error)
 	CreateInvite(context.Context, *connect.Request[v1.CreateInviteRequest]) (*connect.Response[v1.CreateInviteResponse], error)
 	ListInvites(context.Context, *connect.Request[v1.ListInvitesRequest]) (*connect.Response[v1.ListInvitesResponse], error)
 	RevokeInvite(context.Context, *connect.Request[v1.RevokeInviteRequest]) (*connect.Response[v1.RevokeInviteResponse], error)
@@ -391,6 +410,12 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		ClientServiceDeletePasskeyProcedure,
 		svc.DeletePasskey,
 		connect.WithSchema(clientServiceMethods.ByName("DeletePasskey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceSignOutEverywhereHandler := connect.NewUnaryHandler(
+		ClientServiceSignOutEverywhereProcedure,
+		svc.SignOutEverywhere,
+		connect.WithSchema(clientServiceMethods.ByName("SignOutEverywhere")),
 		connect.WithHandlerOptions(opts...),
 	)
 	clientServiceCreateInviteHandler := connect.NewUnaryHandler(
@@ -473,6 +498,8 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceFinishAddPasskeyHandler.ServeHTTP(w, r)
 		case ClientServiceDeletePasskeyProcedure:
 			clientServiceDeletePasskeyHandler.ServeHTTP(w, r)
+		case ClientServiceSignOutEverywhereProcedure:
+			clientServiceSignOutEverywhereHandler.ServeHTTP(w, r)
 		case ClientServiceCreateInviteProcedure:
 			clientServiceCreateInviteHandler.ServeHTTP(w, r)
 		case ClientServiceListInvitesProcedure:
@@ -526,6 +553,10 @@ func (UnimplementedClientServiceHandler) FinishAddPasskey(context.Context, *conn
 
 func (UnimplementedClientServiceHandler) DeletePasskey(context.Context, *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.DeletePasskey is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) SignOutEverywhere(context.Context, *connect.Request[v1.SignOutEverywhereRequest]) (*connect.Response[v1.SignOutEverywhereResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.SignOutEverywhere is not implemented"))
 }
 
 func (UnimplementedClientServiceHandler) CreateInvite(context.Context, *connect.Request[v1.CreateInviteRequest]) (*connect.Response[v1.CreateInviteResponse], error) {

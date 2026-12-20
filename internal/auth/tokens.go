@@ -24,6 +24,9 @@ const (
 // has not yet been initialized (no passkeys exist). Once initialized, any
 // envSetupToken is ignored and ("", false, nil) is returned.
 //
+// Setup tokens expire bootstrapTokenTTL after insert. An env token is inserted
+// once, so it stays expired across restarts.
+//
 // If envSetupToken is non-empty and not yet stored, its SHA-256 hash is stored
 // and ("", false, nil) is returned. Otherwise a random base64url token is
 // generated, its hash is stored, and (plaintext, true, nil) is returned so the
@@ -41,11 +44,14 @@ func (s *Service) EnsureBootstrapToken(ctx context.Context, envSetupToken string
 			return nil
 		}
 
-		nowMs := s.now().UnixMilli()
+		now := s.now()
+		nowMs := now.UnixMilli()
+		expiresAt := sql.NullInt64{Int64: now.Add(bootstrapTokenTTL).UnixMilli(), Valid: true}
 		trimmed := strings.TrimSpace(envSetupToken)
 		if trimmed != "" {
 			hash := hashToken(trimmed)
-			if _, lookupErr := q.GetAuthTokenByHash(ctx, hash); lookupErr == nil {
+			if tok, lookupErr := q.GetAuthTokenByHash(ctx, hash); lookupErr == nil {
+				s.warnIfExpired(tok, nowMs, "WICKET_SETUP_TOKEN")
 				return nil
 			} else if !errors.Is(lookupErr, sql.ErrNoRows) {
 				return fmt.Errorf("check existing setup token: %w", lookupErr)
@@ -58,6 +64,7 @@ func (s *Service) EnsureBootstrapToken(ctx context.Context, envSetupToken string
 				Kind:      TokenKindSetup,
 				TokenHash: hash,
 				CreatedAt: nowMs,
+				ExpiresAt: expiresAt,
 			}); insertErr != nil {
 				return fmt.Errorf("insert env setup token: %w", insertErr)
 			}
@@ -75,6 +82,7 @@ func (s *Service) EnsureBootstrapToken(ctx context.Context, envSetupToken string
 			Kind:      TokenKindSetup,
 			TokenHash: hash,
 			CreatedAt: nowMs,
+			ExpiresAt: expiresAt,
 		}); insertErr != nil {
 			return fmt.Errorf("insert generated setup token: %w", insertErr)
 		}
@@ -91,7 +99,7 @@ func (s *Service) EnsureBootstrapToken(ctx context.Context, envSetupToken string
 // EnsureEnvRecoveryToken registers a one-time recovery token supplied via
 // WICKET_RECOVERY_TOKEN when the server is already initialized. If the token's
 // hash already exists in auth_tokens (including already-consumed tokens), it is
-// ignored across restarts.
+// ignored across restarts, so an expired token stays expired.
 func (s *Service) EnsureEnvRecoveryToken(ctx context.Context, envRecoveryToken string) error {
 	trimmed := strings.TrimSpace(envRecoveryToken)
 	if trimmed == "" {
@@ -108,7 +116,9 @@ func (s *Service) EnsureEnvRecoveryToken(ctx context.Context, envRecoveryToken s
 		}
 
 		hash := hashToken(trimmed)
-		if _, lookupErr := q.GetAuthTokenByHash(ctx, hash); lookupErr == nil {
+		now := s.now()
+		if tok, lookupErr := q.GetAuthTokenByHash(ctx, hash); lookupErr == nil {
+			s.warnIfExpired(tok, now.UnixMilli(), "WICKET_RECOVERY_TOKEN")
 			return nil
 		} else if !errors.Is(lookupErr, sql.ErrNoRows) {
 			return fmt.Errorf("check existing recovery token: %w", lookupErr)
@@ -117,12 +127,19 @@ func (s *Service) EnsureEnvRecoveryToken(ctx context.Context, envRecoveryToken s
 		if _, insertErr := q.InsertAuthToken(ctx, sqlcgen.InsertAuthTokenParams{
 			Kind:      TokenKindRecovery,
 			TokenHash: hash,
-			CreatedAt: s.now().UnixMilli(),
+			CreatedAt: now.UnixMilli(),
+			ExpiresAt: sql.NullInt64{Int64: now.Add(bootstrapTokenTTL).UnixMilli(), Valid: true},
 		}); insertErr != nil {
 			return fmt.Errorf("insert env recovery token: %w", insertErr)
 		}
 		return nil
 	})
+}
+
+func (s *Service) warnIfExpired(tok sqlcgen.AuthToken, nowMs int64, envName string) {
+	if !tok.UsedAt.Valid && tok.ExpiresAt.Valid && tok.ExpiresAt.Int64 <= nowMs {
+		s.cfg.Logger.Warn(envName + " has expired; set a new value to replace it")
+	}
 }
 
 // CreateRecoveryToken generates a random recovery token with RecoveryTokenTTL

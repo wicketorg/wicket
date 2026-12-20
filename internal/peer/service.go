@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -33,6 +35,18 @@ const (
 	maxDisplayNameLen    = 120
 	maxSupportedSuites   = 16
 	maxSuiteIDLen        = 64
+
+	// serverKeyCallbackTimeout is shorter than the joiner's AcceptInvite timeout
+	// (peerclient.DefaultTimeout), so the joiner gets the host's error.
+	serverKeyCallbackTimeout = 5 * time.Second
+)
+
+// Fixed identity refusal messages. mapOutboundPeerError passes them through, and
+// the web UI capitalizes them to the Experience text.
+const (
+	msgContactKeyChanged   = "contact key changed; remove the contact and link again"
+	msgContactAtOtherURL   = "already a contact at another URL"
+	msgServerKeyUnverified = "could not verify the contact's server key"
 )
 
 var (
@@ -59,6 +73,9 @@ type Config struct {
 
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
+
+	// Logger records failed GetServerKey callbacks. Defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // Service implements invite management, peer invite handshakes (PeerService.AcceptInvite),
@@ -71,6 +88,7 @@ type Service struct {
 	coder      *peercrypto.EnvelopeCoder
 	peerClient *peerclient.Client
 	now        func() time.Time
+	logger     *slog.Logger
 }
 
 // NewService constructs a peer Service backed by st.
@@ -120,6 +138,7 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		coder:      coder,
 		peerClient: pc,
 		now:        nowFn,
+		logger:     cmp.Or(cfg.Logger, slog.Default()),
 	}, nil
 }
 
@@ -283,6 +302,10 @@ func (s *Service) RedeemInvite(
 		)
 	}
 
+	if err = checkPeerIdentity(ctx, s.store.Reader(), targetBaseURL, parsed.Fingerprint); err != nil {
+		return nil, toConnectError(err)
+	}
+
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
 	if err != nil {
 		return nil, err
@@ -303,10 +326,16 @@ func (s *Service) RedeemInvite(
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
+		targetBaseURL,
+		nil,
 		acceptReq,
 	)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign invite request: %w", err))
+	}
+	reqHash, err := peercrypto.RequestHash(signedReq, wicketv1connect.PeerServiceAcceptInviteProcedure)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("hash invite request: %w", err))
 	}
 
 	remoteClient, err := s.peerClient.PeerServiceClient(targetBaseURL)
@@ -324,6 +353,13 @@ func (s *Service) RedeemInvite(
 		return nil, connect.NewError(
 			connect.CodePermissionDenied,
 			errors.New("the remote server's identity key did not match the invite fingerprint"),
+		)
+	}
+
+	if !s.IsOwnAudience(respEnv.GetAudience()) || subtle.ConstantTimeCompare(respEnv.GetRequestHash(), reqHash) != 1 {
+		return nil, connect.NewError(
+			connect.CodePermissionDenied,
+			errors.New("the remote server's response does not match this invite request; ask for a new invite"),
 		)
 	}
 
@@ -422,8 +458,11 @@ func (s *Service) AcceptInvite(
 	req *connect.Request[wicketv1.SignedEnvelope],
 ) (*connect.Response[wicketv1.SignedEnvelope], error) {
 	env := req.Msg
-	var acceptReq wicketv1.AcceptInviteRequest
+	if !s.IsOwnAudience(env.GetAudience()) {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("invite request is for another server"))
+	}
 
+	var acceptReq wicketv1.AcceptInviteRequest
 	if err := s.coder.UnmarshalAndVerify(
 		env,
 		wicketv1connect.PeerServiceAcceptInviteProcedure,
@@ -479,23 +518,22 @@ func (s *Service) AcceptInvite(
 	tokenHash := hashInviteToken(token)
 	nowMs := s.now().UnixMilli()
 
+	// Check the invite before the GetServerKey call, so that only invite holders make this server call out.
+	if _, err = lookupValidInvite(ctx, s.store.Reader(), tokenHash, nowMs); err != nil {
+		return nil, toConnectError(err)
+	}
+	if err = checkPeerIdentity(ctx, s.store.Reader(), joinerBaseURL, joinerKeyID); err != nil {
+		return nil, toConnectError(err)
+	}
+	if err = s.verifyServerKey(ctx, joinerBaseURL, env.GetSuiteId(), joinerKeyID); err != nil {
+		return nil, err
+	}
+
 	var eventID int64
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		inv, lookupErr := q.GetInviteByTokenHash(ctx, tokenHash)
+		inv, lookupErr := lookupValidInvite(ctx, q, tokenHash, nowMs)
 		if lookupErr != nil {
-			if errors.Is(lookupErr, sql.ErrNoRows) {
-				return connect.NewError(connect.CodeNotFound, errors.New("this invite was not found"))
-			}
-			return fmt.Errorf("lookup invite by token hash: %w", lookupErr)
-		}
-		if inv.RevokedAt.Valid {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has been revoked"))
-		}
-		if inv.ConsumedAt.Valid {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has already been used"))
-		}
-		if inv.ExpiresAt <= nowMs {
-			return connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has expired"))
+			return lookupErr
 		}
 
 		peerRow, upsertErr := upsertPeerAndKeyTx(ctx, q, linkedPeerParams{
@@ -561,12 +599,18 @@ func (s *Service) AcceptInvite(
 		SupportedSuites: s.registry.SupportedIDs(),
 	}
 
+	reqHash, err := peercrypto.RequestHash(env, wicketv1connect.PeerServiceAcceptInviteProcedure)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("hash invite request: %w", err))
+	}
 	signedResp, err := s.coder.SignMessage(
 		wicketv1connect.PeerServiceAcceptInviteProcedure,
 		peercrypto.DirectionResponse,
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
+		joinerBaseURL,
+		reqHash,
 		acceptResp,
 	)
 	if err != nil {
@@ -574,6 +618,52 @@ func (s *Service) AcceptInvite(
 	}
 
 	return connect.NewResponse(signedResp), nil
+}
+
+// IsOwnAudience reports whether a signed envelope addressed to audience is for
+// this server. It is the one place that decides this, so that a domain
+// migration can accept previous URLs here. The audience is the base URL, not
+// the key ID, so that a key rotation does not change it.
+func (s *Service) IsOwnAudience(audience string) bool {
+	return audience == s.publicURL
+}
+
+// GetServerKey implements PeerService.GetServerKey. It is unauthenticated and
+// returns this server's active public key.
+func (s *Service) GetServerKey(
+	ctx context.Context,
+	_ *connect.Request[wicketv1.GetServerKeyRequest],
+) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	key, err := s.loadActiveServerKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&wicketv1.GetServerKeyResponse{
+		SuiteId:   key.SuiteID,
+		PublicKey: key.PublicKey,
+	}), nil
+}
+
+// verifyServerKey checks that baseURL serves the key with suiteID and keyID,
+// so that a joiner cannot claim a URL that it does not control.
+func (s *Service) verifyServerKey(ctx context.Context, baseURL, suiteID, keyID string) error {
+	ctx, cancel := context.WithTimeout(ctx, serverKeyCallbackTimeout)
+	defer cancel()
+
+	client, err := s.peerClient.PeerServiceClient(baseURL)
+	if err == nil {
+		var resp *connect.Response[wicketv1.GetServerKeyResponse]
+		resp, err = client.GetServerKey(ctx, connect.NewRequest(&wicketv1.GetServerKeyRequest{}))
+		if err == nil {
+			if resp.Msg.GetSuiteId() == suiteID &&
+				subtle.ConstantTimeCompare([]byte(peercrypto.KeyID(resp.Msg.GetPublicKey())), []byte(keyID)) == 1 {
+				return nil
+			}
+			err = errors.New("served key does not match the signed invite request")
+		}
+	}
+	s.logger.Warn("could not verify joiner server key", "base_url", baseURL, "err", err)
+	return connect.NewError(connect.CodeFailedPrecondition, errors.New(msgServerKeyUnverified))
 }
 
 // ListContacts returns all linked contacts along with their active key ID and DM conversation ID.
@@ -713,11 +803,73 @@ func upsertLinkedPeerTx(
 	return contact, ev.ID, nil
 }
 
+// checkPeerIdentity refuses a new key for a known base URL and a known key at
+// another base URL. The key is the peer identity; a pinned key is never replaced.
+func checkPeerIdentity(ctx context.Context, q *sqlcgen.Queries, baseURL, keyID string) error {
+	peerRow, err := q.GetPeerByBaseURL(ctx, baseURL)
+	switch {
+	case err == nil:
+		keys, keysErr := q.ListPeerKeysByPeerID(ctx, peerRow.ID)
+		if keysErr != nil {
+			return fmt.Errorf("list peer keys: %w", keysErr)
+		}
+		for _, k := range keys {
+			if k.KeyID != keyID {
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New(msgContactKeyChanged))
+			}
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("lookup peer by base URL: %w", err)
+	}
+
+	pinned, err := q.GetPeerWithKeyByKeyID(ctx, keyID)
+	switch {
+	case err == nil:
+		if pinned.BaseUrl != baseURL {
+			return connect.NewError(connect.CodeFailedPrecondition, errors.New(msgContactAtOtherURL))
+		}
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("lookup peer by key ID: %w", err)
+	}
+	return nil
+}
+
+func lookupValidInvite(ctx context.Context, q *sqlcgen.Queries, tokenHash []byte, nowMs int64) (sqlcgen.Invite, error) {
+	inv, err := q.GetInviteByTokenHash(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sqlcgen.Invite{}, connect.NewError(connect.CodeNotFound, errors.New("this invite was not found"))
+		}
+		return sqlcgen.Invite{}, fmt.Errorf("lookup invite by token hash: %w", err)
+	}
+	if inv.RevokedAt.Valid {
+		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has been revoked"))
+	}
+	if inv.ConsumedAt.Valid {
+		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has already been used"))
+	}
+	if inv.ExpiresAt <= nowMs {
+		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has expired"))
+	}
+	return inv, nil
+}
+
+func toConnectError(err error) error {
+	if _, ok := errors.AsType[*connect.Error](err); ok {
+		return err
+	}
+	return connect.NewError(connect.CodeInternal, err)
+}
+
 func upsertPeerAndKeyTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	p linkedPeerParams,
 ) (sqlcgen.Peer, error) {
+	if err := checkPeerIdentity(ctx, q, p.baseURL, p.keyID); err != nil {
+		return sqlcgen.Peer{}, err
+	}
+
 	peerRow, err := q.UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
 		PublicID:        uuid.NewV7().String(),
 		BaseUrl:         p.baseURL,
@@ -737,20 +889,7 @@ func upsertPeerAndKeyTx(
 		PublicKey: p.publicKey,
 		CreatedAt: p.nowMs,
 	}); keyErr != nil {
-		if errors.Is(keyErr, sql.ErrNoRows) {
-			return sqlcgen.Peer{}, connect.NewError(
-				connect.CodePermissionDenied,
-				errors.New("that server key is already registered to a different contact"),
-			)
-		}
 		return sqlcgen.Peer{}, fmt.Errorf("upsert peer key: %w", keyErr)
-	}
-
-	if delErr := q.DeletePeerKeysExceptKeyID(ctx, sqlcgen.DeletePeerKeysExceptKeyIDParams{
-		PeerID: peerRow.ID,
-		KeyID:  p.keyID,
-	}); delErr != nil {
-		return sqlcgen.Peer{}, fmt.Errorf("prune stale peer keys: %w", delErr)
 	}
 
 	return peerRow, nil
@@ -909,7 +1048,9 @@ func mapOutboundPeerError(err error) error {
 				errors.New("this invite was not found on the remote server"),
 			)
 		case connect.CodeFailedPrecondition:
-			switch {
+			switch msg := cErr.Message(); {
+			case msg == msgContactKeyChanged, msg == msgContactAtOtherURL, msg == msgServerKeyUnverified:
+				return connect.NewError(connect.CodeFailedPrecondition, errors.New(msg))
 			case strings.Contains(lower, "revoked"):
 				return connect.NewError(connect.CodeFailedPrecondition, errors.New("this invite has been revoked"))
 			case strings.Contains(lower, "already been used"), strings.Contains(lower, "consumed"):

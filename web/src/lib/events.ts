@@ -10,7 +10,8 @@ export type WaitFn = (ms: number, signal: AbortSignal) => Promise<void>;
 
 export interface EventStreamOptions {
   enabled?: boolean;
-  onUnauthenticated?: () => void;
+  // Resolves to true when the session is still valid; the stream then reconnects.
+  onUnauthenticated?: () => Promise<boolean>;
   initialRetryDelayMs?: number;
   maxRetryDelayMs?: number;
   wait?: WaitFn;
@@ -165,8 +166,10 @@ export function useEventStream(options: EventStreamOptions = {}): void {
             return;
           }
           if (isUnauthenticatedError(err)) {
-            onUnauthenticatedRef.current?.();
-            return;
+            const stillSignedIn = await onUnauthenticatedRef.current?.();
+            if (!stillSignedIn || controller.signal.aborted) {
+              return;
+            }
           }
           if (
             err instanceof ConnectError &&

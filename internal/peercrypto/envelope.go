@@ -1,6 +1,7 @@
 package peercrypto
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
@@ -22,7 +23,7 @@ const (
 const (
 	DefaultReplayWindow = 5 * time.Minute
 
-	envelopeDomainSeparator = "wicket-peer-envelope-v1\x00"
+	envelopeDomainSeparator = "wicket-peer-envelope-v2\x00"
 )
 
 type EnvelopeOption func(*EnvelopeCoder)
@@ -81,6 +82,8 @@ func (c *EnvelopeCoder) SignEnvelope(
 	suiteID string,
 	keyID string,
 	privKey []byte,
+	audience string,
+	requestHash []byte,
 	payload []byte,
 ) (*wicketv1.SignedEnvelope, error) {
 	if err := validateDirection(direction); err != nil {
@@ -92,13 +95,16 @@ func (c *EnvelopeCoder) SignEnvelope(
 	if keyID == "" {
 		return nil, fmt.Errorf("%w: empty key_id", ErrInvalidEnvelope)
 	}
+	if err := validateBinding(direction, audience, requestHash); err != nil {
+		return nil, err
+	}
 	suite, err := c.registry.Get(suiteID)
 	if err != nil {
 		return nil, err
 	}
 
 	timestampUnix := c.now().Unix()
-	canonical, err := canonicalEnvelopeBytes(procedure, direction, suiteID, keyID, timestampUnix, payload)
+	canonical, err := canonicalEnvelopeBytes(procedure, direction, suiteID, keyID, timestampUnix, audience, requestHash, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +119,8 @@ func (c *EnvelopeCoder) SignEnvelope(
 		TimestampUnix: timestampUnix,
 		Payload:       slices.Clone(payload),
 		Signature:     sig,
+		Audience:      audience,
+		RequestHash:   slices.Clone(requestHash),
 	}, nil
 }
 
@@ -122,6 +130,8 @@ func (c *EnvelopeCoder) SignMessage(
 	suiteID string,
 	keyID string,
 	privKey []byte,
+	audience string,
+	requestHash []byte,
 	msg proto.Message,
 ) (*wicketv1.SignedEnvelope, error) {
 	if msg == nil {
@@ -131,7 +141,7 @@ func (c *EnvelopeCoder) SignMessage(
 	if err != nil {
 		return nil, fmt.Errorf("marshal envelope payload: %w", err)
 	}
-	return c.SignEnvelope(procedure, direction, suiteID, keyID, privKey, payload)
+	return c.SignEnvelope(procedure, direction, suiteID, keyID, privKey, audience, requestHash, payload)
 }
 
 func (c *EnvelopeCoder) VerifyEnvelope(
@@ -221,6 +231,9 @@ func (c *EnvelopeCoder) validateEnvelopeHeader(
 	if len(env.GetSignature()) == 0 {
 		return nil, fmt.Errorf("%w: empty signature", ErrInvalidEnvelope)
 	}
+	if err := validateBinding(direction, env.GetAudience(), env.GetRequestHash()); err != nil {
+		return nil, err
+	}
 
 	suite, err := c.registry.Get(env.GetSuiteId())
 	if err != nil {
@@ -260,6 +273,8 @@ func verifyEnvelopeWithKey(
 		env.GetSuiteId(),
 		env.GetKeyId(),
 		env.GetTimestampUnix(),
+		env.GetAudience(),
+		env.GetRequestHash(),
 		env.GetPayload(),
 	)
 	if err != nil {
@@ -277,12 +292,49 @@ func validateDirection(direction Direction) error {
 	}
 }
 
+// RequestHash returns the SHA-256 of a request envelope's signed bytes. A
+// response carries it so that the requester can match the response to its request.
+func RequestHash(env *wicketv1.SignedEnvelope, procedure string) ([]byte, error) {
+	canonical, err := canonicalEnvelopeBytes(
+		procedure,
+		DirectionRequest,
+		env.GetSuiteId(),
+		env.GetKeyId(),
+		env.GetTimestampUnix(),
+		env.GetAudience(),
+		env.GetRequestHash(),
+		env.GetPayload(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(canonical)
+	return sum[:], nil
+}
+
+// validateBinding requires an audience on every envelope and a request hash
+// on responses only.
+func validateBinding(direction Direction, audience string, requestHash []byte) error {
+	if audience == "" {
+		return fmt.Errorf("%w: empty audience", ErrInvalidEnvelope)
+	}
+	switch {
+	case direction == DirectionRequest && len(requestHash) != 0:
+		return fmt.Errorf("%w: request_hash on a request", ErrInvalidEnvelope)
+	case direction == DirectionResponse && len(requestHash) != sha256.Size:
+		return fmt.Errorf("%w: request_hash must be %d bytes", ErrInvalidEnvelope, sha256.Size)
+	}
+	return nil
+}
+
 func canonicalEnvelopeBytes(
 	procedure string,
 	direction Direction,
 	suiteID string,
 	keyID string,
 	timestampUnix int64,
+	audience string,
+	requestHash []byte,
 	payload []byte,
 ) ([]byte, error) {
 	totalSize := len(envelopeDomainSeparator) +
@@ -291,6 +343,8 @@ func canonicalEnvelopeBytes(
 		lengthPrefixSize + len(suiteID) +
 		lengthPrefixSize + len(keyID) +
 		8 +
+		lengthPrefixSize + len(audience) +
+		lengthPrefixSize + len(requestHash) +
 		lengthPrefixSize + len(payload)
 
 	buf := make([]byte, 0, totalSize)
@@ -310,6 +364,12 @@ func canonicalEnvelopeBytes(
 		return nil, err
 	}
 	buf = binary.BigEndian.AppendUint64(buf, uint64(timestampUnix)) //nolint:gosec // canonical big-endian two's-complement wire encoding of int64 timestamp
+	if buf, err = appendLengthPrefixedString(buf, audience); err != nil {
+		return nil, err
+	}
+	if buf, err = appendLengthPrefixedBytes(buf, requestHash); err != nil {
+		return nil, err
+	}
 	if buf, err = appendLengthPrefixedBytes(buf, payload); err != nil {
 		return nil, err
 	}
@@ -326,7 +386,7 @@ func appendLengthPrefixedString(dst []byte, s string) ([]byte, error) {
 
 func appendLengthPrefixedBytes(dst, b []byte) ([]byte, error) {
 	if len(b) > math.MaxUint32 {
-		return nil, fmt.Errorf("%w: payload length exceeds uint32", ErrInvalidEnvelope)
+		return nil, fmt.Errorf("%w: field length exceeds uint32", ErrInvalidEnvelope)
 	}
 	dst = binary.BigEndian.AppendUint32(dst, uint32(len(b))) //nolint:gosec // bounds checked above
 	return append(dst, b...), nil

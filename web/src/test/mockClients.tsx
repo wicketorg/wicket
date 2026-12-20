@@ -31,6 +31,7 @@ import {
   RetryMessageResponseSchema,
   RevokeInviteResponseSchema,
   SendMessageResponseSchema,
+  SignOutEverywhereResponseSchema,
   type SubscribeEventsResponse,
   UpdateDisplayNameResponseSchema,
 } from "../gen/wicket/v1/client_pb";
@@ -152,6 +153,9 @@ export function createMockClients() {
     ),
     deletePasskey: vi.fn(async (_req: { id?: string }) =>
       create(DeletePasskeyResponseSchema, {}),
+    ),
+    signOutEverywhere: vi.fn(async () =>
+      create(SignOutEverywhereResponseSchema, {}),
     ),
     createInvite: vi.fn(async (_req: { label?: string }) =>
       create(CreateInviteResponseSchema, {}),

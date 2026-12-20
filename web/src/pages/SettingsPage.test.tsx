@@ -226,11 +226,161 @@ describe("SettingsPage", () => {
 
     renderApp(clients, "/settings");
 
-    await user.click(await screen.findByRole("button", { name: /sign out/i }));
+    await user.click(
+      await screen.findByRole("button", { name: /^sign out$/i }),
+    );
 
     expect(
       await screen.findByRole("heading", { name: "Sign in to Wicket" }),
     ).toBeInTheDocument();
+  });
+
+  it("asks for a passkey step-up and retries the passkey delete", async () => {
+    const user = userEvent.setup();
+    const { clients, auth, client, webauthn } = createMockClients();
+
+    client.listPasskeys.mockImplementation(async () =>
+      create(ListPasskeysResponseSchema, {
+        passkeys: [
+          create(PasskeySchema, { id: "pk-1", name: "Phone" }),
+          create(PasskeySchema, { id: "pk-2", name: "Laptop" }),
+        ],
+      }),
+    );
+    client.deletePasskey.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+
+    renderApp(clients, "/settings");
+
+    await screen.findByText("Laptop");
+    const deleteBtn = screen.getAllByRole("button", { name: /^delete$/i })[1];
+    if (!deleteBtn) {
+      throw new Error("expected second delete button");
+    }
+    await user.click(deleteBtn);
+    await user.click(screen.getByRole("button", { name: /confirm delete/i }));
+
+    const confirmBtn = await screen.findByRole("button", {
+      name: "Confirm with your passkey",
+    });
+    expect(confirmBtn).toHaveFocus();
+    await user.click(confirmBtn);
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Passkey deleted.",
+    );
+    expect(screen.getByRole("heading", { name: "Passkeys" })).toHaveFocus();
+    expect(auth.beginLogin).toHaveBeenCalledTimes(1);
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+    expect(auth.finishLogin).toHaveBeenCalledTimes(1);
+    expect(client.deletePasskey).toHaveBeenCalledTimes(2);
+    expect(client.deletePasskey).toHaveBeenLastCalledWith({ id: "pk-2" });
+    expect(
+      screen.queryByRole("button", { name: "Confirm with your passkey" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("signs out everywhere, with a passkey step-up when required", async () => {
+    const user = userEvent.setup();
+    const { clients, auth, client } = createMockClients();
+
+    client.signOutEverywhere.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+
+    renderApp(clients, "/settings");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Sign out everywhere" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Confirm with your passkey" }),
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Signed out on all other devices.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    ).toHaveFocus();
+    expect(auth.finishLogin).toHaveBeenCalledTimes(1);
+    expect(client.signOutEverywhere).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not start registration again after an add-passkey step-up", async () => {
+    const user = userEvent.setup();
+    const { clients, client, webauthn } = createMockClients();
+
+    client.beginAddPasskey.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+
+    renderApp(clients, "/settings");
+
+    await user.type(
+      await screen.findByLabelText(/new passkey label/i),
+      "Laptop",
+    );
+    await user.click(screen.getByRole("button", { name: /add passkey/i }));
+    await user.click(
+      await screen.findByRole("button", { name: "Confirm with your passkey" }),
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Confirmed. Select Add passkey again.",
+    );
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+    expect(webauthn.startRegistration).not.toHaveBeenCalled();
+    expect(client.beginAddPasskey).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText(/new passkey label/i)).toHaveValue("Laptop");
+    const addBtn = screen.getByRole("button", { name: /add passkey/i });
+    expect(addBtn).toHaveFocus();
+
+    await user.click(addBtn);
+    await waitFor(() => {
+      expect(client.finishAddPasskey).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Laptop" }),
+      );
+    });
+    expect(webauthn.startRegistration).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a failed step-up login in the prompt and keeps the user signed in", async () => {
+    const user = userEvent.setup();
+    const { clients, auth, client } = createMockClients();
+
+    client.signOutEverywhere.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+    auth.finishLogin.mockRejectedValueOnce(
+      new ConnectError("verify login assertion", Code.Unauthenticated),
+    );
+
+    renderApp(clients, "/settings");
+
+    const signOutEverywhereBtn = await screen.findByRole("button", {
+      name: "Sign out everywhere",
+    });
+    await user.click(signOutEverywhereBtn);
+    await user.click(
+      await screen.findByRole("button", { name: "Confirm with your passkey" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Verify login assertion",
+    );
+    expect(
+      screen.getByRole("heading", { name: "Settings" }),
+    ).toBeInTheDocument();
+    expect(auth.getAuthStatus).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.queryByRole("button", { name: "Confirm with your passkey" }),
+    ).not.toBeInTheDocument();
+    expect(signOutEverywhereBtn).toHaveFocus();
+    expect(client.signOutEverywhere).toHaveBeenCalledTimes(1);
   });
 
   it("initializes Appearance from saved preference and switches between System, Light, and Dark", async () => {

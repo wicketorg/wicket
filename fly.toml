@@ -7,6 +7,7 @@ primary_region = "iad"
 [env]
   WICKET_DATA_DIR = "/data"
   WICKET_LISTEN = ":8080"
+  WICKET_CLIENT_IP_HEADER = "Fly-Client-IP"
 
 [[mounts]]
   source = "wicket_data"

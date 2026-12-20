@@ -10,7 +10,42 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file wicket/v1/peer.proto.
  */
 export const file_wicket_v1_peer: GenFile = /*@__PURE__*/
-  fileDesc("ChR3aWNrZXQvdjEvcGVlci5wcm90bxIJd2lja2V0LnYxIm4KDlNpZ25lZEVudmVsb3BlEhAKCHN1aXRlX2lkGAEgASgJEg4KBmtleV9pZBgCIAEoCRIWCg50aW1lc3RhbXBfdW5peBgDIAEoAxIPCgdwYXlsb2FkGAQgASgMEhEKCXNpZ25hdHVyZRgFIAEoDCKMAQoTQWNjZXB0SW52aXRlUmVxdWVzdBINCgV0b2tlbhgBIAEoCRIQCghiYXNlX3VybBgCIAEoCRIUCgxkaXNwbGF5X25hbWUYAyABKAkSEAoIc3VpdGVfaWQYBCABKAkSEgoKcHVibGljX2tleRgFIAEoDBIYChBzdXBwb3J0ZWRfc3VpdGVzGAYgAygJIn4KFEFjY2VwdEludml0ZVJlc3BvbnNlEhAKCGJhc2VfdXJsGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIQCghzdWl0ZV9pZBgDIAEoCRISCgpwdWJsaWNfa2V5GAQgASgMEhgKEHN1cHBvcnRlZF9zdWl0ZXMYBSADKAkiaAoVRGVsaXZlck1lc3NhZ2VSZXF1ZXN0EhIKCm1lc3NhZ2VfaWQYASABKAkSFAoMY29udGVudF90eXBlGAIgASgJEgwKBGJvZHkYAyABKAkSFwoPc2VudF9hdF91bml4X21zGAQgASgDIkkKFkRlbGl2ZXJNZXNzYWdlUmVzcG9uc2USEgoKbWVzc2FnZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDMpsBCgtQZWVyU2VydmljZRJECgxBY2NlcHRJbnZpdGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSRgoORGVsaXZlck1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGVClAEKDWNvbS53aWNrZXQudjFCCVBlZXJQcm90b1ABWjNnaXRodWIuY29tL3dpY2tldGNoYXQvd2lja2V0L2dlbi93aWNrZXQvdjE7d2lja2V0djGiAgNXWFiqAglXaWNrZXQuVjHKAglXaWNrZXRcVjHiAhVXaWNrZXRcVjFcR1BCTWV0YWRhdGHqAgpXaWNrZXQ6OlYxYgZwcm90bzM");
+  fileDesc("ChR3aWNrZXQvdjEvcGVlci5wcm90bxIJd2lja2V0LnYxIhUKE0dldFNlcnZlcktleVJlcXVlc3QiPAoUR2V0U2VydmVyS2V5UmVzcG9uc2USEAoIc3VpdGVfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDCKWAQoOU2lnbmVkRW52ZWxvcGUSEAoIc3VpdGVfaWQYASABKAkSDgoGa2V5X2lkGAIgASgJEhYKDnRpbWVzdGFtcF91bml4GAMgASgDEg8KB3BheWxvYWQYBCABKAwSEQoJc2lnbmF0dXJlGAUgASgMEhAKCGF1ZGllbmNlGAYgASgJEhQKDHJlcXVlc3RfaGFzaBgHIAEoDCKMAQoTQWNjZXB0SW52aXRlUmVxdWVzdBINCgV0b2tlbhgBIAEoCRIQCghiYXNlX3VybBgCIAEoCRIUCgxkaXNwbGF5X25hbWUYAyABKAkSEAoIc3VpdGVfaWQYBCABKAkSEgoKcHVibGljX2tleRgFIAEoDBIYChBzdXBwb3J0ZWRfc3VpdGVzGAYgAygJIn4KFEFjY2VwdEludml0ZVJlc3BvbnNlEhAKCGJhc2VfdXJsGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRIQCghzdWl0ZV9pZBgDIAEoCRISCgpwdWJsaWNfa2V5GAQgASgMEhgKEHN1cHBvcnRlZF9zdWl0ZXMYBSADKAkiaAoVRGVsaXZlck1lc3NhZ2VSZXF1ZXN0EhIKCm1lc3NhZ2VfaWQYASABKAkSFAoMY29udGVudF90eXBlGAIgASgJEgwKBGJvZHkYAyABKAkSFwoPc2VudF9hdF91bml4X21zGAQgASgDIkkKFkRlbGl2ZXJNZXNzYWdlUmVzcG9uc2USEgoKbWVzc2FnZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDMuwBCgtQZWVyU2VydmljZRJECgxBY2NlcHRJbnZpdGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSRgoORGVsaXZlck1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTwoMR2V0U2VydmVyS2V5Eh4ud2lja2V0LnYxLkdldFNlcnZlcktleVJlcXVlc3QaHy53aWNrZXQudjEuR2V0U2VydmVyS2V5UmVzcG9uc2VClAEKDWNvbS53aWNrZXQudjFCCVBlZXJQcm90b1ABWjNnaXRodWIuY29tL3dpY2tldGNoYXQvd2lja2V0L2dlbi93aWNrZXQvdjE7d2lja2V0djGiAgNXWFiqAglXaWNrZXQuVjHKAglXaWNrZXRcVjHiAhVXaWNrZXRcVjFcR1BCTWV0YWRhdGHqAgpXaWNrZXQ6OlYxYgZwcm90bzM");
+
+/**
+ * @generated from message wicket.v1.GetServerKeyRequest
+ */
+export type GetServerKeyRequest = Message<"wicket.v1.GetServerKeyRequest"> & {
+};
+
+/**
+ * Describes the message wicket.v1.GetServerKeyRequest.
+ * Use `create(GetServerKeyRequestSchema)` to create a new message.
+ */
+export const GetServerKeyRequestSchema: GenMessage<GetServerKeyRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 0);
+
+/**
+ * @generated from message wicket.v1.GetServerKeyResponse
+ */
+export type GetServerKeyResponse = Message<"wicket.v1.GetServerKeyResponse"> & {
+  /**
+   * @generated from field: string suite_id = 1;
+   */
+  suiteId: string;
+
+  /**
+   * @generated from field: bytes public_key = 2;
+   */
+  publicKey: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.GetServerKeyResponse.
+ * Use `create(GetServerKeyResponseSchema)` to create a new message.
+ */
+export const GetServerKeyResponseSchema: GenMessage<GetServerKeyResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 1);
 
 /**
  * @generated from message wicket.v1.SignedEnvelope
@@ -40,6 +75,20 @@ export type SignedEnvelope = Message<"wicket.v1.SignedEnvelope"> & {
    * @generated from field: bytes signature = 5;
    */
   signature: Uint8Array;
+
+  /**
+   * Normalized base URL of the server that must accept this envelope.
+   *
+   * @generated from field: string audience = 6;
+   */
+  audience: string;
+
+  /**
+   * Responses only: SHA-256 of the request's signed bytes.
+   *
+   * @generated from field: bytes request_hash = 7;
+   */
+  requestHash: Uint8Array;
 };
 
 /**
@@ -47,7 +96,7 @@ export type SignedEnvelope = Message<"wicket.v1.SignedEnvelope"> & {
  * Use `create(SignedEnvelopeSchema)` to create a new message.
  */
 export const SignedEnvelopeSchema: GenMessage<SignedEnvelope> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 0);
+  messageDesc(file_wicket_v1_peer, 2);
 
 /**
  * @generated from message wicket.v1.AcceptInviteRequest
@@ -89,7 +138,7 @@ export type AcceptInviteRequest = Message<"wicket.v1.AcceptInviteRequest"> & {
  * Use `create(AcceptInviteRequestSchema)` to create a new message.
  */
 export const AcceptInviteRequestSchema: GenMessage<AcceptInviteRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 1);
+  messageDesc(file_wicket_v1_peer, 3);
 
 /**
  * @generated from message wicket.v1.AcceptInviteResponse
@@ -126,7 +175,7 @@ export type AcceptInviteResponse = Message<"wicket.v1.AcceptInviteResponse"> & {
  * Use `create(AcceptInviteResponseSchema)` to create a new message.
  */
 export const AcceptInviteResponseSchema: GenMessage<AcceptInviteResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 2);
+  messageDesc(file_wicket_v1_peer, 4);
 
 /**
  * @generated from message wicket.v1.DeliverMessageRequest
@@ -158,7 +207,7 @@ export type DeliverMessageRequest = Message<"wicket.v1.DeliverMessageRequest"> &
  * Use `create(DeliverMessageRequestSchema)` to create a new message.
  */
 export const DeliverMessageRequestSchema: GenMessage<DeliverMessageRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 3);
+  messageDesc(file_wicket_v1_peer, 5);
 
 /**
  * @generated from message wicket.v1.DeliverMessageResponse
@@ -180,7 +229,7 @@ export type DeliverMessageResponse = Message<"wicket.v1.DeliverMessageResponse">
  * Use `create(DeliverMessageResponseSchema)` to create a new message.
  */
 export const DeliverMessageResponseSchema: GenMessage<DeliverMessageResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 4);
+  messageDesc(file_wicket_v1_peer, 6);
 
 /**
  * @generated from service wicket.v1.PeerService
@@ -201,6 +250,16 @@ export const PeerService: GenService<{
     methodKind: "unary";
     input: typeof SignedEnvelopeSchema;
     output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * Unauthenticated. Returns this server's active public key.
+   *
+   * @generated from rpc wicket.v1.PeerService.GetServerKey
+   */
+  getServerKey: {
+    methodKind: "unary";
+    input: typeof GetServerKeyRequestSchema;
+    output: typeof GetServerKeyResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_wicket_v1_peer, 0);

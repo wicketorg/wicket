@@ -2,6 +2,7 @@ package events_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	wicketv1 "github.com/wicketchat/wicket/gen/wicket/v1"
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketchat/wicket/internal/auth"
 	"github.com/wicketchat/wicket/internal/events"
 	"github.com/wicketchat/wicket/internal/store"
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
@@ -81,7 +83,10 @@ func (l *pipeListener) DialContext(ctx context.Context, _, _ string) (net.Conn, 
 	}
 }
 
-func newTestEventServer(t *testing.T) (*store.Store, *events.Broker, wicketv1connect.ClientServiceClient) {
+func newTestEventServer(
+	t *testing.T,
+	interceptors ...func(*store.Store) connect.Interceptor,
+) (*store.Store, *events.Broker, wicketv1connect.ClientServiceClient) {
 	t.Helper()
 
 	broker := events.NewBroker()
@@ -98,9 +103,15 @@ func newTestEventServer(t *testing.T) (*store.Store, *events.Broker, wicketv1con
 	if err != nil {
 		t.Fatalf("events.NewService: %v", err)
 	}
+	events.SetRecheckTick(svc, 10*time.Millisecond)
+
+	opts := make([]connect.HandlerOption, 0, len(interceptors))
+	for _, newInterceptor := range interceptors {
+		opts = append(opts, connect.WithInterceptors(newInterceptor(st)))
+	}
 
 	mux := http.NewServeMux()
-	path, handler := wicketv1connect.NewClientServiceHandler(&streamOnlyClientHandler{svc: svc})
+	path, handler := wicketv1connect.NewClientServiceHandler(&streamOnlyClientHandler{svc: svc}, opts...)
 	mux.Handle(path, handler)
 
 	pl := newPipeListener()
@@ -529,4 +540,66 @@ func TestSubscribeEventsNegativeCursorInvalidArgument(t *testing.T) {
 		t.Fatalf("error code = %v, want %v (err: %v)", got, connect.CodeInvalidArgument, stream.Err())
 	}
 	_ = stream.Close()
+}
+
+func TestSubscribeEventsEndsWhenSessionDeleted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	st, broker, client := newTestEventServer(t, func(st *store.Store) connect.Interceptor {
+		authSvc, err := auth.NewService(st, auth.Config{PublicURL: "http://wicket.local"})
+		if err != nil {
+			t.Fatalf("auth.NewService: %v", err)
+		}
+		return authSvc.SessionInterceptor()
+	})
+
+	const token = "test-session-token"
+	tokenHash := sha256.Sum256([]byte(token))
+	nowMs := time.Now().UnixMilli()
+	if _, err := st.Writer().InsertSession(ctx, sqlcgen.InsertSessionParams{
+		TokenHash:  tokenHash[:],
+		CreatedAt:  nowMs,
+		ExpiresAt:  nowMs + time.Hour.Milliseconds(),
+		LastSeenAt: nowMs,
+	}); err != nil {
+		t.Fatalf("InsertSession: %v", err)
+	}
+
+	req := connect.NewRequest(&wicketv1.SubscribeEventsRequest{})
+	req.Header().Set("Cookie", "wicket_session="+token)
+	stream, err := client.SubscribeEvents(ctx, req)
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	errCh := make(chan error, 1)
+	go func() {
+		for stream.Receive() {
+		}
+		errCh <- stream.Err()
+	}()
+
+	waitForSubscriberCount(t, broker, 1)
+
+	// The stream stays open over several re-check ticks while the session is valid.
+	select {
+	case err := <-errCh:
+		t.Fatalf("stream ended with a valid session: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if err := st.Writer().DeleteSessionByTokenHash(ctx, tokenHash[:]); err != nil {
+		t.Fatalf("DeleteSessionByTokenHash: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("expected Unauthenticated, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not end after the session was deleted")
+	}
 }

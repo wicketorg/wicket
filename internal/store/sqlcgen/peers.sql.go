@@ -45,21 +45,6 @@ func (q *Queries) DeletePeerKeysByPeerID(ctx context.Context, peerID int64) erro
 	return err
 }
 
-const deletePeerKeysExceptKeyID = `-- name: DeletePeerKeysExceptKeyID :exec
-DELETE FROM peer_keys
-WHERE peer_id = ? AND key_id != ?
-`
-
-type DeletePeerKeysExceptKeyIDParams struct {
-	PeerID int64
-	KeyID  string
-}
-
-func (q *Queries) DeletePeerKeysExceptKeyID(ctx context.Context, arg DeletePeerKeysExceptKeyIDParams) error {
-	_, err := q.db.ExecContext(ctx, deletePeerKeysExceptKeyID, arg.PeerID, arg.KeyID)
-	return err
-}
-
 const getPeerByBaseURL = `-- name: GetPeerByBaseURL :one
 SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at
 FROM peers

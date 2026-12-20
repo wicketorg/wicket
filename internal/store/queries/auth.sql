@@ -56,6 +56,10 @@ WHERE token_hash = ?;
 -- name: DeleteAllSessions :exec
 DELETE FROM sessions;
 
+-- name: DeleteOtherSessions :exec
+DELETE FROM sessions
+WHERE id != ?;
+
 -- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions
 WHERE expires_at <= ?;

@@ -22,6 +22,7 @@ import {
 } from "./gen/wicket/v1/auth_pb";
 import {
   ApiProvider,
+  type AuthClient,
   createAppQueryClient,
   createWicketClients,
   queryKeys,
@@ -121,9 +122,26 @@ type AppEventStreamOptions = Pick<
   "initialRetryDelayMs" | "maxRetryDelayMs" | "wait"
 >;
 
-function handleUnauthenticated(qc: QueryClient): void {
+// Returns true when the server still accepts the session cookie, for example
+// after a step-up login replaced the session that an open stream used.
+async function handleUnauthenticated(
+  qc: QueryClient,
+  auth: AuthClient,
+): Promise<boolean> {
   const prev = qc.getQueryData<GetAuthStatusResponse>(queryKeys.authStatus);
-  if (prev?.authenticated) {
+  if (!prev?.authenticated) {
+    return false;
+  }
+  try {
+    const status = await qc.fetchQuery({
+      queryKey: queryKeys.authStatus,
+      queryFn: () => auth.getAuthStatus({}),
+      staleTime: 0,
+    });
+    if (status.authenticated) {
+      return true;
+    }
+  } catch {
     qc.setQueryData(
       queryKeys.authStatus,
       create(GetAuthStatusResponseSchema, {
@@ -132,11 +150,11 @@ function handleUnauthenticated(qc: QueryClient): void {
         authenticated: false,
       }),
     );
-    qc.removeQueries({
-      predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
-    });
-    void qc.invalidateQueries({ queryKey: queryKeys.authStatus });
   }
+  qc.removeQueries({
+    predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
+  });
+  return false;
 }
 
 function AuthenticatedApp({
@@ -145,9 +163,11 @@ function AuthenticatedApp({
   eventStreamOptions?: AppEventStreamOptions;
 }) {
   const queryClient = useQueryClient();
-  const onUnauthenticated = useCallback(() => {
-    handleUnauthenticated(queryClient);
-  }, [queryClient]);
+  const { auth } = useWicketClients();
+  const onUnauthenticated = useCallback(
+    () => handleUnauthenticated(queryClient, auth),
+    [queryClient, auth],
+  );
 
   useEventStream({
     enabled: true,
@@ -260,7 +280,7 @@ export function WicketApp({
       return providedQueryClient;
     }
     const qc: QueryClient = createAppQueryClient(() => {
-      handleUnauthenticated(qc);
+      void handleUnauthenticated(qc, clients.auth);
     });
     return qc;
   });

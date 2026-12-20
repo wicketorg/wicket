@@ -31,6 +31,8 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
+      // An external register script; "inline" would break the CSP.
+      injectRegister: "script",
       includeAssets: [
         "icon.svg",
         "pwa-192x192.png",

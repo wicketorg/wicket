@@ -93,8 +93,12 @@ func (s *Service) ListPasskeys(
 // additional passkey for the owner, excluding existing credential IDs.
 func (s *Service) BeginAddPasskey(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.BeginAddPasskeyRequest],
+	req *connect.Request[wicketv1.BeginAddPasskeyRequest],
 ) (*connect.Response[wicketv1.BeginAddPasskeyResponse], error) {
+	if _, err := s.requireStepUp(ctx, req.Header()); err != nil {
+		return nil, err
+	}
+
 	user, err := s.loadOwnerUser(ctx)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
@@ -119,13 +123,13 @@ func (s *Service) BeginAddPasskey(
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal creation options: %w", err))
 	}
 
-	challengeID, err := s.challenges.put(challengeEntry{
+	challengeID, err := s.challenges.put(ctx, challengeEntry{
 		kind:        challengeAddPasskey,
 		sessionData: sessionData,
 		displayName: user.displayName,
 	})
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("store add-passkey challenge: %w", err))
+		return nil, err
 	}
 
 	return connect.NewResponse(&wicketv1.BeginAddPasskeyResponse{
@@ -134,12 +138,17 @@ func (s *Service) BeginAddPasskey(
 	}), nil
 }
 
-// FinishAddPasskey verifies the WebAuthn registration response and stores the
-// newly added passkey.
+// FinishAddPasskey verifies the WebAuthn registration response, stores the
+// newly added passkey, and deletes all other sessions.
 func (s *Service) FinishAddPasskey(
 	ctx context.Context,
 	req *connect.Request[wicketv1.FinishAddPasskeyRequest],
 ) (*connect.Response[wicketv1.FinishAddPasskeyResponse], error) {
+	sessionID, err := s.requireStepUp(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+
 	challengeID := strings.TrimSpace(req.Msg.GetChallengeId())
 	if challengeID == "" || len(req.Msg.GetCredentialJson()) == 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("challenge_id and credential_json are required"))
@@ -190,6 +199,9 @@ func (s *Service) FinishAddPasskey(
 		if insertErr != nil {
 			return fmt.Errorf("insert passkey: %w", insertErr)
 		}
+		if delErr := q.DeleteOtherSessions(ctx, sessionID); delErr != nil {
+			return fmt.Errorf("delete other sessions: %w", delErr)
+		}
 		return nil
 	})
 	if err != nil {
@@ -205,17 +217,22 @@ func (s *Service) FinishAddPasskey(
 }
 
 // DeletePasskey atomically deletes a passkey by public ID, refusing deletion
-// when it is the last remaining passkey.
+// when it is the last remaining passkey, and deletes all other sessions.
 func (s *Service) DeletePasskey(
 	ctx context.Context,
 	req *connect.Request[wicketv1.DeletePasskeyRequest],
 ) (*connect.Response[wicketv1.DeletePasskeyResponse], error) {
+	sessionID, err := s.requireStepUp(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+
 	id := strings.TrimSpace(req.Msg.GetId())
 	if id == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("passkey id is required"))
 	}
 
-	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		if _, lookupErr := q.GetPasskeyByPublicID(ctx, id); lookupErr != nil {
 			if errors.Is(lookupErr, sql.ErrNoRows) {
 				return connect.NewError(connect.CodeNotFound, errors.New("passkey not found"))
@@ -238,6 +255,9 @@ func (s *Service) DeletePasskey(
 		if rows == 0 {
 			return connect.NewError(connect.CodeNotFound, errors.New("passkey not found"))
 		}
+		if delErr := q.DeleteOtherSessions(ctx, sessionID); delErr != nil {
+			return fmt.Errorf("delete other sessions: %w", delErr)
+		}
 		return nil
 	})
 	if err != nil {
@@ -248,6 +268,21 @@ func (s *Service) DeletePasskey(
 	}
 
 	return connect.NewResponse(&wicketv1.DeletePasskeyResponse{}), nil
+}
+
+// SignOutEverywhere deletes all sessions except the caller's.
+func (s *Service) SignOutEverywhere(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SignOutEverywhereRequest],
+) (*connect.Response[wicketv1.SignOutEverywhereResponse], error) {
+	sessionID, err := s.requireStepUp(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	if err = s.store.Writer().DeleteOtherSessions(ctx, sessionID); err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("delete other sessions: %w", err))
+	}
+	return connect.NewResponse(&wicketv1.SignOutEverywhereResponse{}), nil
 }
 
 func passkeyToProto(row sqlcgen.Passkey) *wicketv1.Passkey {

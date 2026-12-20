@@ -9,6 +9,8 @@ service ClientService {
   rpc BeginAddPasskey(BeginAddPasskeyRequest) returns (BeginAddPasskeyResponse);
   rpc FinishAddPasskey(FinishAddPasskeyRequest) returns (FinishAddPasskeyResponse);
   rpc DeletePasskey(DeletePasskeyRequest) returns (DeletePasskeyResponse);
+  // Step-up required. Deletes all other sessions; the caller stays signed in.
+  rpc SignOutEverywhere(SignOutEverywhereRequest) returns (SignOutEverywhereResponse);
   rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
   rpc ListInvites(ListInvitesRequest) returns (ListInvitesResponse);
   rpc RevokeInvite(RevokeInviteRequest) returns (RevokeInviteResponse);
@@ -122,6 +124,10 @@ message DeletePasskeyRequest {
 }
 
 message DeletePasskeyResponse {}
+
+message SignOutEverywhereRequest {}
+
+message SignOutEverywhereResponse {}
 
 message CreateInviteRequest {
   string label = 1;

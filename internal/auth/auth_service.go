@@ -129,7 +129,7 @@ func (s *Service) BeginSetup(
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal creation options: %w", err))
 	}
 
-	challengeID, err := s.challenges.put(challengeEntry{
+	challengeID, err := s.challenges.put(ctx, challengeEntry{
 		kind:        challengeSetup,
 		sessionData: sessionData,
 		authTokenID: authToken.ID,
@@ -137,7 +137,7 @@ func (s *Service) BeginSetup(
 		displayName: displayName,
 	})
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("store setup challenge: %w", err))
+		return nil, err
 	}
 
 	return connect.NewResponse(&wicketv1.BeginSetupResponse{
@@ -301,12 +301,12 @@ func (s *Service) BeginLogin(
 		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("marshal request options: %w", err))
 	}
 
-	challengeID, err := s.challenges.put(challengeEntry{
+	challengeID, err := s.challenges.put(ctx, challengeEntry{
 		kind:        challengeLogin,
 		sessionData: sessionData,
 	})
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("store login challenge: %w", err))
+		return nil, err
 	}
 
 	return connect.NewResponse(&wicketv1.BeginLoginResponse{
@@ -370,6 +370,12 @@ func (s *Service) FinishLogin(
 
 	var displayName string
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if oldToken, ok := s.extractSessionToken(req.Header()); ok {
+			if delErr := q.DeleteSessionByTokenHash(ctx, hashToken(oldToken)); delErr != nil {
+				return fmt.Errorf("delete old session: %w", delErr)
+			}
+		}
+
 		pk, pkErr := q.GetPasskeyByCredentialID(ctx, cred.ID)
 		if pkErr != nil {
 			if errors.Is(pkErr, sql.ErrNoRows) {

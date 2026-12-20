@@ -39,12 +39,17 @@ const (
 	// PeerServiceDeliverMessageProcedure is the fully-qualified name of the PeerService's
 	// DeliverMessage RPC.
 	PeerServiceDeliverMessageProcedure = "/wicket.v1.PeerService/DeliverMessage"
+	// PeerServiceGetServerKeyProcedure is the fully-qualified name of the PeerService's GetServerKey
+	// RPC.
+	PeerServiceGetServerKeyProcedure = "/wicket.v1.PeerService/GetServerKey"
 )
 
 // PeerServiceClient is a client for the wicket.v1.PeerService service.
 type PeerServiceClient interface {
 	AcceptInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
 	DeliverMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
+	// Unauthenticated. Returns this server's active public key.
+	GetServerKey(context.Context, *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error)
 }
 
 // NewPeerServiceClient constructs a client for the wicket.v1.PeerService service. By default, it
@@ -70,6 +75,12 @@ func NewPeerServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(peerServiceMethods.ByName("DeliverMessage")),
 			connect.WithClientOptions(opts...),
 		),
+		getServerKey: connect.NewClient[v1.GetServerKeyRequest, v1.GetServerKeyResponse](
+			httpClient,
+			baseURL+PeerServiceGetServerKeyProcedure,
+			connect.WithSchema(peerServiceMethods.ByName("GetServerKey")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -77,6 +88,7 @@ func NewPeerServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 type peerServiceClient struct {
 	acceptInvite   *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
 	deliverMessage *connect.Client[v1.SignedEnvelope, v1.SignedEnvelope]
+	getServerKey   *connect.Client[v1.GetServerKeyRequest, v1.GetServerKeyResponse]
 }
 
 // AcceptInvite calls wicket.v1.PeerService.AcceptInvite.
@@ -89,10 +101,17 @@ func (c *peerServiceClient) DeliverMessage(ctx context.Context, req *connect.Req
 	return c.deliverMessage.CallUnary(ctx, req)
 }
 
+// GetServerKey calls wicket.v1.PeerService.GetServerKey.
+func (c *peerServiceClient) GetServerKey(ctx context.Context, req *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error) {
+	return c.getServerKey.CallUnary(ctx, req)
+}
+
 // PeerServiceHandler is an implementation of the wicket.v1.PeerService service.
 type PeerServiceHandler interface {
 	AcceptInvite(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
 	DeliverMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error)
+	// Unauthenticated. Returns this server's active public key.
+	GetServerKey(context.Context, *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error)
 }
 
 // NewPeerServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -114,12 +133,20 @@ func NewPeerServiceHandler(svc PeerServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(peerServiceMethods.ByName("DeliverMessage")),
 		connect.WithHandlerOptions(opts...),
 	)
+	peerServiceGetServerKeyHandler := connect.NewUnaryHandler(
+		PeerServiceGetServerKeyProcedure,
+		svc.GetServerKey,
+		connect.WithSchema(peerServiceMethods.ByName("GetServerKey")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/wicket.v1.PeerService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case PeerServiceAcceptInviteProcedure:
 			peerServiceAcceptInviteHandler.ServeHTTP(w, r)
 		case PeerServiceDeliverMessageProcedure:
 			peerServiceDeliverMessageHandler.ServeHTTP(w, r)
+		case PeerServiceGetServerKeyProcedure:
+			peerServiceGetServerKeyHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -135,4 +162,8 @@ func (UnimplementedPeerServiceHandler) AcceptInvite(context.Context, *connect.Re
 
 func (UnimplementedPeerServiceHandler) DeliverMessage(context.Context, *connect.Request[v1.SignedEnvelope]) (*connect.Response[v1.SignedEnvelope], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.DeliverMessage is not implemented"))
+}
+
+func (UnimplementedPeerServiceHandler) GetServerKey(context.Context, *connect.Request[v1.GetServerKeyRequest]) (*connect.Response[v1.GetServerKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.PeerService.GetServerKey is not implemented"))
 }

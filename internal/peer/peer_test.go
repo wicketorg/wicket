@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -159,24 +160,52 @@ func (c *testClock) Advance(d time.Duration) {
 }
 
 type peerInstance struct {
-	name   string
-	store  *store.Store
-	broker *recordingBroker
-	svc    *peer.Service
-	key    sqlcgen.ServerKey
-	server *httptest.Server
+	name    string
+	store   *store.Store
+	broker  *recordingBroker
+	svc     *peer.Service
+	key     sqlcgen.ServerKey
+	server  *httptest.Server
+	adapter *peerHandlerAdapter
 }
 
 type peerHandlerAdapter struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
 	svc *peer.Service
+
+	// servedSuiteID replaces the suite_id that GetServerKey returns, if set.
+	servedSuiteID string
+
+	// requestHash replaces the request_hash of AcceptInvite responses, if set.
+	requestHash []byte
+
+	// audience replaces the audience of AcceptInvite responses, if set.
+	audience string
 }
 
 func (a *peerHandlerAdapter) AcceptInvite(
 	ctx context.Context,
 	req *connect.Request[wicketv1.SignedEnvelope],
 ) (*connect.Response[wicketv1.SignedEnvelope], error) {
-	return a.svc.AcceptInvite(ctx, req)
+	resp, err := a.svc.AcceptInvite(ctx, req)
+	if err == nil && a.requestHash != nil {
+		resp.Msg.RequestHash = a.requestHash
+	}
+	if err == nil && a.audience != "" {
+		resp.Msg.Audience = a.audience
+	}
+	return resp, err
+}
+
+func (a *peerHandlerAdapter) GetServerKey(
+	ctx context.Context,
+	req *connect.Request[wicketv1.GetServerKeyRequest],
+) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	resp, err := a.svc.GetServerKey(ctx, req)
+	if err == nil && a.servedSuiteID != "" {
+		resp.Msg.SuiteId = a.servedSuiteID
+	}
+	return resp, err
 }
 
 func newPeerInstance(t *testing.T, name string, port int, clock *testClock, netw *pipeNetwork) *peerInstance {
@@ -232,17 +261,19 @@ func newPeerInstance(t *testing.T, name string, port int, clock *testClock, netw
 	}
 
 	mux := http.NewServeMux()
-	path, peerHandler := peerclient.NewPeerServiceHandler(&peerHandlerAdapter{svc: svc})
+	adapter := &peerHandlerAdapter{svc: svc}
+	path, peerHandler := peerclient.NewPeerServiceHandler(adapter)
 	mux.Handle(path, peerHandler)
 	handler = mux
 
 	return &peerInstance{
-		name:   name,
-		store:  st,
-		broker: broker,
-		svc:    svc,
-		key:    key,
-		server: ts,
+		name:    name,
+		store:   st,
+		broker:  broker,
+		svc:     svc,
+		key:     key,
+		server:  ts,
+		adapter: adapter,
 	}
 }
 
@@ -601,6 +632,8 @@ func TestInviteFailureCases(t *testing.T) {
 		bob.key.SuiteID,
 		bob.key.KeyID,
 		bob.key.PrivateKey,
+		alice.server.URL,
+		nil,
 		&wicketv1.AcceptInviteRequest{
 			Token:       "some-token",
 			BaseUrl:     bob.server.URL,
@@ -644,74 +677,289 @@ func assertLastEventIsContactAdded(t *testing.T, inst *peerInstance, wantContact
 	}
 }
 
-func TestRelinkWithRotatedKeyPrunesStalePeerKeys(t *testing.T) {
-	t.Parallel()
+const (
+	msgContactKeyChanged   = "contact key changed; remove the contact and link again"
+	msgContactAtOtherURL   = "already a contact at another URL"
+	msgServerKeyUnverified = "could not verify the contact's server key"
+)
 
-	clock := newTestClock()
-	netw := newPipeNetwork()
-	alice := newPeerInstance(t, "Alice", 20021, clock, netw)
-	bob := newPeerInstance(t, "Bob", 20022, clock, netw)
-
-	oldBobKeyID := bob.key.KeyID
-
-	// Initial link.
-	inv1, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+// setActiveKey makes inst use the given key pair as its active server key.
+func setActiveKey(t *testing.T, inst *peerInstance, clock *testClock, pub, priv []byte) {
+	t.Helper()
+	key, err := inst.store.Writer().InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
+		SuiteID:    peercrypto.SuiteIDMLDSA65Ed25519V1,
+		KeyID:      peercrypto.KeyID(pub),
+		PublicKey:  pub,
+		PrivateKey: priv,
+		IsActive:   1,
+		CreatedAt:  clock.Now().UnixMilli(),
+	})
 	if err != nil {
-		t.Fatalf("Alice.CreateInvite #1: %v", err)
+		t.Fatalf("%s InsertServerKey: %v", inst.name, err)
 	}
-	if _, redeemErr := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: inv1.Msg.GetInviteUrl(),
-	})); redeemErr != nil {
-		t.Fatalf("Bob.RedeemInvite #1: %v", redeemErr)
-	}
+	inst.key = key
+}
 
-	// Rotate Bob's active server key.
+func rotateKey(t *testing.T, inst *peerInstance, clock *testClock) {
+	t.Helper()
 	suite, err := peercrypto.DefaultRegistry().Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
 	if err != nil {
 		t.Fatalf("Get suite: %v", err)
 	}
-	newPub, newPriv, err := suite.GenerateKey()
+	pub, priv, err := suite.GenerateKey()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
-	newBobKeyID := peercrypto.KeyID(newPub)
-	if _, insertErr := bob.store.Writer().InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
-		SuiteID:    suite.ID(),
-		KeyID:      newBobKeyID,
-		PublicKey:  newPub,
-		PrivateKey: newPriv,
-		IsActive:   1,
-		CreatedAt:  clock.Now().UnixMilli(),
-	}); insertErr != nil {
-		t.Fatalf("InsertServerKey: %v", insertErr)
+	setActiveKey(t, inst, clock, pub, priv)
+}
+
+func link(t *testing.T, host, joiner *peerInstance) error {
+	t.Helper()
+	inv, err := host.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	if err != nil {
+		t.Fatalf("%s.CreateInvite: %v", host.name, err)
+	}
+	_, err = joiner.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
+		Invite: inv.Msg.GetInviteUrl(),
+	}))
+	return err
+}
+
+func assertRefused(t *testing.T, err error, wantMsg string) {
+	t.Helper()
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("err code = %v (%v), want FailedPrecondition", connect.CodeOf(err), err)
+	}
+	if cErr, ok := errors.AsType[*connect.Error](err); !ok || cErr.Message() != wantMsg {
+		t.Fatalf("err = %v, want message %q", err, wantMsg)
+	}
+}
+
+func assertContactKeys(t *testing.T, inst *peerInstance, want ...string) {
+	t.Helper()
+	resp, err := inst.svc.ListContacts(t.Context(), connect.NewRequest(&wicketv1.ListContactsRequest{}))
+	if err != nil {
+		t.Fatalf("%s.ListContacts: %v", inst.name, err)
+	}
+	got := make([]string, 0, len(resp.Msg.GetContacts()))
+	for _, c := range resp.Msg.GetContacts() {
+		got = append(got, c.GetKeyId())
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s contact keys = %v, want %v", inst.name, got, want)
+	}
+}
+
+func TestAcceptInviteRefusesBaseURLThatServesAnotherKey(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20041, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20042, clock, netw)
+
+	inv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	if err != nil {
+		t.Fatalf("Alice.CreateInvite: %v", err)
+	}
+	parsed, err := peercrypto.ParseInvite(inv.Msg.GetInviteUrl())
+	if err != nil {
+		t.Fatalf("ParseInvite: %v", err)
 	}
 
-	// Re-link with rotated key.
-	inv2, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
+	// Mallory signs with her own key and claims Bob's URL.
+	suite, err := peercrypto.DefaultRegistry().Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
 	if err != nil {
-		t.Fatalf("Alice.CreateInvite #2: %v", err)
+		t.Fatalf("Get suite: %v", err)
 	}
-	if _, redeemErr := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
-		Invite: inv2.Msg.GetInviteUrl(),
-	})); redeemErr != nil {
-		t.Fatalf("Bob.RedeemInvite #2: %v", redeemErr)
+	pub, priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
+	signedReq, err := coder.SignMessage(
+		wicketv1connect.PeerServiceAcceptInviteProcedure,
+		peercrypto.DirectionRequest,
+		suite.ID(),
+		peercrypto.KeyID(pub),
+		priv,
+		alice.server.URL,
+		nil,
+		&wicketv1.AcceptInviteRequest{
+			Token:       parsed.Token,
+			BaseUrl:     bob.server.URL,
+			DisplayName: "Mallory",
+			SuiteId:     suite.ID(),
+			PublicKey:   pub,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage: %v", err)
 	}
 
-	// Alice must have pruned Bob's old key and pinned only the new key.
-	if _, lookupErr := alice.store.Reader().GetPeerKeyByKeyID(t.Context(), oldBobKeyID); !errors.Is(lookupErr, sql.ErrNoRows) {
-		t.Fatalf("expected old Bob key pruned on Alice, got err = %v", lookupErr)
+	_, err = alice.svc.AcceptInvite(t.Context(), connect.NewRequest(signedReq))
+	assertRefused(t, err, msgServerKeyUnverified)
+	assertContactKeys(t, alice)
+
+	// The invite is not consumed, so Bob can still use it.
+	if _, err := bob.svc.RedeemInvite(t.Context(), connect.NewRequest(&wicketv1.RedeemInviteRequest{
+		Invite: inv.Msg.GetInviteUrl(),
+	})); err != nil {
+		t.Fatalf("Bob.RedeemInvite: %v", err)
 	}
-	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+	assertContactKeys(t, alice, bob.key.KeyID)
+}
+
+func TestAcceptInviteRefusesOtherAudience(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20081, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20082, clock, netw)
+
+	inv, err := alice.svc.CreateInvite(t.Context(), connect.NewRequest(&wicketv1.CreateInviteRequest{}))
 	if err != nil {
-		t.Fatalf("GetPeerByBaseURL: %v", err)
+		t.Fatalf("Alice.CreateInvite: %v", err)
 	}
-	keys, err := alice.store.Reader().ListPeerKeysByPeerID(t.Context(), bobPeer.ID)
+	parsed, err := peercrypto.ParseInvite(inv.Msg.GetInviteUrl())
 	if err != nil {
-		t.Fatalf("ListPeerKeysByPeerID: %v", err)
+		t.Fatalf("ParseInvite: %v", err)
 	}
-	if len(keys) != 1 || keys[0].KeyID != newBobKeyID {
-		t.Fatalf("Alice's peer_keys for Bob = %+v, want single key %q", keys, newBobKeyID)
+
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
+	signedReq, err := coder.SignMessage(
+		wicketv1connect.PeerServiceAcceptInviteProcedure,
+		peercrypto.DirectionRequest,
+		bob.key.SuiteID,
+		bob.key.KeyID,
+		bob.key.PrivateKey,
+		"https://carol.example.com",
+		nil,
+		&wicketv1.AcceptInviteRequest{
+			Token:       parsed.Token,
+			BaseUrl:     bob.server.URL,
+			DisplayName: "Bob",
+			SuiteId:     bob.key.SuiteID,
+			PublicKey:   bob.key.PublicKey,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage: %v", err)
 	}
+	_, err = alice.svc.AcceptInvite(t.Context(), connect.NewRequest(signedReq))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("AcceptInvite(other audience) code = %v (%v), want PermissionDenied", connect.CodeOf(err), err)
+	}
+	assertContactKeys(t, alice)
+}
+
+func TestRedeemInviteRefusesResponseForAnotherRequest(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		tamper func(a *peerHandlerAdapter)
+	}{
+		{"wrong request_hash", func(a *peerHandlerAdapter) { a.requestHash = make([]byte, sha256.Size) }},
+		{"wrong audience", func(a *peerHandlerAdapter) { a.audience = "https://carol.example.com" }},
+	}
+	for idx, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			clock := newTestClock()
+			netw := newPipeNetwork()
+			alice := newPeerInstance(t, "Alice", 20091+idx*10, clock, netw)
+			bob := newPeerInstance(t, "Bob", 20092+idx*10, clock, netw)
+
+			tc.tamper(alice.adapter)
+			err := link(t, alice, bob)
+			if connect.CodeOf(err) != connect.CodePermissionDenied {
+				t.Fatalf("RedeemInvite code = %v (%v), want PermissionDenied", connect.CodeOf(err), err)
+			}
+			const want = "the remote server's response does not match this invite request; ask for a new invite"
+			if cErr, ok := errors.AsType[*connect.Error](err); !ok || cErr.Message() != want {
+				t.Fatalf("RedeemInvite err = %v, want message %q", err, want)
+			}
+			assertContactKeys(t, bob)
+		})
+	}
+}
+
+func TestRedeemInviteShowsServerKeyRefusal(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20071, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20072, clock, netw)
+
+	// Bob serves his key with another suite_id, so Alice cannot verify it.
+	bob.adapter.servedSuiteID = "other-suite"
+	assertRefused(t, link(t, alice, bob), msgServerKeyUnverified)
+	assertContactKeys(t, alice)
+	assertContactKeys(t, bob)
+}
+
+func TestInviteRefusesKeyChangeForKnownURL(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20051, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20052, clock, netw)
+
+	if err := link(t, alice, bob); err != nil {
+		t.Fatalf("initial link: %v", err)
+	}
+	aliceKeyID, bobKeyID := alice.key.KeyID, bob.key.KeyID
+
+	// Host side: Alice refuses Bob's new key; Bob's owner sees the text.
+	rotateKey(t, bob, clock)
+	assertRefused(t, link(t, alice, bob), msgContactKeyChanged)
+
+	// Joiner side: Bob refuses Alice's new key before he calls Alice.
+	rotateKey(t, alice, clock)
+	assertRefused(t, link(t, alice, bob), msgContactKeyChanged)
+
+	// Neither refusal used up its invite.
+	pending, err := alice.svc.ListInvites(t.Context(), connect.NewRequest(&wicketv1.ListInvitesRequest{}))
+	if err != nil {
+		t.Fatalf("Alice.ListInvites: %v", err)
+	}
+	if len(pending.Msg.GetInvites()) != 2 {
+		t.Fatalf("pending invites = %d, want 2", len(pending.Msg.GetInvites()))
+	}
+
+	assertContactKeys(t, alice, bobKeyID)
+	assertContactKeys(t, bob, aliceKeyID)
+}
+
+func TestInviteRefusesKnownKeyAtAnotherURL(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20061, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20062, clock, netw)
+	clone := newPeerInstance(t, "Clone", 20063, clock, netw)
+
+	if err := link(t, alice, bob); err != nil {
+		t.Fatalf("initial link: %v", err)
+	}
+
+	// Host side: the clone serves Bob's key at another URL and asks Alice to link.
+	setActiveKey(t, clone, clock, bob.key.PublicKey, bob.key.PrivateKey)
+	assertRefused(t, link(t, alice, clone), msgContactAtOtherURL)
+	assertContactKeys(t, alice, bob.key.KeyID)
+
+	// Joiner side: the clone serves Alice's key at another URL and invites Bob.
+	setActiveKey(t, clone, clock, alice.key.PublicKey, alice.key.PrivateKey)
+	assertRefused(t, link(t, clone, bob), msgContactAtOtherURL)
+	assertContactKeys(t, bob, alice.key.KeyID)
 }
 
 func TestConcurrentInviteRedemption(t *testing.T) {

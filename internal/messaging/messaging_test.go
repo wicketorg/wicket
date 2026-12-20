@@ -182,6 +182,13 @@ func (m *peerServiceMux) AcceptInvite(
 	return m.peerSvc.AcceptInvite(ctx, req)
 }
 
+func (m *peerServiceMux) GetServerKey(
+	ctx context.Context,
+	req *connect.Request[wicketv1.GetServerKeyRequest],
+) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	return m.peerSvc.GetServerKey(ctx, req)
+}
+
 func (m *peerServiceMux) DeliverMessage(
 	ctx context.Context,
 	req *connect.Request[wicketv1.SignedEnvelope],
@@ -278,6 +285,7 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	}
 	worker, err := messaging.NewOutboxWorker(st, messaging.OutboxConfig{
 		PeerClient:     pc,
+		IsOwnAudience:  peerSvc.IsOwnAudience,
 		MaxWorkers:     opt.maxWorkers,
 		MaxRetryWindow: opt.maxRetryWindow,
 		PollInterval:   pollInterval,
@@ -289,8 +297,9 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	}
 
 	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Waker: worker,
-		Now:   clock.Now,
+		Waker:         worker,
+		IsOwnAudience: peerSvc.IsOwnAudience,
+		Now:           clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("messaging.NewService for %s: %v", name, err)
@@ -654,6 +663,8 @@ func TestBodyCapAndValidation(t *testing.T) {
 		alice.key.SuiteID,
 		alice.key.KeyID,
 		alice.key.PrivateKey,
+		bob.server.URL,
+		nil,
 		&wicketv1.DeliverMessageRequest{
 			MessageId:    "oversized-msg-id",
 			ContentType:  messaging.ContentTypeTextPlain,
@@ -686,6 +697,7 @@ func TestDeliverMessageRejectsUnknownKeyBeforePayloadParse(t *testing.T) {
 		SuiteId:       peercrypto.SuiteIDMLDSA65Ed25519V1,
 		KeyId:         "unknown-key-id-never-registered",
 		TimestampUnix: clock.Now().Unix(),
+		Audience:      bob.server.URL,
 		Payload:       garbagePayload,
 		Signature:     []byte("not-a-real-signature"),
 	}))
@@ -701,6 +713,8 @@ func TestDeliverMessageRejectsUnknownKeyBeforePayloadParse(t *testing.T) {
 		alice.key.SuiteID,
 		alice.key.KeyID,
 		alice.key.PrivateKey,
+		bob.server.URL,
+		nil,
 		garbagePayload,
 	)
 	if signErr != nil {
@@ -727,6 +741,50 @@ func TestDeliverMessageRejectsUnknownKeyBeforePayloadParse(t *testing.T) {
 	}
 }
 
+func TestDeliverMessageRefusesOtherAudience(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+
+	alice := newTestNode(t, "Alice", 20501, clock, netw)
+	bob := newTestNode(t, "Bob", 20502, clock, netw)
+	_, bobAliceConv := linkNodes(t, alice, bob)
+
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
+	signedReq, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverMessageProcedure,
+		peercrypto.DirectionRequest,
+		alice.key.SuiteID,
+		alice.key.KeyID,
+		alice.key.PrivateKey,
+		"https://carol.example.com",
+		nil,
+		&wicketv1.DeliverMessageRequest{
+			MessageId:    "other-audience-msg",
+			ContentType:  messaging.ContentTypeTextPlain,
+			Body:         "for Carol",
+			SentAtUnixMs: clock.Now().UnixMilli(),
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage: %v", err)
+	}
+	if _, err = bob.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(signedReq)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("DeliverMessage(other audience) code = %v (%v), want PermissionDenied", connect.CodeOf(err), err)
+	}
+	listResp, err := bob.msgSvc.ListMessages(t.Context(), connect.NewRequest(&wicketv1.ListMessagesRequest{
+		ConversationId: bobAliceConv,
+		Limit:          10,
+	}))
+	if err != nil {
+		t.Fatalf("Bob ListMessages: %v", err)
+	}
+	if n := len(listResp.Msg.GetMessages()); n != 0 {
+		t.Fatalf("Bob stored %d messages, want 0", n)
+	}
+}
+
 func TestDeliverMessageDeduplication(t *testing.T) {
 	t.Parallel()
 
@@ -744,6 +802,8 @@ func TestDeliverMessageDeduplication(t *testing.T) {
 		alice.key.SuiteID,
 		alice.key.KeyID,
 		alice.key.PrivateKey,
+		bob.server.URL,
+		nil,
 		&wicketv1.DeliverMessageRequest{
 			MessageId:    "dup-msg-001",
 			ContentType:  messaging.ContentTypeTextPlain,
@@ -829,6 +889,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 	cases := []struct {
 		name      string
 		setupFail func(t *testing.T, alice, bob *testNode, attempts *atomic.Int32)
+		wantError string
 	}{
 		{
 			name: "removed_contact_unauthenticated",
@@ -879,6 +940,42 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 				})
 			},
 		},
+		{
+			name: "wrong_request_hash",
+			setupFail: func(_ *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
+				bob.peerMux.SetDeliverHook(func(
+					ctx context.Context,
+					req *connect.Request[wicketv1.SignedEnvelope],
+					next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
+				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					attempts.Add(1)
+					resp, err := next(ctx, req)
+					if err == nil {
+						resp.Msg.RequestHash[0] ^= 0xff
+					}
+					return resp, err
+				})
+			},
+			wantError: "peer response does not match the delivery request",
+		},
+		{
+			name: "wrong_response_audience",
+			setupFail: func(_ *testing.T, _ *testNode, bob *testNode, attempts *atomic.Int32) {
+				bob.peerMux.SetDeliverHook(func(
+					ctx context.Context,
+					req *connect.Request[wicketv1.SignedEnvelope],
+					next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error),
+				) (*connect.Response[wicketv1.SignedEnvelope], error) {
+					attempts.Add(1)
+					resp, err := next(ctx, req)
+					if err == nil {
+						resp.Msg.Audience = "https://carol.example.com"
+					}
+					return resp, err
+				})
+			},
+			wantError: "peer response does not match the delivery request",
+		},
 	}
 
 	for idx, tc := range cases {
@@ -908,7 +1005,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 
 			waitFor(t, "message marked failed", func() bool {
 				m, getErr := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), msgID)
-				return getErr == nil && m.Status == "failed"
+				return getErr == nil && m.Status == "failed" && strings.Contains(m.ErrorMessage, tc.wantError)
 			})
 
 			if got := attempts.Load(); got != 1 {

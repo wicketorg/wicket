@@ -16,16 +16,8 @@
       content="#0C151B"
       media="(prefers-color-scheme: dark)"
     />
-    <script>
-      (() => {
-        try {
-          const t = localStorage.getItem("wicket-theme");
-          if (t === "light" || t === "dark") {
-            document.documentElement.dataset.theme = t;
-          }
-        } catch {}
-      })();
-    </script>
+    <!-- A file, not inline: a CSP script hash breaks on each edit. -->
+    <script src="/theme-init.js"></script>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/pwa-maskable-512x512.png" />
     <title>Wicket</title>

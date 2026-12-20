@@ -399,21 +399,27 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 		return func(k string) string { return m[k] }
 	}
 
+	const (
+		setupToken    = "env-setup-token-0123456789abcdef"
+		recoveryToken = "env-recovery-token-0123456789abc"
+	)
+
 	t.Run("env vars populate defaults and flags override env", func(t *testing.T) {
 		env := envMap(map[string]string{
 			"WICKET_DATA_DIR":            "/env/data",
 			"WICKET_LISTEN":              ":9090",
 			"WICKET_PUBLIC_URL":          "https://env.example.com/",
 			"WICKET_ALLOW_PRIVATE_PEERS": "true",
-			"WICKET_SETUP_TOKEN":         "env-setup",
-			"WICKET_RECOVERY_TOKEN":      "env-recovery",
+			"WICKET_SETUP_TOKEN":         setupToken,
+			"WICKET_RECOVERY_TOKEN":      recoveryToken,
+			"WICKET_CLIENT_IP_HEADER":    "Fly-Client-IP",
 		})
 
 		cfg, err := server.ParseServeConfig(nil, env, io.Discard)
 		if err != nil {
 			t.Fatalf("ParseServeConfig env: %v", err)
 		}
-		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != "env-setup" || cfg.RecoveryToken != "env-recovery" {
+		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != setupToken || cfg.RecoveryToken != recoveryToken || cfg.ClientIPHeader != "Fly-Client-IP" {
 			t.Fatalf("unexpected env cfg: %+v", cfg)
 		}
 
@@ -423,11 +429,12 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 			"--listen", "127.0.0.1:8443",
 			"--public-url", "https://flag.example.com:8443",
 			"--allow-private-peers=false",
+			"--client-ip-header", "X-Real-IP",
 		}, env, io.Discard)
 		if err != nil {
 			t.Fatalf("ParseServeConfig flags: %v", err)
 		}
-		if cfg2.DataDir != "/flag/data" || cfg2.Listen != "127.0.0.1:8443" || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers {
+		if cfg2.DataDir != "/flag/data" || cfg2.Listen != "127.0.0.1:8443" || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers || cfg2.ClientIPHeader != "X-Real-IP" {
 			t.Fatalf("unexpected flag override cfg: %+v", cfg2)
 		}
 	})
@@ -439,6 +446,17 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 		}
 		if cfg.Domain != "chat.example.com" || cfg.PublicURL != "https://chat.example.com" || cfg.DataDir != "./data" {
 			t.Fatalf("unexpected domain cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("short env tokens fail", func(t *testing.T) {
+		for _, name := range []string{"WICKET_SETUP_TOKEN", "WICKET_RECOVERY_TOKEN"} {
+			env := envMap(map[string]string{name: strings.Repeat("x", 31)})
+			_, err := server.ParseServeConfig([]string{"--public-url", "https://example.com"}, env, io.Discard)
+			want := name + " must be at least 32 characters"
+			if err == nil || err.Error() != want {
+				t.Fatalf("%s: got error %v, want %q", name, err, want)
+			}
 		}
 	})
 
@@ -613,5 +631,67 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for graceful shutdown")
+	}
+}
+
+func TestCLIHealthcheckSubcommand(t *testing.T) {
+	t.Parallel()
+
+	status := func(code int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/healthz" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(code)
+		})
+	}
+	healthcheck := func(listen string, tlsMode bool) error {
+		env := map[string]string{"WICKET_LISTEN": listen}
+		if tlsMode {
+			env["WICKET_TLS_CERT"], env["WICKET_TLS_KEY"] = "cert.pem", "key.pem"
+		}
+		return server.RunCLI(t.Context(), []string{"healthcheck"}, server.CLIOptions{
+			Getenv: func(k string) string { return env[k] },
+		})
+	}
+
+	plain := httptest.NewServer(status(http.StatusOK))
+	defer plain.Close()
+	if err := healthcheck(plain.Listener.Addr().String(), false); err != nil {
+		t.Fatalf("plain healthcheck: %v", err)
+	}
+
+	tlsSrv := httptest.NewTLSServer(status(http.StatusOK))
+	defer tlsSrv.Close()
+	if err := healthcheck(tlsSrv.Listener.Addr().String(), true); err != nil {
+		t.Fatalf("TLS healthcheck: %v", err)
+	}
+	if err := healthcheck(tlsSrv.Listener.Addr().String(), false); err == nil {
+		t.Fatal("plain HTTP healthcheck to TLS listener: want error")
+	}
+
+	failing := httptest.NewServer(status(http.StatusServiceUnavailable))
+	defer failing.Close()
+	if err := healthcheck(failing.Listener.Addr().String(), false); err == nil {
+		t.Fatal("healthcheck with 503: want error")
+	}
+
+	var usage bytes.Buffer
+	if err := server.RunCLI(t.Context(), []string{"healthcheck", "--bogus"}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+		Stderr: &usage,
+	}); err == nil {
+		t.Fatal("healthcheck --bogus: want error")
+	}
+	if out := usage.String(); !strings.Contains(out, "Usage of wicket healthcheck") || !strings.Contains(out, "env only") {
+		t.Fatalf("healthcheck usage = %q", out)
+	}
+
+	closed := httptest.NewServer(status(http.StatusOK))
+	addr := closed.Listener.Addr().String()
+	closed.Close()
+	if err := healthcheck(addr, false); err == nil {
+		t.Fatal("healthcheck with no listener: want error")
 	}
 }

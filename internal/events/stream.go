@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -12,13 +13,27 @@ import (
 	"github.com/wicketchat/wicket/internal/store/sqlcgen"
 )
 
-const eventBatchSize = int64(100)
+const (
+	eventBatchSize    = int64(100)
+	streamRecheckTick = 30 * time.Second
+)
+
+type sessionCheckKey struct{}
+
+// WithSessionCheck returns a context that carries check. SubscribeEvents calls
+// check every 30 s and ends the stream with the error that check returns.
+// This polling keeps session IDs out of the Broker; the cost is up to 30 s
+// before a deleted session's stream ends.
+func WithSessionCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, sessionCheckKey{}, check)
+}
 
 // Service implements ClientService.SubscribeEvents backed by the SQLite events
 // table and an in-process Broker.
 type Service struct {
-	store  *store.Store
-	broker *Broker
+	store       *store.Store
+	broker      *Broker
+	recheckTick time.Duration
 }
 
 // NewService constructs an events Service.
@@ -30,8 +45,9 @@ func NewService(st *store.Store, broker *Broker) (*Service, error) {
 		return nil, errors.New("broker is required")
 	}
 	return &Service{
-		store:  st,
-		broker: broker,
+		store:       st,
+		broker:      broker,
+		recheckTick: streamRecheckTick,
 	}, nil
 }
 
@@ -81,6 +97,14 @@ func (s *Service) SubscribeEvents(
 		return err
 	}
 
+	var recheck <-chan time.Time
+	check, hasCheck := ctx.Value(sessionCheckKey{}).(func(context.Context) error)
+	if hasCheck {
+		ticker := time.NewTicker(s.recheckTick)
+		defer ticker.Stop()
+		recheck = ticker.C
+	}
+
 	for {
 		var drainErr error
 		cursor, drainErr = s.drainEvents(ctx, cursor, stream)
@@ -91,12 +115,23 @@ func (s *Service) SubscribeEvents(
 			return drainErr
 		}
 
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-s.broker.Done():
-			return nil
-		case <-notifyCh:
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-s.broker.Done():
+				return nil
+			case <-notifyCh:
+				break wait
+			case <-recheck:
+				if err := check(ctx); err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					return err
+				}
+			}
 		}
 	}
 }

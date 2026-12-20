@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/wicketchat/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketchat/wicket/internal/events"
 )
 
 // SessionInterceptor returns a Connect interceptor that enforces a valid owner
@@ -39,10 +40,13 @@ func (i *sessionInterceptor) WrapStreamingClient(next connect.StreamingClientFun
 
 func (i *sessionInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		if err := i.requireSession(ctx, conn.RequestHeader()); err != nil {
+		headers := conn.RequestHeader()
+		if err := i.requireSession(ctx, headers); err != nil {
 			return err
 		}
-		return next(ctx, conn)
+		return next(events.WithSessionCheck(ctx, func(ctx context.Context) error {
+			return i.requireSession(ctx, headers)
+		}), conn)
 	}
 }
 

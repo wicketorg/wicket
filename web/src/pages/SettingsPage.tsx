@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
@@ -9,7 +9,11 @@ import {
   GetProfileResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
-import { formatConnectError, formatTimestamp } from "../lib/errors";
+import {
+  formatConnectError,
+  formatTimestamp,
+  isStepUpRequiredError,
+} from "../lib/errors";
 import {
   getThemePreference,
   setThemePreference,
@@ -18,6 +22,7 @@ import {
 import {
   decodeWebAuthnOptions,
   encodeWebAuthnCredential,
+  signInWithPasskey,
 } from "../lib/webauthn";
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> =
@@ -26,6 +31,16 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> =
     { value: "light", label: "Light" },
     { value: "dark", label: "Dark" },
   ];
+
+interface StepUpRequest {
+  section: "passkeys" | "session";
+  onConfirmed: () => void;
+  // Element to focus when the prompt closes; null focuses the section heading.
+  returnFocus: (confirmed: boolean) => HTMLElement | null;
+}
+
+const secondaryButtonClass =
+  "inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60";
 
 export function SettingsPage() {
   const { auth, client, webauthn } = useWicketClients();
@@ -50,6 +65,22 @@ export function SettingsPage() {
   const [passkeyNotice, setPasskeyNotice] = useState<string | null>(null);
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [stepUp, setStepUp] = useState<StepUpRequest | null>(null);
+
+  const addPasskeyButtonRef = useRef<HTMLButtonElement>(null);
+  const signOutEverywhereButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmStepUpButtonRef = useRef<HTMLButtonElement>(null);
+  const passkeysHeadingRef = useRef<HTMLHeadingElement>(null);
+  const sessionHeadingRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (stepUp) {
+      confirmStepUpButtonRef.current?.focus();
+    }
+  }, [stepUp]);
 
   const [themePreference, setThemePreferenceState] = useState<ThemePreference>(
     () => getThemePreference(),
@@ -110,6 +141,17 @@ export function SettingsPage() {
     },
     onError: (err) => {
       setPasskeyNotice(null);
+      if (isStepUpRequiredError(err)) {
+        // WebKit allows one WebAuthn call per user gesture, so the user
+        // must select Add passkey again after the step-up.
+        startStepUp({
+          section: "passkeys",
+          onConfirmed: () =>
+            setPasskeyNotice("Confirmed. Select Add passkey again."),
+          returnFocus: () => addPasskeyButtonRef.current,
+        });
+        return;
+      }
       setPasskeyError(formatConnectError(err, "Could not add passkey."));
     },
   });
@@ -122,12 +164,115 @@ export function SettingsPage() {
       setPasskeyNotice("Passkey deleted.");
       await queryClient.invalidateQueries({ queryKey: queryKeys.passkeys });
     },
-    onError: (err) => {
+    onError: (err, id) => {
       setConfirmDeleteId(null);
       setPasskeyNotice(null);
+      if (isStepUpRequiredError(err)) {
+        startStepUp({
+          section: "passkeys",
+          onConfirmed: () => deletePasskeyMutation.mutate(id),
+          returnFocus: (confirmed) =>
+            confirmed
+              ? null
+              : document.querySelector<HTMLElement>(
+                  `[data-delete-passkey="${id}"]`,
+                ),
+        });
+        return;
+      }
       setPasskeyError(formatConnectError(err, "Could not delete passkey."));
     },
   });
+
+  const signOutEverywhereMutation = useMutation({
+    mutationFn: () => client.signOutEverywhere({}),
+    onSuccess: () => {
+      setSessionError(null);
+      setSessionNotice("Signed out on all other devices.");
+    },
+    onError: (err) => {
+      setSessionNotice(null);
+      if (isStepUpRequiredError(err)) {
+        startStepUp({
+          section: "session",
+          onConfirmed: () => signOutEverywhereMutation.mutate(),
+          returnFocus: () => signOutEverywhereButtonRef.current,
+        });
+        return;
+      }
+      setSessionError(
+        formatConnectError(err, "Could not sign out everywhere."),
+      );
+    },
+  });
+
+  const stepUpMutation = useMutation({
+    mutationFn: () => signInWithPasskey(auth, webauthn),
+    meta: { skipAuthRedirect: true },
+    onSuccess: () => {
+      stepUp?.onConfirmed();
+      closeStepUp(true);
+    },
+  });
+
+  const startStepUp = (request: StepUpRequest) => {
+    stepUpMutation.reset();
+    setStepUp(request);
+  };
+
+  const closeStepUp = (confirmed: boolean) => {
+    if (!stepUp) {
+      return;
+    }
+    const heading =
+      stepUp.section === "passkeys" ? passkeysHeadingRef : sessionHeadingRef;
+    const target = stepUp.returnFocus(confirmed);
+    (target && !target.matches(":disabled")
+      ? target
+      : heading.current
+    )?.focus();
+    setStepUp(null);
+    stepUpMutation.reset();
+  };
+
+  const stepUpPrompt = (section: StepUpRequest["section"]) =>
+    stepUp?.section === section ? (
+      <div
+        role="alert"
+        className="mt-3 rounded-xl border border-wk-line bg-wk-side px-3.5 py-3 text-sm text-wk-text"
+      >
+        <p>This action needs a recent passkey sign-in.</p>
+        {stepUpMutation.isError ? (
+          <p className="mt-1 text-red-700 dark:text-red-400">
+            {formatConnectError(
+              stepUpMutation.error,
+              "Sign in failed. Please try again.",
+            )}
+          </p>
+        ) : null}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            ref={confirmStepUpButtonRef}
+            onClick={() => stepUpMutation.mutate()}
+            disabled={stepUpMutation.isPending}
+            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
+          >
+            {stepUpMutation.isPending
+              ? "Waiting for passkey…"
+              : "Confirm with your passkey"}
+          </button>
+          <button
+            type="button"
+            onClick={() => closeStepUp(false)}
+            disabled={stepUpMutation.isPending}
+            className={secondaryButtonClass}
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   const logoutMutation = useMutation({
     mutationFn: () => auth.logout({}),
@@ -312,7 +457,13 @@ export function SettingsPage() {
 
       <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
         <div className="flex flex-col gap-1">
-          <h2 className="text-base font-semibold text-wk-text">Passkeys</h2>
+          <h2
+            ref={passkeysHeadingRef}
+            tabIndex={-1}
+            className="text-base font-semibold text-wk-text"
+          >
+            Passkeys
+          </h2>
           <p className="text-sm text-wk-muted">
             Register passkeys on multiple devices so you never lose access.
           </p>
@@ -343,6 +494,7 @@ export function SettingsPage() {
             />
           </div>
           <button
+            ref={addPasskeyButtonRef}
             type="submit"
             disabled={addPasskeyMutation.isPending}
             className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
@@ -370,6 +522,8 @@ export function SettingsPage() {
             {passkeyError}
           </div>
         ) : null}
+
+        {stepUpPrompt("passkeys")}
 
         {passkeysQuery.isLoading ? (
           <p className="mt-4 text-sm text-wk-muted">Loading passkeys…</p>
@@ -433,6 +587,7 @@ export function SettingsPage() {
                       ) : (
                         <button
                           type="button"
+                          data-delete-passkey={pk.id}
                           onClick={() => {
                             setPasskeyError(null);
                             setPasskeyNotice(null);
@@ -463,20 +618,61 @@ export function SettingsPage() {
       <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-base font-semibold text-wk-text">Session</h2>
+            <h2
+              ref={sessionHeadingRef}
+              tabIndex={-1}
+              className="text-base font-semibold text-wk-text"
+            >
+              Session
+            </h2>
             <p className="text-sm text-wk-muted">
-              Sign out on this browser. You can sign back in with your passkey.
+              Sign out on this browser, or sign out on all other devices. You
+              can sign back in with your passkey.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => logoutMutation.mutate()}
-            disabled={logoutMutation.isPending}
-            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
-          >
-            {logoutMutation.isPending ? "Signing out…" : "Sign out"}
-          </button>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <button
+              ref={signOutEverywhereButtonRef}
+              type="button"
+              onClick={() => {
+                setSessionNotice(null);
+                setSessionError(null);
+                signOutEverywhereMutation.mutate();
+              }}
+              disabled={signOutEverywhereMutation.isPending}
+              className={secondaryButtonClass}
+            >
+              {signOutEverywhereMutation.isPending
+                ? "Signing out…"
+                : "Sign out everywhere"}
+            </button>
+            <button
+              type="button"
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+              className={secondaryButtonClass}
+            >
+              {logoutMutation.isPending ? "Signing out…" : "Sign out"}
+            </button>
+          </div>
         </div>
+        {sessionNotice ? (
+          <p
+            role="status"
+            className="mt-3 text-sm font-medium text-wk-accent-text"
+          >
+            {sessionNotice}
+          </p>
+        ) : null}
+        {sessionError ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {sessionError}
+          </div>
+        ) : null}
+        {stepUpPrompt("session")}
         {logoutMutation.isError ? (
           <div
             role="alert"

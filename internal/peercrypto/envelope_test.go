@@ -1,6 +1,8 @@
 package peercrypto_test
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"testing"
@@ -11,6 +13,8 @@ import (
 	"github.com/wicketchat/wicket/internal/peercrypto"
 	"google.golang.org/protobuf/proto"
 )
+
+const testAudience = "https://bob.example.com"
 
 func TestEnvelopeSignAndVerifyMessage(t *testing.T) {
 	t.Parallel()
@@ -38,6 +42,8 @@ func TestEnvelopeSignAndVerifyMessage(t *testing.T) {
 		suite.ID(),
 		keyID,
 		priv,
+		testAudience,
+		nil,
 		req,
 	)
 	if err != nil {
@@ -96,6 +102,8 @@ func TestEnvelopeUnmarshalAndVerifySelfSigned(t *testing.T) {
 		suite.ID(),
 		keyID,
 		priv,
+		testAudience,
+		nil,
 		req,
 	)
 	if err != nil {
@@ -177,6 +185,8 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 		suite.ID(),
 		keyID,
 		priv,
+		testAudience,
+		nil,
 		payload,
 	)
 	if err != nil {
@@ -201,7 +211,9 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 
 	t.Run("direction swap rejected", func(t *testing.T) {
 		t.Parallel()
-		err := coder.VerifyEnvelope(validEnv, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionResponse, pub)
+		env := proto.CloneOf(validEnv)
+		env.RequestHash = make([]byte, sha256.Size)
+		err := coder.VerifyEnvelope(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionResponse, pub)
 		if !errors.Is(err, peercrypto.ErrInvalidSignature) {
 			t.Fatalf("got %v, want ErrInvalidSignature", err)
 		}
@@ -275,6 +287,36 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("tampered audience fails signature", func(t *testing.T) {
+		t.Parallel()
+		env := proto.CloneOf(validEnv)
+		env.Audience = "https://carol.example.com"
+		err := coder.VerifyEnvelope(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub)
+		if !errors.Is(err, peercrypto.ErrInvalidSignature) {
+			t.Fatalf("got %v, want ErrInvalidSignature", err)
+		}
+	})
+
+	t.Run("missing audience rejected", func(t *testing.T) {
+		t.Parallel()
+		env := proto.CloneOf(validEnv)
+		env.Audience = ""
+		err := coder.VerifyEnvelope(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub)
+		if !errors.Is(err, peercrypto.ErrInvalidEnvelope) {
+			t.Fatalf("got %v, want ErrInvalidEnvelope", err)
+		}
+	})
+
+	t.Run("request_hash on a request rejected", func(t *testing.T) {
+		t.Parallel()
+		env := proto.CloneOf(validEnv)
+		env.RequestHash = make([]byte, sha256.Size)
+		err := coder.VerifyEnvelope(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub)
+		if !errors.Is(err, peercrypto.ErrInvalidEnvelope) {
+			t.Fatalf("got %v, want ErrInvalidEnvelope", err)
+		}
+	})
+
 	t.Run("missing signature rejected", func(t *testing.T) {
 		t.Parallel()
 		env := proto.CloneOf(validEnv)
@@ -343,6 +385,8 @@ func TestEnvelopeReplayWindowBoundaries(t *testing.T) {
 		suite.ID(),
 		keyID,
 		priv,
+		testAudience,
+		nil,
 		[]byte("payload"),
 	)
 	if err != nil {
@@ -393,5 +437,100 @@ func TestEnvelopeReplayWindowBoundaries(t *testing.T) {
 				t.Fatalf("VerifyEnvelope() error = %v, want %v", err, tc.wantErrIs)
 			}
 		})
+	}
+}
+
+func TestEnvelopeResponseRequestHash(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 18, 22, 0, 0, 0, time.UTC)
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(func() time.Time { return fixedNow }))
+	suite := peercrypto.NewMLDSA65Ed25519V1()
+	pub, priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey() error: %v", err)
+	}
+	keyID := peercrypto.KeyID(pub)
+	proc := wicketv1connect.PeerServiceDeliverMessageProcedure
+
+	req, err := coder.SignEnvelope(proc, peercrypto.DirectionRequest, suite.ID(), keyID, priv, testAudience, nil, []byte("request"))
+	if err != nil {
+		t.Fatalf("SignEnvelope(request) error: %v", err)
+	}
+	reqHash, err := peercrypto.RequestHash(req, proc)
+	if err != nil {
+		t.Fatalf("RequestHash() error: %v", err)
+	}
+
+	resp, err := coder.SignEnvelope(proc, peercrypto.DirectionResponse, suite.ID(), keyID, priv, "https://alice.example.com", reqHash, []byte("response"))
+	if err != nil {
+		t.Fatalf("SignEnvelope(response) error: %v", err)
+	}
+	if err = coder.VerifyEnvelope(resp, proc, peercrypto.DirectionResponse, pub); err != nil {
+		t.Fatalf("VerifyEnvelope(response) error: %v", err)
+	}
+
+	// A response to another request has another request_hash.
+	other := proto.CloneOf(req)
+	other.Payload = []byte("other request")
+	otherHash, err := peercrypto.RequestHash(other, proc)
+	if err != nil {
+		t.Fatalf("RequestHash(other) error: %v", err)
+	}
+	if slices.Equal(otherHash, reqHash) {
+		t.Fatal("RequestHash() is the same for two requests")
+	}
+
+	tampered := proto.CloneOf(resp)
+	tampered.RequestHash = otherHash
+	if err = coder.VerifyEnvelope(tampered, proc, peercrypto.DirectionResponse, pub); !errors.Is(err, peercrypto.ErrInvalidSignature) {
+		t.Fatalf("VerifyEnvelope(tampered request_hash) = %v, want ErrInvalidSignature", err)
+	}
+
+	if _, err = coder.SignEnvelope(proc, peercrypto.DirectionResponse, suite.ID(), keyID, priv, testAudience, nil, nil); !errors.Is(err, peercrypto.ErrInvalidEnvelope) {
+		t.Fatalf("SignEnvelope(response without request_hash) = %v, want ErrInvalidEnvelope", err)
+	}
+}
+
+func TestEnvelopeV1SignatureDoesNotVerify(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 18, 22, 0, 0, 0, time.UTC)
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(func() time.Time { return fixedNow }))
+	suite := peercrypto.NewMLDSA65Ed25519V1()
+	pub, priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey() error: %v", err)
+	}
+	keyID := peercrypto.KeyID(pub)
+	proc := wicketv1connect.PeerServiceDeliverMessageProcedure
+	payload := []byte("payload")
+
+	// v1 signed bytes: domain sep | procedure | direction | suite | key_id | ts | payload
+	lp := func(dst, b []byte) []byte {
+		return append(binary.BigEndian.AppendUint32(dst, uint32(len(b))), b...)
+	}
+	v1 := []byte("wicket-peer-envelope-v1\x00")
+	v1 = lp(v1, []byte(proc))
+	v1 = lp(v1, []byte(peercrypto.DirectionRequest))
+	v1 = lp(v1, []byte(suite.ID()))
+	v1 = lp(v1, []byte(keyID))
+	v1 = binary.BigEndian.AppendUint64(v1, uint64(fixedNow.Unix()))
+	v1 = lp(v1, payload)
+	sig, err := suite.Sign(priv, v1)
+	if err != nil {
+		t.Fatalf("Sign() error: %v", err)
+	}
+
+	env := &wicketv1.SignedEnvelope{
+		SuiteId:       suite.ID(),
+		KeyId:         keyID,
+		TimestampUnix: fixedNow.Unix(),
+		Payload:       payload,
+		Signature:     sig,
+		Audience:      testAudience,
+	}
+	if err = coder.VerifyEnvelope(env, proc, peercrypto.DirectionRequest, pub); !errors.Is(err, peercrypto.ErrInvalidSignature) {
+		t.Fatalf("VerifyEnvelope(v1 signature) = %v, want ErrInvalidSignature", err)
 	}
 }

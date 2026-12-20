@@ -1,15 +1,11 @@
 import { create } from "@bufbuild/protobuf";
-import type { PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
 import { WicketMark } from "../components/WicketMark";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { formatConnectError } from "../lib/errors";
-import {
-  decodeWebAuthnOptions,
-  encodeWebAuthnCredential,
-} from "../lib/webauthn";
+import { signInWithPasskey } from "../lib/webauthn";
 
 interface LoginPageProps {
   recoveryAvailable: boolean;
@@ -21,18 +17,7 @@ export function LoginPage({ recoveryAvailable }: LoginPageProps) {
   const navigate = useNavigate();
 
   const loginMutation = useMutation({
-    mutationFn: async () => {
-      const beginResp = await auth.beginLogin({});
-      const optionsJSON =
-        decodeWebAuthnOptions<PublicKeyCredentialRequestOptionsJSON>(
-          beginResp.requestOptionsJson,
-        );
-      const credential = await webauthn.startAuthentication(optionsJSON);
-      return auth.finishLogin({
-        challengeId: beginResp.challengeId,
-        credentialJson: encodeWebAuthnCredential(credential),
-      });
-    },
+    mutationFn: () => signInWithPasskey(auth, webauthn),
     onSuccess: async () => {
       queryClient.setQueryData(
         queryKeys.authStatus,

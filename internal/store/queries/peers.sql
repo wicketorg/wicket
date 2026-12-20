@@ -100,7 +100,3 @@ ORDER BY id ASC;
 -- name: DeletePeerKeysByPeerID :exec
 DELETE FROM peer_keys
 WHERE peer_id = ?;
-
--- name: DeletePeerKeysExceptKeyID :exec
-DELETE FROM peer_keys
-WHERE peer_id = ? AND key_id != ?;

@@ -144,6 +144,29 @@ describe("ContactsPage", () => {
     });
   });
 
+  it("shows the contact identity refusal text to the owner", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    client.redeemInvite.mockRejectedValueOnce(
+      new ConnectError(
+        "contact key changed; remove the contact and link again",
+        Code.FailedPrecondition,
+      ),
+    );
+
+    renderApp(clients, "/contacts");
+
+    await user.type(
+      await screen.findByLabelText(/invite link or code/i),
+      "https://alice.example.com/invite#tok:fp",
+    );
+    await user.click(screen.getByRole("button", { name: /^add contact$/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Contact key changed; remove the contact and link again",
+    );
+  });
+
   it("shows Connecting to <host>…, displays plain-English errors, and navigates straight into chat on success", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();

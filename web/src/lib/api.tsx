@@ -62,8 +62,8 @@ export function createAppQueryClient(
       },
     }),
     mutationCache: new MutationCache({
-      onError: (error) => {
-        if (isUnauthenticatedError(error)) {
+      onError: (error, _variables, _onMutateResult, mutation) => {
+        if (isUnauthenticatedError(error) && !mutation.meta?.skipAuthRedirect) {
           onUnauthenticated();
         }
       },

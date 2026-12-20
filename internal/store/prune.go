@@ -15,6 +15,7 @@ const (
 )
 
 // PruneConfig controls how old or excess rows are pruned from the events table.
+// Each prune also deletes expired sessions.
 type PruneConfig struct {
 	Interval time.Duration
 	MaxAge   time.Duration
@@ -34,8 +35,9 @@ func DefaultPruneConfig() PruneConfig {
 	}
 }
 
-// PruneEvents deletes expired and excess rows from the events table in a single
-// write transaction and returns the number of deleted rows.
+// PruneEvents deletes expired and excess rows from the events table and expired
+// sessions in a single write transaction. It returns the number of deleted
+// event rows.
 func (s *Store) PruneEvents(ctx context.Context, cfg PruneConfig) (int64, error) {
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -44,6 +46,9 @@ func (s *Store) PruneEvents(ctx context.Context, cfg PruneConfig) (int64, error)
 
 	var deleted int64
 	err := s.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if _, err := q.DeleteExpiredSessions(ctx, nowFn().UnixMilli()); err != nil {
+			return err
+		}
 		if cfg.MaxAge > 0 {
 			cutoff := nowFn().Add(-cfg.MaxAge).UnixMilli()
 			n, err := q.PruneEventsBefore(ctx, sqlcgen.PruneEventsBeforeParams{
@@ -70,7 +75,8 @@ func (s *Store) PruneEvents(ctx context.Context, cfg PruneConfig) (int64, error)
 	return deleted, nil
 }
 
-// RunEventPruner periodically runs PruneEvents until ctx is cancelled.
+// RunEventPruner periodically runs PruneEvents, which also deletes expired
+// sessions, until ctx is cancelled.
 func (s *Store) RunEventPruner(ctx context.Context, cfg PruneConfig) {
 	interval := DefaultPruneInterval
 	if cfg.Interval > 0 {

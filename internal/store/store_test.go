@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -103,6 +105,56 @@ func TestOpenPragmasAndPools(t *testing.T) {
 	if err := st2.Close(); err != nil {
 		t.Fatalf("re-Open Close: %v", err)
 	}
+}
+
+func TestOpenFileModes(t *testing.T) {
+	assertModes := func(t *testing.T, dir, dbPath string, extra ...string) {
+		t.Helper()
+		st, err := Open(t.Context(), dbPath)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		want := map[string]fs.FileMode{dir: 0o700, dbPath: 0o600}
+		for _, path := range extra {
+			want[path] = 0o600
+		}
+		for path, want := range want {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("Stat(%q): %v", path, err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Fatalf("%s mode = %o, want %o", path, got, want)
+			}
+		}
+	}
+
+	t.Run("new database", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data")
+		assertModes(t, dir, filepath.Join(dir, "wicket.db"))
+	})
+
+	t.Run("existing 0755 dir and 0644 file become 0700 and 0600", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "data")
+		dbPath := filepath.Join(dir, "wicket.db")
+		walPath := dbPath + "-wal"
+		// A first Store keeps a live WAL file, so SQLite does not recreate it.
+		first, err := Open(t.Context(), dbPath)
+		if err != nil {
+			t.Fatalf("Open first: %v", err)
+		}
+		t.Cleanup(func() { _ = first.Close() })
+		if err = os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{dbPath, walPath} {
+			if err = os.Chmod(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertModes(t, dir, dbPath, walPath)
+	})
 }
 
 func TestWithTxBeginImmediateAndRollback(t *testing.T) {
@@ -594,6 +646,18 @@ func TestEventsAppendNotifyAndPruning(t *testing.T) {
 		t.Fatalf("broker notified %d times, want 10", len(broker.ids))
 	}
 
+	// One session expires before the prune time and one after it.
+	for i, expiresAt := range []time.Time{baseTime.Add(time.Hour), baseTime.Add(30 * 24 * time.Hour)} {
+		if _, err := st.Writer().InsertSession(ctx, sqlcgen.InsertSessionParams{
+			TokenHash:  []byte{byte(i)},
+			CreatedAt:  baseTime.UnixMilli(),
+			ExpiresAt:  expiresAt.UnixMilli(),
+			LastSeenAt: baseTime.UnixMilli(),
+		}); err != nil {
+			t.Fatalf("InsertSession %d: %v", i, err)
+		}
+	}
+
 	// Prune events older than 3 hours relative to baseTime+9h (cutoff = baseTime+6h),
 	// keeping at least 2 recent events. Events 0..5 (6 rows) are older than cutoff.
 	deleted, err := st.PruneEvents(ctx, PruneConfig{
@@ -606,6 +670,12 @@ func TestEventsAppendNotifyAndPruning(t *testing.T) {
 	}
 	if deleted != 6 {
 		t.Fatalf("deleted = %d, want 6", deleted)
+	}
+	if _, err = st.Reader().GetSessionByTokenHash(ctx, []byte{0}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expired session lookup: expected sql.ErrNoRows, got %v", err)
+	}
+	if _, err = st.Reader().GetSessionByTokenHash(ctx, []byte{1}); err != nil {
+		t.Fatalf("live session lookup: %v", err)
 	}
 
 	bounds, err := st.Reader().GetEventBounds(ctx)

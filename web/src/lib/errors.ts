@@ -5,6 +5,14 @@ export function isUnauthenticatedError(err: unknown): boolean {
   return err instanceof ConnectError && err.code === Code.Unauthenticated;
 }
 
+export function isStepUpRequiredError(err: unknown): boolean {
+  return (
+    err instanceof ConnectError &&
+    err.code === Code.PermissionDenied &&
+    err.rawMessage === "step-up required"
+  );
+}
+
 export function formatConnectError(
   err: unknown,
   fallback = "Something went wrong. Please try again.",

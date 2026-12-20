@@ -35,8 +35,18 @@ type Credential struct {
 
 // Authenticator simulates a WebAuthn authenticator bound to an origin.
 type Authenticator struct {
+	// SkipUserVerification clears the UV flag in new responses.
+	SkipUserVerification bool
+
 	origin      string
 	credentials []*Credential
+}
+
+func (a *Authenticator) flags() byte {
+	if a.SkipUserVerification {
+		return flagUserPresent
+	}
+	return flagUserPresent | flagUserVerified
 }
 
 // NewAuthenticator creates a virtual WebAuthn authenticator for the given
@@ -116,7 +126,7 @@ func (a *Authenticator) CreateCredential(creationOptionsJSON []byte) ([]byte, *C
 	rpIDHash := sha256.Sum256([]byte(opts.PublicKey.RP.ID))
 	var authData bytes.Buffer
 	authData.Write(rpIDHash[:])
-	authData.WriteByte(flagUserPresent | flagUserVerified | flagAttestedData)
+	authData.WriteByte(a.flags() | flagAttestedData)
 	var signCountBuf [4]byte
 	authData.Write(signCountBuf[:]) // initial signCount = 0
 	var aaguid [16]byte
@@ -207,7 +217,7 @@ func (a *Authenticator) Assert(requestOptionsJSON []byte, cred *Credential) ([]b
 	rpIDHash := sha256.Sum256([]byte(opts.PublicKey.RPID))
 	authData := make([]byte, 37)
 	copy(authData[:32], rpIDHash[:])
-	authData[32] = flagUserPresent | flagUserVerified
+	authData[32] = a.flags()
 	binary.BigEndian.PutUint32(authData[33:37], cred.SignCount)
 
 	clientDataHash := sha256.Sum256(cdJSON)

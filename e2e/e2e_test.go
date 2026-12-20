@@ -92,6 +92,7 @@ type testMesh struct {
 	listeners map[string]*pipeListener
 	offline   map[string]bool
 	attempts  map[string]int
+	owners    int
 }
 
 func newTestMesh(t *testing.T) *testMesh {
@@ -261,8 +262,9 @@ func (m *testMesh) addNode(t *testing.T, host string) *e2eNode {
 	}
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
-		DataDir:   dataDir,
-		PublicURL: baseURL,
+		DataDir:        dataDir,
+		PublicURL:      baseURL,
+		ClientIPHeader: e2eClientIPHeader,
 		PeerClientConfig: &peerclient.Config{
 			AllowPrivatePeers: true,
 			Transport:         peerTransport,
@@ -335,10 +337,28 @@ func (m *testMesh) newOwnerHTTPClient(t *testing.T) *http.Client {
 	if err != nil {
 		t.Fatalf("new cookie jar: %v", err)
 	}
+	m.mu.Lock()
+	m.owners++
+	ip := fmt.Sprintf("198.51.100.%d", m.owners)
+	m.mu.Unlock()
 	return &http.Client{
 		Jar:       jar,
-		Transport: m.newBaseTransport(),
+		Transport: &ownerTransport{Transport: m.newBaseTransport(), ip: ip},
 	}
+}
+
+const e2eClientIPHeader = "X-E2E-Client-IP"
+
+// ownerTransport gives each owner device its own client IP for the rate limits.
+type ownerTransport struct {
+	*http.Transport
+	ip string
+}
+
+func (tr *ownerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Header.Set(e2eClientIPHeader, tr.ip)
+	return tr.Transport.RoundTrip(req)
 }
 
 func (n *e2eNode) completeInitialSetup(t *testing.T, displayName, passkeyName string) *webauthntest.Credential {

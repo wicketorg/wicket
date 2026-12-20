@@ -5,6 +5,15 @@ package wicket.v1;
 service PeerService {
   rpc AcceptInvite(SignedEnvelope) returns (SignedEnvelope);
   rpc DeliverMessage(SignedEnvelope) returns (SignedEnvelope);
+  // Unauthenticated. Returns this server's active public key.
+  rpc GetServerKey(GetServerKeyRequest) returns (GetServerKeyResponse);
+}
+
+message GetServerKeyRequest {}
+
+message GetServerKeyResponse {
+  string suite_id = 1;
+  bytes public_key = 2;
 }
 
 message SignedEnvelope {
@@ -13,6 +22,10 @@ message SignedEnvelope {
   int64 timestamp_unix = 3;
   bytes payload = 4;
   bytes signature = 5;
+  // Normalized base URL of the server that must accept this envelope.
+  string audience = 6;
+  // Responses only: SHA-256 of the request's signed bytes.
+  bytes request_hash = 7;
 }
 
 message AcceptInviteRequest {

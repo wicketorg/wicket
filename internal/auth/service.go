@@ -12,12 +12,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"connectrpc.com/connect"
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/wicketchat/wicket/internal/store"
@@ -27,9 +30,12 @@ const (
 	defaultRPDisplayName    = "Wicket"
 	defaultSessionTTL       = 30 * 24 * time.Hour
 	defaultChallengeTTL     = 5 * time.Minute
-	defaultRecoveryTokenTTL = 15 * time.Minute
+	defaultRecoveryTokenTTL = 15 * time.Minute // `wicket recover` tokens: shorter is safer
+	bootstrapTokenTTL       = 24 * time.Hour   // env setup, env recovery, and generated setup tokens
 	defaultCookieName       = "wicket_session"
 	sessionTouchIntervalMs  = int64(5 * time.Minute / time.Millisecond)
+	sessionIdleMax          = 7 * 24 * time.Hour // now - session.last_seen_at
+	stepUpMaxAge            = 5 * time.Minute    // now - session.created_at
 )
 
 var ownerWebAuthnID = []byte("wicket-owner")
@@ -57,6 +63,9 @@ type Config struct {
 
 	// Now overrides time.Now for deterministic testing.
 	Now func() time.Time
+
+	// Logger records token warnings at startup. Defaults to slog.Default().
+	Logger *slog.Logger
 }
 
 // Service implements passkey authentication, bootstrap/recovery token lifecycle,
@@ -115,11 +124,17 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
 
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:          hostname,
 		RPDisplayName: cfg.RPDisplayName,
 		RPOrigins:     []string{origin},
+		AuthenticatorSelection: protocol.AuthenticatorSelection{
+			UserVerification: protocol.VerificationRequired,
+		},
 		Timeouts: webauthn.TimeoutsConfig{
 			Login: webauthn.TimeoutConfig{
 				Enforce: false,
@@ -201,7 +216,7 @@ func (s *Service) validateSession(ctx context.Context, headers http.Header) (boo
 	}
 
 	nowMs := s.now().UnixMilli()
-	if sess.ExpiresAt <= nowMs {
+	if sess.ExpiresAt <= nowMs || nowMs-sess.LastSeenAt > sessionIdleMax.Milliseconds() {
 		return false, nil
 	}
 
@@ -210,6 +225,28 @@ func (s *Service) validateSession(ctx context.Context, headers http.Header) (boo
 	}
 
 	return true, nil
+}
+
+// requireStepUp returns the caller's session ID if the session was created by
+// a passkey ceremony in the last stepUpMaxAge. Callers must already have passed
+// the session interceptor. The UI re-runs the login ceremony to step up, so no
+// RPC needs its own WebAuthn assertion.
+func (s *Service) requireStepUp(ctx context.Context, headers http.Header) (int64, error) {
+	token, ok := s.extractSessionToken(headers)
+	if !ok {
+		return 0, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+	}
+	sess, err := s.store.Reader().GetSessionByTokenHash(ctx, hashToken(token))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, connect.NewError(connect.CodeUnauthenticated, errors.New("authentication required"))
+		}
+		return 0, connect.NewError(connect.CodeInternal, fmt.Errorf("lookup session: %w", err))
+	}
+	if s.now().UnixMilli()-sess.CreatedAt > stepUpMaxAge.Milliseconds() {
+		return 0, connect.NewError(connect.CodePermissionDenied, errors.New("step-up required"))
+	}
+	return sess.ID, nil
 }
 
 type ownerUser struct {
