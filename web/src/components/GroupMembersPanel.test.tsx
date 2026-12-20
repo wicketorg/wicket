@@ -9,9 +9,12 @@ import {
   type Conversation,
   ConversationSchema,
   DMRequestSchema,
+  GroupInviteSchema,
   GroupMemberSchema,
   ListContactsResponseSchema,
+  ListConversationsResponseSchema,
   ListDMRequestsResponseSchema,
+  ListGroupInvitesResponseSchema,
   ListGroupMembersResponseSchema,
   SendDMRequestResponseSchema,
 } from "../gen/wicket/v1/client_pb";
@@ -175,10 +178,18 @@ describe("GroupMembersPanel", () => {
       sharedGroupId: "grp-1",
     });
 
-    // Pending outgoing DM request shows "Request sent"
+    // Pending outgoing DM request shows "Request sent" and Cancel request
     expect(
       within(items[3] as HTMLElement).getByText("Request sent"),
     ).toBeInTheDocument();
+    await user.click(
+      within(items[3] as HTMLElement).getByRole("button", {
+        name: "Cancel request",
+      }),
+    );
+    expect(client.cancelDMRequest).toHaveBeenCalledWith({
+      requestId: "dm-maya",
+    });
 
     // Rename group
     const renameInput = screen.getByLabelText("Group name");
@@ -202,13 +213,18 @@ describe("GroupMembersPanel", () => {
       contactId: "peer-dan",
     });
 
-    // Promote and inline-confirm Remove
+    // Promote requires inline confirmation
     await user.click(within(samRow).getByRole("button", { name: "Promote" }));
+    expect(client.promoteGroupMember).not.toHaveBeenCalled();
+    await user.click(
+      within(samRow).getByRole("button", { name: "Confirm promote" }),
+    );
     expect(client.promoteGroupMember).toHaveBeenCalledWith({
       conversationId: "grp-1",
       peerId: "peer-sam",
     });
 
+    // Inline-confirm Remove
     await user.click(within(samRow).getByRole("button", { name: "Remove" }));
     await user.click(
       within(samRow).getByRole("button", { name: "Confirm remove" }),
@@ -316,5 +332,301 @@ describe("GroupMembersPanel", () => {
     modal.remove();
     await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports owner demote/remove admin, hides step down for owner, and shows invite revocation and block toggle", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "owner",
+            isSelf: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-priya",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+            keyId: "k-priya",
+            role: "admin",
+            isSelf: false,
+            isContact: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-imp",
+            displayName: "Ｐｒｉｙａ Ｎａｉｒ",
+            baseUrl: "https://imp.example.net",
+            keyId: "k-imp",
+            role: "member",
+            isSelf: false,
+            isContact: false,
+            isBlocked: false,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-blocked",
+            displayName: "Blocked User",
+            baseUrl: "https://blocked.example.org",
+            keyId: "k-blocked",
+            role: "member",
+            isSelf: false,
+            isContact: false,
+            isBlocked: true,
+          }),
+        ],
+      }),
+    );
+
+    client.listGroupInvites.mockResolvedValue(
+      create(ListGroupInvitesResponseSchema, {
+        invites: [
+          create(GroupInviteSchema, {
+            inviteId: "inv-pending-1",
+            groupId: "grp-owner",
+            direction: "outgoing",
+            status: "pending",
+            inviteeDisplayName: "Dan",
+            inviteeBaseUrl: "https://dan.example.com",
+          }),
+        ],
+      }),
+    );
+
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-priya",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+            keyId: "k-priya",
+          }),
+        ],
+      }),
+    );
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-other",
+            kind: "group",
+            name: "Hiking Club",
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-owner",
+      kind: "group",
+      name: "Core Team",
+      ownRole: "owner",
+      memberCount: 4,
+    });
+
+    renderPanel(clients, conv);
+
+    const list = await screen.findByRole("list", { name: "Group members" });
+    const items = within(list).getAllByRole("listitem");
+    expect(
+      within(items[0] as HTMLElement).getByText("Owner"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Step down from admin" }),
+    ).not.toBeInTheDocument();
+
+    // Display name wrapped in <bdi> and colliding contact shows inline host
+    const priyaRow = items[1] as HTMLElement;
+    expect(priyaRow.querySelector("bdi")?.textContent).toBe("Priya Nair");
+    expect(
+      within(priyaRow).getAllByText("priya.example.com").length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Owner can demote and remove an admin
+    expect(
+      within(priyaRow).getByRole("button", { name: "Remove" }),
+    ).toBeInTheDocument();
+    await user.click(within(priyaRow).getByRole("button", { name: "Demote" }));
+    expect(client.demoteGroupAdmin).toHaveBeenCalledWith({
+      conversationId: "grp-owner",
+      peerId: "peer-priya",
+    });
+
+    // Block / Unblock group-only peers
+    const impRow = items[2] as HTMLElement;
+    await user.click(within(impRow).getByRole("button", { name: "Block" }));
+    expect(client.setPeerBlocked).toHaveBeenCalledWith({
+      peerId: "peer-imp",
+      blocked: true,
+    });
+
+    const blockedRow = items[3] as HTMLElement;
+    expect(within(blockedRow).getByText("Blocked")).toBeInTheDocument();
+    await user.click(
+      within(blockedRow).getByRole("button", { name: "Unblock" }),
+    );
+    expect(client.setPeerBlocked).toHaveBeenCalledWith({
+      peerId: "peer-blocked",
+      blocked: false,
+    });
+
+    // Revoke outgoing group invite
+    const invitesList = screen.getByRole("list", {
+      name: "Pending group invites",
+    });
+    await user.click(
+      within(invitesList).getByRole("button", { name: "Revoke" }),
+    );
+    expect(client.revokeGroupInvite).toHaveBeenCalledWith({
+      inviteId: "inv-pending-1",
+    });
+
+    // Non-blocking rename collision warning (contact and group)
+    const renameInput = screen.getByLabelText("Group name");
+    await user.clear(renameInput);
+    await user.type(renameInput, "Ｈｉｋｉｎｇ Ｃｌｕｂ");
+    expect(
+      screen.getByText("Matches an existing group name."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+
+    await user.clear(renameInput);
+    await user.type(renameInput, "priya nair");
+    expect(
+      screen.getByText("Matches an existing contact name."),
+    ).toBeInTheDocument();
+
+    // Owner leaving with remaining members always prompts for successor
+    await user.click(screen.getByRole("button", { name: "Leave group" }));
+    expect(screen.getByLabelText("Choose new owner")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Confirm leave" }),
+    ).toBeDisabled();
+  });
+
+  it("prevents admin from removing or demoting owner and allows step down when owner exists", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            role: "admin",
+            isSelf: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-owner",
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            role: "owner",
+            isSelf: false,
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-admin-view",
+      kind: "group",
+      name: "Core Team",
+      ownRole: "admin",
+      memberCount: 2,
+    });
+
+    renderPanel(clients, conv);
+
+    const list = await screen.findByRole("list", { name: "Group members" });
+    const items = within(list).getAllByRole("listitem");
+    const ownerRow = items[1] as HTMLElement;
+    expect(within(ownerRow).getByText("Owner")).toBeInTheDocument();
+    expect(
+      within(ownerRow).queryByRole("button", { name: "Remove" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(ownerRow).queryByRole("button", { name: "Demote" }),
+    ).not.toBeInTheDocument();
+
+    // Step down allowed because owner + admin = 2
+    expect(
+      screen.getByRole("button", { name: "Step down from admin" }),
+    ).toBeInTheDocument();
+
+    // Admin leaving with remaining members always prompts for a successor, even when owner exists
+    await user.click(screen.getByRole("button", { name: "Leave group" }));
+    expect(screen.getByLabelText("Choose new admin")).toBeInTheDocument();
+  });
+
+  it("invalidates groupMembersRoot when blocking a peer so other groups update", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            peerId: "peer-other",
+            displayName: "Sam",
+            baseUrl: "https://sam.example.com",
+            role: "member",
+            isSelf: false,
+            isContact: false,
+            isBlocked: false,
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-block-invalidation",
+      kind: "group",
+      name: "Shared Group",
+      ownRole: "member",
+      memberCount: 2,
+    });
+
+    render(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[`/chat/${conv.id}`]}>
+            <Routes>
+              <Route
+                path="/chat/:conversationId"
+                element={
+                  <GroupMembersPanel
+                    conversation={conv}
+                    open={true}
+                    onClose={() => {}}
+                  />
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    const blockButton = await screen.findByRole("button", { name: "Block" });
+    await user.click(blockButton);
+
+    expect(client.setPeerBlocked).toHaveBeenCalledWith({
+      peerId: "peer-other",
+      blocked: true,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["groupMembers"],
+    });
   });
 });

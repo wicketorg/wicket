@@ -17,9 +17,11 @@ import {
 } from "../gen/wicket/v1/auth_pb";
 import {
   BeginAddPasskeyResponseSchema,
+  CancelDMRequestResponseSchema,
   CreateGroupResponseSchema,
   CreateInviteResponseSchema,
   DeletePasskeyResponseSchema,
+  DemoteGroupAdminResponseSchema,
   FinishAddPasskeyResponseSchema,
   GetMessageDeliveriesResponseSchema,
   GetProfileResponseSchema,
@@ -41,9 +43,11 @@ import {
   RespondDMRequestResponseSchema,
   RespondGroupInviteResponseSchema,
   RetryMessageResponseSchema,
+  RevokeGroupInviteResponseSchema,
   RevokeInviteResponseSchema,
   SendDMRequestResponseSchema,
   SendMessageResponseSchema,
+  SetPeerBlockedResponseSchema,
   SignOutEverywhereResponseSchema,
   StepDownGroupAdminResponseSchema,
   type SubscribeEventsResponse,
@@ -230,6 +234,9 @@ export function createMockClients() {
     listGroupInvites: vi.fn(async () =>
       create(ListGroupInvitesResponseSchema, { invites: [] }),
     ),
+    revokeGroupInvite: vi.fn(async (_req: { inviteId?: string }) =>
+      create(RevokeGroupInviteResponseSchema, {}),
+    ),
     respondGroupInvite: vi.fn(
       async (_req: { inviteId?: string; accept?: boolean }) =>
         create(RespondGroupInviteResponseSchema, {}),
@@ -237,6 +244,10 @@ export function createMockClients() {
     promoteGroupMember: vi.fn(
       async (_req: { conversationId?: string; peerId?: string }) =>
         create(PromoteGroupMemberResponseSchema, {}),
+    ),
+    demoteGroupAdmin: vi.fn(
+      async (_req: { conversationId?: string; peerId?: string }) =>
+        create(DemoteGroupAdminResponseSchema, {}),
     ),
     stepDownGroupAdmin: vi.fn(async (_req: { conversationId?: string }) =>
       create(StepDownGroupAdminResponseSchema, {}),
@@ -262,6 +273,13 @@ export function createMockClients() {
     respondDMRequest: vi.fn(
       async (_req: { requestId?: string; accept?: boolean }) =>
         create(RespondDMRequestResponseSchema, {}),
+    ),
+    cancelDMRequest: vi.fn(async (_req: { requestId?: string }) =>
+      create(CancelDMRequestResponseSchema, {}),
+    ),
+    setPeerBlocked: vi.fn(
+      async (_req: { peerId?: string; blocked?: boolean }) =>
+        create(SetPeerBlockedResponseSchema, {}),
     ),
     subscribeEvents: vi.fn(
       (

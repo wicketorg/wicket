@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { formatConnectError, formatServerHost } from "../lib/errors";
+import { getGroupNameCollisionWarning } from "../lib/identity";
 import { getUtf8ByteLength } from "../lib/messages";
 import { Avatar } from "./Avatar";
 import { CloseIcon } from "./Icons";
@@ -39,6 +40,11 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
     queryFn: () => client.listContacts({}),
   });
 
+  const conversationsQuery = useQuery({
+    queryKey: queryKeys.conversations,
+    queryFn: () => client.listConversations({}),
+  });
+
   const createMutation = useMutation({
     mutationFn: (vars: { name: string; contactIds: string[] }) =>
       client.createGroup(vars),
@@ -47,7 +53,7 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
       onClose();
       if (resp.conversation?.id) {
-        void navigate(`/chat/${resp.conversation.id}`);
+        void navigate(`/chat/${encodeURIComponent(resp.conversation.id)}`);
       }
     },
     onError: (err) => {
@@ -84,9 +90,18 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
   };
 
   const contacts = contactsQuery.data?.contacts ?? [];
+  const otherGroupNames = (conversationsQuery.data?.conversations ?? [])
+    .filter((c) => c.kind === "group")
+    .map((c) => c.name);
+  const contactNames = contacts.map((c) => c.displayName);
   const trimmedName = name.trim();
   const nameBytes = getUtf8ByteLength(trimmedName);
   const isNameOverLimit = nameBytes > MAX_GROUP_NAME_BYTES;
+  const nameCollisionWarning = getGroupNameCollisionWarning(
+    trimmedName,
+    contactNames,
+    otherGroupNames,
+  );
 
   const toggleContact = (contactId: string) => {
     setSelectedIds((prev) =>
@@ -179,6 +194,10 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
               <p className="mt-1 text-xs text-red-700 dark:text-red-400">
                 Group name must be {MAX_GROUP_NAME_BYTES} bytes or less.
               </p>
+            ) : nameCollisionWarning ? (
+              <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">
+                {nameCollisionWarning}
+              </p>
             ) : null}
           </div>
 
@@ -232,7 +251,7 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
                       <Avatar name={contact.displayName} size="sm" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium text-wk-text">
-                          {contact.displayName}
+                          <bdi>{contact.displayName}</bdi>
                         </span>
                         {host ? (
                           <span

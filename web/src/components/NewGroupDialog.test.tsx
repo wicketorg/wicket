@@ -76,6 +76,16 @@ describe("NewGroupDialog", () => {
       within(dialog).getByRole("button", { name: "Create group" }),
     ).toBeDisabled();
 
+    // Non-blocking collision warning against contact display name
+    await user.clear(nameInput);
+    await user.type(nameInput, "Ｂｏｂ");
+    expect(
+      within(dialog).getByText("Matches an existing contact name."),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Create group" }),
+    ).toBeEnabled();
+
     // Valid submit
     await user.clear(nameInput);
     await user.type(nameInput, "Road Trip");

@@ -7,6 +7,7 @@ import {
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
+import { formatSystemEvent } from "../lib/identity";
 import { formatMessageStatus } from "../lib/messages";
 import { Avatar } from "./Avatar";
 import { PendingRequestsSection } from "./PendingRequestsSection";
@@ -25,10 +26,16 @@ function statusBadgeClass(status: MessageStatus, hasFailed = false): string {
   }
 }
 
-function formatConversationPreview(conv: Conversation): string | null {
+function formatConversationPreview(
+  conv: Conversation,
+  resolvePeerName: (peerId: string) => string,
+): string | null {
   const lastMsg = conv.lastMessage;
   if (!lastMsg) {
     return null;
+  }
+  if (lastMsg.systemEvent) {
+    return formatSystemEvent(lastMsg.systemEvent, resolvePeerName);
   }
   if (conv.kind !== "group" || lastMsg.isSystem) {
     return lastMsg.body;
@@ -53,6 +60,19 @@ export function ConversationList({ className }: ConversationListProps) {
     queryKey: queryKeys.conversations,
     queryFn: () => client.listConversations({}),
   });
+
+  const contactsQuery = useQuery({
+    queryKey: queryKeys.contacts,
+    queryFn: () => client.listContacts({}),
+  });
+
+  const contactNameById = new Map<string, string>();
+  for (const contact of contactsQuery.data?.contacts ?? []) {
+    if (contact.id && contact.displayName) {
+      contactNameById.set(contact.id, contact.displayName);
+    }
+  }
+  const resolvePeerName = (peerId: string) => contactNameById.get(peerId) ?? "";
 
   const conversations = conversationsQuery.data?.conversations ?? [];
 
@@ -107,7 +127,7 @@ export function ConversationList({ className }: ConversationListProps) {
               ? conv.name || "Untitled group"
               : conv.peer?.displayName || "Unknown contact";
             const lastMsg = conv.lastMessage;
-            const preview = formatConversationPreview(conv);
+            const preview = formatConversationPreview(conv, resolvePeerName);
             const hasGroupFailure =
               isGroup &&
               lastMsg?.direction === MessageDirection.OUTGOING &&
@@ -123,11 +143,14 @@ export function ConversationList({ className }: ConversationListProps) {
               lastMsg && lastMsg.createdAtUnixMs > 0n
                 ? lastMsg.createdAtUnixMs
                 : conv.updatedAtUnixMs;
+            const memberCountLabel = isGroup
+              ? `${conv.memberCount} ${conv.memberCount === 1 ? "member" : "members"}`
+              : null;
 
             return (
               <NavLink
                 key={conv.id}
-                to={`/chat/${conv.id}`}
+                to={`/chat/${encodeURIComponent(conv.id)}`}
                 className={({ isActive }) =>
                   `flex min-h-11 items-center gap-3 rounded-xl px-3 py-2.5 text-wk-text transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-wk-accent ${
                     isActive ? "bg-wk-raised" : "hover:bg-wk-raised/60"
@@ -141,9 +164,16 @@ export function ConversationList({ className }: ConversationListProps) {
                 />
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex items-baseline justify-between gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-wk-text">
-                      {title}
-                    </span>
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="min-w-0 truncate text-[15px] font-semibold text-wk-text">
+                        <bdi>{title}</bdi>
+                      </span>
+                      {isGroup ? (
+                        <span className="shrink-0 rounded-full bg-wk-raised px-1.5 py-0.5 text-[10px] font-medium text-wk-muted">
+                          Group
+                        </span>
+                      ) : null}
+                    </div>
                     {timestampMs > 0n ? (
                       <span className="shrink-0 text-xs tabular-nums text-wk-muted">
                         {formatTimestamp(timestampMs)}
@@ -153,13 +183,18 @@ export function ConversationList({ className }: ConversationListProps) {
                   <div className="flex items-center gap-2">
                     {preview !== null ? (
                       <p className="min-w-0 flex-1 truncate text-[13px] text-wk-muted">
-                        {preview}
+                        <bdi>{preview}</bdi>
                       </p>
                     ) : (
                       <p className="min-w-0 flex-1 truncate text-[13px] italic text-wk-muted">
-                        No messages yet
+                        {memberCountLabel ?? "No messages yet"}
                       </p>
                     )}
+                    {isGroup && preview !== null && memberCountLabel ? (
+                      <span className="shrink-0 text-[11px] tabular-nums text-wk-muted">
+                        {memberCountLabel}
+                      </span>
+                    ) : null}
                     {statusLabel && lastMsg ? (
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadgeClass(lastMsg.status, hasGroupFailure)}`}

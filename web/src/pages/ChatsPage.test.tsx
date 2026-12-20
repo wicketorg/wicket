@@ -7,10 +7,12 @@ import {
   ContactSchema,
   ConversationSchema,
   GetProfileResponseSchema,
+  ListContactsResponseSchema,
   ListConversationsResponseSchema,
   MessageDirection,
   MessageSchema,
   MessageStatus,
+  SystemEventSchema,
 } from "../gen/wicket/v1/client_pb";
 import { createMockClients, renderApp } from "../test/mockClients";
 
@@ -265,18 +267,30 @@ describe("ChatsPage", () => {
   it("renders group conversations with rounded-square avatars and sender-prefixed previews", async () => {
     const { clients, client } = createMockClients();
 
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-priya",
+            displayName: "Priya",
+            baseUrl: "https://priya.example.com",
+          }),
+        ],
+      }),
+    );
+
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
         conversations: [
           create(ConversationSchema, {
-            id: "grp-1",
+            id: "grp/1",
             kind: "group",
             name: "Weekend Crew",
             memberCount: 3,
             ownRole: "admin",
             lastMessage: create(MessageSchema, {
               id: "msg-1",
-              conversationId: "grp-1",
+              conversationId: "grp/1",
               direction: MessageDirection.INCOMING,
               senderDisplayName: "Priya",
               body: "Bringing snacks",
@@ -313,7 +327,11 @@ describe("ChatsPage", () => {
               conversationId: "grp-3",
               direction: MessageDirection.INCOMING,
               isSystem: true,
-              body: "Priya joined",
+              body: "SPOOFED SYSTEM TEXT",
+              systemEvent: create(SystemEventSchema, {
+                type: "MEMBER_JOINED",
+                targetPeerId: "peer-priya",
+              }),
               status: MessageStatus.RECEIVED,
               createdAtUnixMs: 1700000100000n,
             }),
@@ -326,6 +344,12 @@ describe("ChatsPage", () => {
     renderApp(clients, "/chats");
 
     const grp1Link = await screen.findByRole("link", { name: /weekend crew/i });
+    expect(grp1Link).toHaveAttribute("href", "/chat/grp%2F1");
+    expect(within(grp1Link).getByText("Group")).toBeInTheDocument();
+    expect(within(grp1Link).getByText("3 members")).toBeInTheDocument();
+    expect(
+      within(grp1Link).getByText("Weekend Crew").closest("bdi"),
+    ).not.toBeNull();
     expect(
       within(grp1Link).getByText("Priya: Bringing snacks"),
     ).toBeInTheDocument();
@@ -341,5 +365,8 @@ describe("ChatsPage", () => {
 
     const grp3Link = screen.getByRole("link", { name: /running/i });
     expect(within(grp3Link).getByText("Priya joined")).toBeInTheDocument();
+    expect(
+      within(grp3Link).queryByText("SPOOFED SYSTEM TEXT"),
+    ).not.toBeInTheDocument();
   });
 });

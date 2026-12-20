@@ -202,7 +202,7 @@ Edit the unreleased group-chat migration (`00002_group_chat.sql`) in place:
   - Needs: 2, 3
   - Done when: `UNIQUE(conversation_id, public_id)` prevents cross-group/duplicate message collisions; system notices persist `system_event_json` and return `SystemEvent` on `Message`; both outboxes reload rows, verify active membership and `left_at`, guard `pending` updates, prune departed peers on leave/removal/retry, cap 2 in-flight per peer, and map remote errors to fixed local strings (stories 4, 5, 6).
   - Checks: `make gen && make lint && make test`
-- [ ] 5. Frontend identity disambiguation, structured notices, and safety controls (MR)
+- [x] 5. Frontend identity disambiguation, structured notices, and safety controls (MR)
   - Needs: 3, 4
   - Done when: UI renders inline verified host for non-contacts and NFKC-normalized name collisions, `<bdi>` + `encodeURIComponent`, group badge/member count/rename collision warning, invite roster contact matching, locally formatted `SystemEvent` notices, Owner badge + Demote/Remove admin, promote confirmation, successor selection on leave, Revoke invite, Block/Unblock toggle, Cancel DM request, and local delivery errors with Vitest coverage (stories 3, 4, 5).
   - Checks: `make gen && make lint && make test && make build`

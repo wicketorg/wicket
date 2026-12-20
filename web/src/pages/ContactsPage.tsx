@@ -56,7 +56,7 @@ export function ContactsPage() {
         queryClient.invalidateQueries({ queryKey: queryKeys.contacts }),
         queryClient.invalidateQueries({ queryKey: queryKeys.conversations }),
       ]);
-      navigate(`/chat/${resp.conversationId}`);
+      navigate(`/chat/${encodeURIComponent(resp.conversationId)}`);
     },
     onError: (err) => {
       setConnectingHost(null);
@@ -527,7 +527,7 @@ export function ContactsPage() {
                     <Avatar name={contact.displayName} size="md" />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-wk-text">
-                        {contact.displayName}
+                        <bdi>{contact.displayName}</bdi>
                       </p>
                       <p
                         translate="no"
@@ -539,7 +539,7 @@ export function ContactsPage() {
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <Link
-                      to={`/chat/${contact.conversationId}`}
+                      to={`/chat/${encodeURIComponent(contact.conversationId)}`}
                       className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-soft px-3.5 py-2 text-xs font-semibold text-wk-soft-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
                     >
                       Open chat

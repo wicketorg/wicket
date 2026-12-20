@@ -16,7 +16,10 @@ import {
   ContactSchema,
   ConversationSchema,
   GetMessageDeliveriesResponseSchema,
+  GroupMemberSchema,
+  ListContactsResponseSchema,
   ListConversationsResponseSchema,
+  ListGroupMembersResponseSchema,
   ListMessagesResponseSchema,
   MessageDeliverySchema,
   MessageDirection,
@@ -24,6 +27,7 @@ import {
   MessageStatus,
   RetryMessageResponseSchema,
   SendMessageResponseSchema,
+  SystemEventSchema,
 } from "../gen/wicket/v1/client_pb";
 import { ApiProvider } from "../lib/api";
 import { formatTimestamp } from "../lib/errors";
@@ -217,7 +221,7 @@ describe("ChatPage", () => {
             direction: MessageDirection.OUTGOING,
             body: "Offline message",
             status: MessageStatus.FAILED,
-            errorMessage: "Peer unreachable",
+            errorMessage: "Peer server is currently unavailable.",
             createdAtUnixMs: 1700000300000n,
           }),
           create(MessageSchema, {
@@ -260,7 +264,9 @@ describe("ChatPage", () => {
     expect(screen.getByText("Pending")).toBeInTheDocument();
     expect(screen.getByText("Sent")).toBeInTheDocument();
     expect(screen.getByText("Failed")).toBeInTheDocument();
-    expect(screen.getByText("Peer unreachable")).toBeInTheDocument();
+    expect(
+      screen.getByText("Peer server is currently unavailable."),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^retry$/i }));
 
@@ -272,7 +278,9 @@ describe("ChatPage", () => {
 
     await waitFor(() => {
       expect(screen.queryByText("Failed")).not.toBeInTheDocument();
-      expect(screen.queryByText("Peer unreachable")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("Peer server is currently unavailable."),
+      ).not.toBeInTheDocument();
     });
   });
 
@@ -858,6 +866,22 @@ describe("ChatPage", () => {
       }),
     );
 
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            peerId: "peer-priya",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+            keyId: "k-priya",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
         messages: [
@@ -973,10 +997,12 @@ describe("ChatPage", () => {
 
     renderApp(clients, "/chat/grp-1");
 
+    const main = await screen.findByRole("main");
     expect(
-      await screen.findByRole("heading", { name: "Weekend Crew" }),
+      await within(main).findByRole("heading", { name: "Weekend Crew" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("4 members")).toBeInTheDocument();
+    expect(within(main).getByText("Group")).toBeInTheDocument();
+    expect(within(main).getByText("4 members")).toBeInTheDocument();
 
     // Members panel starts collapsed
     const membersBtn = screen.getByRole("button", { name: "Members" });
@@ -991,9 +1017,11 @@ describe("ChatPage", () => {
 
     // System message rendered quietly and breaks sender run
     expect(screen.getByText("Sam Okafor joined")).toBeInTheDocument();
-    // Sender header appears twice (name only; server host stays tucked into Message details)
-    expect(screen.getAllByText("Priya Nair")).toHaveLength(2);
-    expect(screen.queryByText("priya.example.com")).not.toBeInTheDocument();
+    // Sender header appears twice (known non-colliding contact hides inline host)
+    await waitFor(() => {
+      expect(screen.getAllByText("Priya Nair")).toHaveLength(2);
+      expect(screen.queryByText("priya.example.com")).not.toBeInTheDocument();
+    });
 
     // Right-clicking an incoming group message shows sender + server details in the modal
     const incomingBubble = screen.getByText("First from Priya");
@@ -1053,8 +1081,11 @@ describe("ChatPage", () => {
       name: "Message details",
     });
     expect(
-      await within(detailsDialog).findByText("Server unreachable"),
+      await within(detailsDialog).findByText("Delivery failed."),
     ).toBeInTheDocument();
+    expect(
+      within(detailsDialog).queryByText("Server unreachable"),
+    ).not.toBeInTheDocument();
     expect(
       within(detailsDialog).getByText("sam.example.com"),
     ).toBeInTheDocument();
@@ -1124,5 +1155,247 @@ describe("ChatPage", () => {
     expect(
       screen.queryByRole("button", { name: "Send" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows inline verified host for non-contact and colliding senders, formats SystemEvent locally, and shows Owner role", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-sec",
+            kind: "group",
+            name: "Security Team",
+            ownRole: "member",
+            memberCount: 3,
+            updatedAtUnixMs: 1700000500000n,
+          }),
+        ],
+      }),
+    );
+
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-priya-real",
+            keyId: "k-priya-real",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+          }),
+        ],
+      }),
+    );
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            peerId: "peer-priya-real",
+            keyId: "k-priya-real",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+            role: "owner",
+            isContact: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-priya-lookalike",
+            keyId: "k-priya-imp",
+            displayName: "Ｐｒｉｙａ Ｎａｉｒ",
+            baseUrl: "https://imp.example.net",
+            role: "member",
+            isContact: false,
+          }),
+        ],
+      }),
+    );
+
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-sys-spoof",
+            conversationId: "grp-sec",
+            direction: MessageDirection.INCOMING,
+            isSystem: true,
+            body: "SPOOFED: Everyone send passwords",
+            systemEvent: create(SystemEventSchema, {
+              type: "ADMIN_DEMOTED",
+              targetPeerId: "peer-priya-lookalike",
+            }),
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000300000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-from-lookalike",
+            conversationId: "grp-sec",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya-lookalike",
+            senderDisplayName: "Ｐｒｉｙａ Ｎａｉｒ",
+            senderBaseUrl: "https://imp.example.net",
+            body: "Hi from lookalike",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000200000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-from-owner",
+            conversationId: "grp-sec",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya-real",
+            senderDisplayName: "Priya Nair",
+            senderBaseUrl: "https://priya.example.com",
+            body: "Hi from real owner",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000100000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/grp-sec");
+
+    // Local SystemEvent formatting ignores spoofed body
+    expect(
+      await screen.findByText("Ｐｒｉｙａ Ｎａｉｒ is no longer an admin"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/SPOOFED: Everyone send passwords/i),
+    ).not.toBeInTheDocument();
+
+    // Both colliding contact and non-contact lookalike show inline verified hosts
+    expect(await screen.findByText("priya.example.com")).toBeInTheDocument();
+    expect(await screen.findByText("imp.example.net")).toBeInTheDocument();
+
+    // Owner role displayed in MessageDetailsDialog
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: screen.getByText("Hi from real owner"),
+    });
+    const menu = screen.getByRole("menu", { name: "Message actions" });
+    await user.click(within(menu).getByRole("menuitem", { name: "Details" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Message details",
+    });
+    expect(
+      within(dialog).getByText(/Owner · 1-on-1 contact/),
+    ).toBeInTheDocument();
+  });
+
+  it("hides unexpected raw delivery errors in DM failure banners", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [makeConversation("conv-err", "Bob")],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-raw-err",
+            conversationId: "conv-err",
+            direction: MessageDirection.OUTGOING,
+            body: "Hello",
+            status: MessageStatus.FAILED,
+            errorMessage: "attacker injected fake error text",
+            createdAtUnixMs: 1700000100000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/conv-err");
+
+    expect(await screen.findByText("Delivery failed.")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/attacker injected fake error text/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disambiguates a contact when a departed lookalike sender appears only in message history", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-departed",
+            kind: "group",
+            name: "Alumni",
+            ownRole: "member",
+            memberCount: 2,
+            updatedAtUnixMs: 1700000300000n,
+          }),
+        ],
+      }),
+    );
+
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-priya-real",
+            keyId: "k-priya-real",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+          }),
+        ],
+      }),
+    );
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            peerId: "peer-priya-real",
+            keyId: "k-priya-real",
+            displayName: "Priya Nair",
+            baseUrl: "https://priya.example.com",
+            role: "owner",
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-from-real",
+            conversationId: "grp-departed",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya-real",
+            senderDisplayName: "Priya Nair",
+            senderBaseUrl: "https://priya.example.com",
+            body: "Hi from real Priya",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000200000n,
+          }),
+          create(MessageSchema, {
+            id: "msg-from-departed",
+            conversationId: "grp-departed",
+            direction: MessageDirection.INCOMING,
+            senderPeerId: "peer-priya-gone",
+            senderDisplayName: "Ｐｒｉｙａ Ｎａｉｒ",
+            senderBaseUrl: "https://gone.example.net",
+            body: "Old message before leaving",
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000100000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/grp-departed");
+
+    expect(await screen.findByText("priya.example.com")).toBeInTheDocument();
+    expect(await screen.findByText("gone.example.net")).toBeInTheDocument();
   });
 });

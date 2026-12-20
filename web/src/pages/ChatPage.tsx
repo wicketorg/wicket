@@ -30,11 +30,14 @@ import {
   MessageStatus,
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { formatConnectError, formatTimestamp } from "../lib/errors";
 import {
-  formatConnectError,
-  formatServerHost,
-  formatTimestamp,
-} from "../lib/errors";
+  extractVerifiedHost,
+  findCollidingPeerIds,
+  formatDeliveryError,
+  formatSystemEvent,
+  type PeerIdentityEntry,
+} from "../lib/identity";
 import {
   flattenChronologicalMessages,
   formatMessageStatus,
@@ -216,9 +219,15 @@ function MessageDetailsDialog({
 
   const senderName =
     senderMember?.displayName || message.senderDisplayName || "Unknown";
-  const senderHost = formatServerHost(
+  const senderHost = extractVerifiedHost(
     senderMember?.baseUrl || message.senderBaseUrl,
   );
+  const senderRoleLabel =
+    senderMember?.role === "owner"
+      ? "Owner"
+      : senderMember?.role === "admin"
+        ? "Admin"
+        : "Member";
 
   useEffect(() => {
     const previouslyFocused =
@@ -281,7 +290,9 @@ function MessageDetailsDialog({
                 <dt className="text-wk-muted">Sender</dt>
                 <dd className="flex min-w-0 items-center gap-2 font-medium text-wk-text">
                   <Avatar name={senderName} size="sm" />
-                  <span className="truncate">{senderName}</span>
+                  <span className="truncate">
+                    <bdi>{senderName}</bdi>
+                  </span>
                 </dd>
               </div>
               {senderHost ? (
@@ -299,7 +310,7 @@ function MessageDetailsDialog({
                 <div className="flex items-center justify-between gap-3 py-2.5">
                   <dt className="text-wk-muted">Role</dt>
                   <dd className="text-wk-text">
-                    {senderMember.role === "admin" ? "Admin" : "Member"}
+                    {senderRoleLabel}
                     {" · "}
                     {senderMember.isContact ? "1-on-1 contact" : "Group member"}
                   </dd>
@@ -333,11 +344,12 @@ function MessageDetailsDialog({
               className="divide-y divide-wk-line/60"
             >
               {(deliveriesQuery.data?.deliveries ?? []).map((delivery) => {
-                const host = formatServerHost(delivery.baseUrl);
+                const host = extractVerifiedHost(delivery.baseUrl);
                 const statusLabel =
                   formatMessageStatus(delivery.status) ?? "Unknown";
                 const isDeliveryFailed =
                   delivery.status === MessageStatus.FAILED;
+                const localError = formatDeliveryError(delivery.errorMessage);
                 return (
                   <li
                     key={delivery.peerId}
@@ -346,7 +358,7 @@ function MessageDetailsDialog({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 truncate text-wk-text">
                         <span className="font-medium">
-                          {delivery.displayName || "Unknown"}
+                          <bdi>{delivery.displayName || "Unknown"}</bdi>
                         </span>
                         {host ? (
                           <>
@@ -372,9 +384,9 @@ function MessageDetailsDialog({
                         {statusLabel}
                       </span>
                     </div>
-                    {delivery.errorMessage ? (
+                    {localError ? (
                       <p className="text-red-700 dark:text-red-400">
-                        {delivery.errorMessage}
+                        {localError}
                       </p>
                     ) : null}
                   </li>
@@ -531,12 +543,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     [conversationId],
   );
 
-  const selectContactPeer = useCallback(
-    (data: ListContactsResponse) =>
-      data.contacts.find((c) => c.conversationId === conversationId),
-    [conversationId],
-  );
-
   const conversationQuery = useQuery({
     queryKey: queryKeys.conversations,
     queryFn: () => client.listConversations({}),
@@ -547,12 +553,30 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const isGroup = conversation?.kind === "group";
   const isLeft = isGroup && conversation.leftAtUnixMs > 0n;
 
-  const contactPeerQuery = useQuery({
+  const selectContacts = useCallback(
+    (data: ListContactsResponse) => data.contacts,
+    [],
+  );
+
+  const contactsQuery = useQuery({
     queryKey: queryKeys.contacts,
     queryFn: () => client.listContacts({}),
-    select: selectContactPeer,
-    enabled: !isGroup,
+    select: selectContacts,
   });
+
+  const groupMembersQuery = useQuery({
+    queryKey: queryKeys.groupMembers(conversationId),
+    queryFn: () => client.listGroupMembers({ conversationId }),
+    enabled: isGroup && conversationId.length > 0,
+  });
+
+  const contacts = contactsQuery.data ?? [];
+  const groupMembers = groupMembersQuery.data?.members ?? [];
+
+  const contactPeer = useMemo(
+    () => contacts.find((c) => c.conversationId === conversationId),
+    [contacts, conversationId],
+  );
 
   const messagesQuery = useInfiniteQuery({
     queryKey: queryKeys.messages(conversationId),
@@ -572,12 +596,72 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     enabled: conversationId.length > 0,
   });
 
-  const peer = conversation?.peer ?? contactPeerQuery.data;
+  const peer = conversation?.peer ?? contactPeer;
 
   const messages = useMemo(
     () => flattenChronologicalMessages(messagesQuery.data),
     [messagesQuery.data],
   );
+
+  const { memberByPeerId, contactByPeerId, collidingPeerIds, resolvePeerName } =
+    useMemo(() => {
+      const mByPeerId = new Map<string, (typeof groupMembers)[number]>();
+      for (const m of groupMembers) {
+        if (m.peerId) {
+          mByPeerId.set(m.peerId, m);
+        }
+      }
+      const cByPeerId = new Map<string, (typeof contacts)[number]>();
+      for (const c of contacts) {
+        if (c.id) {
+          cByPeerId.set(c.id, c);
+        }
+      }
+      const messageSenders: PeerIdentityEntry[] = [];
+      const seenSenderIds = new Set<string>();
+      for (const msg of messages) {
+        if (
+          msg.direction !== MessageDirection.INCOMING ||
+          msg.isSystem ||
+          !msg.senderPeerId ||
+          seenSenderIds.has(msg.senderPeerId) ||
+          mByPeerId.has(msg.senderPeerId) ||
+          cByPeerId.has(msg.senderPeerId)
+        ) {
+          continue;
+        }
+        seenSenderIds.add(msg.senderPeerId);
+        messageSenders.push({
+          peerId: msg.senderPeerId,
+          displayName: msg.senderDisplayName,
+        });
+      }
+      const entries: PeerIdentityEntry[] = [
+        ...groupMembers.map((m) => ({
+          peerId: m.peerId,
+          keyId: m.keyId,
+          displayName: m.displayName,
+          isSelf: m.isSelf,
+        })),
+        ...contacts.map((c) => ({
+          peerId: c.id,
+          keyId: c.keyId,
+          displayName: c.displayName,
+        })),
+        ...messageSenders,
+      ];
+      const colliding = findCollidingPeerIds(entries);
+      const resolve = (peerId: string): string =>
+        mByPeerId.get(peerId)?.displayName ||
+        cByPeerId.get(peerId)?.displayName ||
+        "";
+      return {
+        memberByPeerId: mByPeerId,
+        contactByPeerId: cByPeerId,
+        collidingPeerIds: colliding,
+        resolvePeerName: resolve,
+      };
+    }, [contacts, groupMembers, messages]);
 
   const newestMessageId = messages[messages.length - 1]?.id ?? null;
   const [sendScrollCount, setSendScrollCount] = useState(0);
@@ -762,9 +846,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           </Link>
           <Avatar name={title} size="md" shape={isGroup ? "group" : "circle"} />
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-semibold tracking-tight text-wk-text">
-              {title}
-            </h1>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h1 className="truncate text-base font-semibold tracking-tight text-wk-text">
+                <bdi>{title}</bdi>
+              </h1>
+              {isGroup ? (
+                <span className="shrink-0 rounded-full bg-wk-raised px-2 py-0.5 text-[11px] font-medium text-wk-muted">
+                  Group
+                </span>
+              ) : null}
+            </div>
             {isGroup && groupSubtitle ? (
               <p className="truncate text-xs text-wk-muted">{groupSubtitle}</p>
             ) : peer?.baseUrl ? (
@@ -873,13 +964,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
               <ol className="flex flex-col">
                 {messages.map((msg, index) => {
                   if (msg.isSystem) {
+                    const systemText = msg.systemEvent
+                      ? formatSystemEvent(msg.systemEvent, resolvePeerName)
+                      : msg.body;
                     return (
                       <li
                         key={msg.id}
                         className="message-item my-2.5 flex justify-center"
                       >
                         <p className="rounded-full bg-wk-raised/60 px-3 py-1 text-center text-xs text-wk-muted">
-                          {msg.body}
+                          <bdi>{systemText}</bdi>
                         </p>
                       </li>
                     );
@@ -928,6 +1022,37 @@ function ChatThread({ conversationId }: { conversationId: string }) {
 
                   const showSenderHeader =
                     isGroup && !isOutgoing && isFirstInRun;
+                  const senderMember =
+                    showSenderHeader && msg.senderPeerId
+                      ? memberByPeerId.get(msg.senderPeerId)
+                      : undefined;
+                  const senderContact =
+                    showSenderHeader && msg.senderPeerId
+                      ? contactByPeerId.get(msg.senderPeerId)
+                      : undefined;
+                  const senderIsContact = senderMember
+                    ? senderMember.isContact
+                    : Boolean(senderContact);
+                  const senderColliding =
+                    Boolean(msg.senderPeerId) &&
+                    collidingPeerIds.has(msg.senderPeerId);
+                  const senderDisplayName =
+                    senderMember?.displayName ||
+                    senderContact?.displayName ||
+                    msg.senderDisplayName ||
+                    "Unknown";
+                  const senderHost = extractVerifiedHost(
+                    senderMember?.baseUrl ||
+                      senderContact?.baseUrl ||
+                      msg.senderBaseUrl,
+                  );
+                  const showSenderHost =
+                    Boolean(senderHost) &&
+                    (!senderIsContact || senderColliding);
+                  const localDeliveryError =
+                    isFailed && msg.errorMessage && !isGroup
+                      ? formatDeliveryError(msg.errorMessage)
+                      : "";
 
                   const spacingClass =
                     index === 0 ? "" : isFirstInRun ? "mt-3" : "mt-0.5";
@@ -943,8 +1068,18 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       className={`message-item flex flex-col ${spacingClass} ${isOutgoing ? "items-end" : "items-start"}`}
                     >
                       {showSenderHeader ? (
-                        <div className="mb-1 max-w-[85%] text-xs font-medium text-wk-muted">
-                          {msg.senderDisplayName || "Unknown"}
+                        <div className="mb-1 flex max-w-[85%] flex-wrap items-center gap-1.5 text-xs font-medium text-wk-muted">
+                          <span className="truncate">
+                            <bdi>{senderDisplayName}</bdi>
+                          </span>
+                          {showSenderHost ? (
+                            <span
+                              translate="no"
+                              className="truncate font-mono text-[11px] font-normal text-wk-muted"
+                            >
+                              {senderHost}
+                            </span>
+                          ) : null}
                         </div>
                       ) : null}
 
@@ -1013,9 +1148,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         </div>
                       ) : null}
 
-                      {isFailed && msg.errorMessage && !isGroup ? (
+                      {localDeliveryError ? (
                         <p className="mt-0.5 max-w-[85%] text-right text-xs text-red-700 dark:text-red-400">
-                          {msg.errorMessage}
+                          {localDeliveryError}
                         </p>
                       ) : null}
                     </li>

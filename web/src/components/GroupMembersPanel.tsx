@@ -3,7 +3,13 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import type { Conversation } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
-import { formatConnectError, formatServerHost } from "../lib/errors";
+import { formatConnectError, formatTimestamp } from "../lib/errors";
+import {
+  extractVerifiedHost,
+  findCollidingPeerIds,
+  getGroupNameCollisionWarning,
+  type PeerIdentityEntry,
+} from "../lib/identity";
 import { getUtf8ByteLength } from "../lib/messages";
 import { Avatar } from "./Avatar";
 import { CloseIcon } from "./Icons";
@@ -45,6 +51,9 @@ function GroupMembersPanelContent({
 
   const [renameDraft, setRenameDraft] = useState(conversation.name);
   const [inviteContactId, setInviteContactId] = useState("");
+  const [confirmPromotePeerId, setConfirmPromotePeerId] = useState<
+    string | null
+  >(null);
   const [confirmRemovePeerId, setConfirmRemovePeerId] = useState<string | null>(
     null,
   );
@@ -79,12 +88,25 @@ function GroupMembersPanelContent({
   });
 
   const isLeft = conversation.leftAtUnixMs > 0n;
-  const isAdmin = !isLeft && conversation.ownRole === "admin";
+  const isOwner = !isLeft && conversation.ownRole === "owner";
+  const isAdminOnly = !isLeft && conversation.ownRole === "admin";
+  const isAdminOrOwner = isOwner || isAdminOnly;
 
   const contactsQuery = useQuery({
     queryKey: queryKeys.contacts,
     queryFn: () => client.listContacts({}),
-    enabled: isAdmin,
+  });
+
+  const conversationsQuery = useQuery({
+    queryKey: queryKeys.conversations,
+    queryFn: () => client.listConversations({}),
+    enabled: isAdminOrOwner,
+  });
+
+  const groupInvitesQuery = useQuery({
+    queryKey: queryKeys.groupInvites,
+    queryFn: () => client.listGroupInvites({}),
+    enabled: isAdminOrOwner,
   });
 
   const dmRequestsQuery = useQuery({
@@ -133,17 +155,46 @@ function GroupMembersPanelContent({
     },
   });
 
+  const revokeInviteMutation = useMutation({
+    mutationFn: (inviteId: string) => client.revokeGroupInvite({ inviteId }),
+    onSuccess: () => {
+      setActionError(null);
+      setStatusNotice("Invite revoked.");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.groupInvites });
+      refreshGroupState();
+    },
+    onError: (err) => {
+      setStatusNotice(null);
+      setActionError(formatConnectError(err, "Could not revoke invite."));
+    },
+  });
+
   const promoteMutation = useMutation({
     mutationFn: (peerId: string) =>
       client.promoteGroupMember({ conversationId: conversation.id, peerId }),
     onSuccess: () => {
       setActionError(null);
+      setConfirmPromotePeerId(null);
       setStatusNotice("Member promoted to admin.");
       refreshGroupState();
     },
     onError: (err) => {
       setStatusNotice(null);
       setActionError(formatConnectError(err, "Could not promote member."));
+    },
+  });
+
+  const demoteMutation = useMutation({
+    mutationFn: (peerId: string) =>
+      client.demoteGroupAdmin({ conversationId: conversation.id, peerId }),
+    onSuccess: () => {
+      setActionError(null);
+      setStatusNotice("Admin demoted to member.");
+      refreshGroupState();
+    },
+    onError: (err) => {
+      setStatusNotice(null);
+      setActionError(formatConnectError(err, "Could not demote admin."));
     },
   });
 
@@ -154,6 +205,7 @@ function GroupMembersPanelContent({
       setActionError(null);
       setConfirmRemovePeerId(null);
       setStatusNotice("Member removed.");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.groupInvites });
       refreshGroupState();
     },
     onError: (err) => {
@@ -211,7 +263,7 @@ function GroupMembersPanelContent({
       });
       if (resp.conversationId) {
         onClose();
-        void navigate(`/chat/${resp.conversationId}`);
+        void navigate(`/chat/${encodeURIComponent(resp.conversationId)}`);
         return;
       }
       setStatusNotice("Direct message request sent.");
@@ -224,19 +276,77 @@ function GroupMembersPanelContent({
     },
   });
 
+  const cancelDMMutation = useMutation({
+    mutationFn: (requestId: string) => client.cancelDMRequest({ requestId }),
+    onSuccess: () => {
+      setActionError(null);
+      setStatusNotice("Direct message request cancelled.");
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dmRequests });
+    },
+    onError: (err) => {
+      setStatusNotice(null);
+      setActionError(
+        formatConnectError(err, "Could not cancel message request."),
+      );
+    },
+  });
+
+  const blockMutation = useMutation({
+    mutationFn: (vars: { peerId: string; blocked: boolean }) =>
+      client.setPeerBlocked(vars),
+    onSuccess: (_resp, vars) => {
+      setActionError(null);
+      setStatusNotice(vars.blocked ? "Peer blocked." : "Peer unblocked.");
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.groupMembersRoot,
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dmRequests });
+    },
+    onError: (err) => {
+      setStatusNotice(null);
+      setActionError(formatConnectError(err, "Could not update block status."));
+    },
+  });
+
   const rawMembers = membersQuery.data?.members ?? [];
   const members = [...rawMembers].sort(
     (a, b) => Number(b.isSelf) - Number(a.isSelf),
   );
-  const adminCount = members.filter((m) => m.role === "admin").length;
-  const otherMembers = members.filter((m) => !m.isSelf);
-  const isLastAdminWithOthers =
-    isAdmin && adminCount === 1 && otherMembers.length > 0;
+  const contacts = contactsQuery.data?.contacts ?? [];
 
-  const outgoingPendingDMPeerIds = new Set(
-    (dmRequestsQuery.data?.requests ?? [])
-      .filter((r) => r.direction === "outgoing" && r.status === "pending")
-      .map((r) => r.peerId),
+  const identityEntries: PeerIdentityEntry[] = [
+    ...members.map((member) => ({
+      peerId: member.peerId,
+      keyId: member.keyId,
+      displayName: member.displayName,
+      isSelf: member.isSelf,
+    })),
+    ...contacts.map((contact) => ({
+      peerId: contact.id,
+      keyId: contact.keyId,
+      displayName: contact.displayName,
+    })),
+  ];
+  const collidingPeerIds = findCollidingPeerIds(identityEntries);
+
+  const ownerOrAdminCount = members.filter(
+    (m) => m.role === "owner" || m.role === "admin",
+  ).length;
+  const otherMembers = members.filter((m) => !m.isSelf);
+  const mustChooseSuccessor = isAdminOrOwner && otherMembers.length > 0;
+
+  const outgoingPendingDMByPeerId = new Map<string, string>();
+  for (const req of dmRequestsQuery.data?.requests ?? []) {
+    if (req.direction === "outgoing" && req.status === "pending") {
+      outgoingPendingDMByPeerId.set(req.peerId, req.requestId);
+    }
+  }
+
+  const pendingOutgoingInvites = (groupInvitesQuery.data?.invites ?? []).filter(
+    (inv) =>
+      inv.direction === "outgoing" &&
+      inv.status === "pending" &&
+      inv.groupId === conversation.id,
   );
 
   const memberPeerIds = new Set(
@@ -245,7 +355,7 @@ function GroupMembersPanelContent({
   const memberKeyIds = new Set(
     members.filter((m) => !m.isSelf && m.keyId).map((m) => m.keyId),
   );
-  const invitableContacts = (contactsQuery.data?.contacts ?? []).filter(
+  const invitableContacts = contacts.filter(
     (contact) =>
       !memberPeerIds.has(contact.id) &&
       (!contact.keyId || !memberKeyIds.has(contact.keyId)),
@@ -264,15 +374,28 @@ function GroupMembersPanelContent({
   const trimmedRename = renameDraft.trim();
   const isRenameOverLimit =
     getUtf8ByteLength(trimmedRename) > MAX_GROUP_NAME_BYTES;
+  const contactNames = contacts.map((contact) => contact.displayName);
+  const otherGroupNames = (conversationsQuery.data?.conversations ?? [])
+    .filter((c) => c.kind === "group" && c.id !== conversation.id)
+    .map((c) => c.name);
+  const renameCollisionWarning = getGroupNameCollisionWarning(
+    trimmedRename,
+    contactNames,
+    otherGroupNames,
+  );
 
   const isBusy =
     renameMutation.isPending ||
     inviteMutation.isPending ||
+    revokeInviteMutation.isPending ||
     promoteMutation.isPending ||
+    demoteMutation.isPending ||
     removeMutation.isPending ||
     stepDownMutation.isPending ||
     leaveMutation.isPending ||
-    sendDMMutation.isPending;
+    sendDMMutation.isPending ||
+    cancelDMMutation.isPending ||
+    blockMutation.isPending;
 
   const handleRenameSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -354,7 +477,7 @@ function GroupMembersPanelContent({
             </p>
           ) : null}
 
-          {isAdmin ? (
+          {isAdminOrOwner ? (
             <form
               onSubmit={handleRenameSubmit}
               className="space-y-2 rounded-xl border border-wk-line bg-wk-bg p-3"
@@ -397,11 +520,18 @@ function GroupMembersPanelContent({
                 <p className="text-xs text-red-700 dark:text-red-400">
                   Group name must be {MAX_GROUP_NAME_BYTES} bytes or less.
                 </p>
+              ) : renameCollisionWarning ? (
+                <p
+                  role="status"
+                  className="text-xs text-amber-800 dark:text-amber-300"
+                >
+                  {renameCollisionWarning}
+                </p>
               ) : null}
             </form>
           ) : null}
 
-          {isAdmin && invitableContacts.length > 0 ? (
+          {isAdminOrOwner && invitableContacts.length > 0 ? (
             <form
               onSubmit={handleInviteSubmit}
               className="space-y-2 rounded-xl border border-wk-line bg-wk-bg p-3"
@@ -423,7 +553,7 @@ function GroupMembersPanelContent({
                 >
                   <option value="">Select a contact…</option>
                   {invitableContacts.map((contact) => {
-                    const host = formatServerHost(contact.baseUrl);
+                    const host = extractVerifiedHost(contact.baseUrl);
                     return (
                       <option key={contact.id} value={contact.id}>
                         {host
@@ -444,6 +574,57 @@ function GroupMembersPanelContent({
             </form>
           ) : null}
 
+          {isAdminOrOwner && pendingOutgoingInvites.length > 0 ? (
+            <div className="space-y-2 rounded-xl border border-wk-line bg-wk-bg p-3">
+              <h3 className="text-xs font-medium text-wk-text">
+                Pending invites
+              </h3>
+              <ul aria-label="Pending group invites" className="space-y-2">
+                {pendingOutgoingInvites.map((inv) => {
+                  const host = extractVerifiedHost(inv.inviteeBaseUrl);
+                  const isRevoking =
+                    revokeInviteMutation.isPending &&
+                    revokeInviteMutation.variables === inv.inviteId;
+                  return (
+                    <li
+                      key={inv.inviteId}
+                      className="flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-wk-text">
+                          <bdi>{inv.inviteeDisplayName || "Unknown"}</bdi>
+                        </p>
+                        {host ? (
+                          <p
+                            translate="no"
+                            className="truncate font-mono text-[11px] text-wk-muted"
+                          >
+                            {host}
+                          </p>
+                        ) : null}
+                        {inv.expiresAtUnixMs > 0n ? (
+                          <p className="truncate tabular-nums text-[11px] text-wk-muted">
+                            Expires {formatTimestamp(inv.expiresAtUnixMs)}
+                          </p>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          revokeInviteMutation.mutate(inv.inviteId)
+                        }
+                        className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
+                      >
+                        {isRevoking ? "Revoking…" : "Revoke"}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
+
           {membersQuery.isLoading ? (
             <p role="status" className="text-sm text-wk-muted">
               Loading members…
@@ -461,19 +642,38 @@ function GroupMembersPanelContent({
           ) : (
             <ul className="space-y-2" aria-label="Group members">
               {members.map((member) => {
-                const host = formatServerHost(member.baseUrl);
+                const host = extractVerifiedHost(member.baseUrl);
+                const isMemberOwner = member.role === "owner";
                 const isMemberAdmin = member.role === "admin";
+                const isMemberRegular = !isMemberOwner && !isMemberAdmin;
+                const isGroupOnlyPeer = !member.isSelf && !member.isContact;
+                const isColliding =
+                  !member.isSelf && collidingPeerIds.has(member.peerId);
+                const showInlineHost =
+                  Boolean(host) && (isGroupOnlyPeer || isColliding);
                 const isUnreachable =
                   !member.isSelf && member.consecutiveFailures >= 2;
-                const canMessageDirectly =
-                  !isLeft && !member.isSelf && !member.isContact;
-                const hasPendingDMRequest =
-                  canMessageDirectly &&
-                  outgoingPendingDMPeerIds.has(member.peerId);
-                const canManageMember =
-                  isAdmin && !member.isSelf && !isMemberAdmin;
+                const canMessageDirectly = !isLeft && isGroupOnlyPeer;
+                const pendingDMRequestId = canMessageDirectly
+                  ? outgoingPendingDMByPeerId.get(member.peerId)
+                  : undefined;
+                const canPromote =
+                  isAdminOrOwner && !member.isSelf && isMemberRegular;
+                const canDemote = isOwner && !member.isSelf && isMemberAdmin;
+                const canRemove =
+                  !member.isSelf &&
+                  ((isOwner && !isMemberOwner) ||
+                    (isAdminOnly && isMemberRegular));
+                const isConfirmingPromote =
+                  confirmPromotePeerId === member.peerId;
                 const isConfirmingRemove =
                   confirmRemovePeerId === member.peerId;
+                const hasActions =
+                  canMessageDirectly ||
+                  isGroupOnlyPeer ||
+                  canPromote ||
+                  canDemote ||
+                  canRemove;
 
                 return (
                   <li
@@ -485,28 +685,47 @@ function GroupMembersPanelContent({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-medium text-wk-text">
-                            {member.displayName}
+                            <bdi>{member.displayName}</bdi>
                           </span>
+                          {showInlineHost ? (
+                            <span
+                              translate="no"
+                              className="truncate font-mono text-[11px] text-wk-muted"
+                            >
+                              {host}
+                            </span>
+                          ) : null}
                           {member.isSelf ? (
                             <span className="rounded-full bg-wk-raised px-2 py-0.5 text-[11px] font-medium text-wk-muted">
                               You
                             </span>
                           ) : null}
-                          {isMemberAdmin ? (
+                          {isMemberOwner ? (
+                            <span className="rounded-full bg-wk-soft px-2 py-0.5 text-[11px] font-medium text-wk-soft-text">
+                              Owner
+                            </span>
+                          ) : isMemberAdmin ? (
                             <span className="rounded-full bg-wk-soft px-2 py-0.5 text-[11px] font-medium text-wk-soft-text">
                               Admin
                             </span>
                           ) : null}
-                        </div>
-                        <p className="mt-0.5 truncate text-xs text-wk-muted">
-                          {member.isSelf ? "Your server" : null}
-                          {member.isSelf && host ? " · " : null}
-                          {host ? (
-                            <span translate="no" className="font-mono">
-                              {host}
+                          {member.isBlocked ? (
+                            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-medium text-red-800 dark:bg-red-950/70 dark:text-red-300">
+                              Blocked
                             </span>
                           ) : null}
-                        </p>
+                        </div>
+                        {member.isSelf || (host && !showInlineHost) ? (
+                          <p className="mt-0.5 truncate text-xs text-wk-muted">
+                            {member.isSelf ? "Your server" : null}
+                            {member.isSelf && host ? " · " : null}
+                            {host ? (
+                              <span translate="no" className="font-mono">
+                                {host}
+                              </span>
+                            ) : null}
+                          </p>
+                        ) : null}
                         {isUnreachable ? (
                           <p className="mt-1 text-xs text-wk-muted">
                             Unreachable
@@ -515,13 +734,25 @@ function GroupMembersPanelContent({
                       </div>
                     </div>
 
-                    {canMessageDirectly || canManageMember ? (
+                    {hasActions ? (
                       <div className="mt-2.5 flex flex-wrap items-center gap-2">
                         {canMessageDirectly ? (
-                          hasPendingDMRequest ? (
-                            <span className="text-xs text-wk-muted">
-                              Request sent
-                            </span>
+                          pendingDMRequestId ? (
+                            <>
+                              <span className="text-xs text-wk-muted">
+                                Request sent
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  cancelDMMutation.mutate(pendingDMRequestId)
+                                }
+                                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
+                              >
+                                Cancel request
+                              </button>
+                            </>
                           ) : (
                             <button
                               type="button"
@@ -536,32 +767,89 @@ function GroupMembersPanelContent({
                           )
                         ) : null}
 
-                        {canManageMember && !isConfirmingRemove ? (
+                        {isGroupOnlyPeer ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              blockMutation.mutate({
+                                peerId: member.peerId,
+                                blocked: !member.isBlocked,
+                              })
+                            }
+                            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
+                          >
+                            {member.isBlocked ? "Unblock" : "Block"}
+                          </button>
+                        ) : null}
+
+                        {!isConfirmingPromote && !isConfirmingRemove ? (
                           <>
+                            {canPromote ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setConfirmRemovePeerId(null);
+                                  setConfirmPromotePeerId(member.peerId);
+                                }}
+                                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
+                              >
+                                Promote
+                              </button>
+                            ) : null}
+                            {canDemote ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  demoteMutation.mutate(member.peerId)
+                                }
+                                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
+                              >
+                                Demote
+                              </button>
+                            ) : null}
+                            {canRemove ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setConfirmPromotePeerId(null);
+                                  setConfirmRemovePeerId(member.peerId);
+                                }}
+                                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
+                              >
+                                Remove
+                              </button>
+                            ) : null}
+                          </>
+                        ) : null}
+
+                        {canPromote && isConfirmingPromote ? (
+                          <div className="flex w-full items-center gap-2">
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() =>
                                 promoteMutation.mutate(member.peerId)
                               }
-                              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
+                              className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-wk-own px-3 py-1.5 text-xs font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                             >
-                              Promote
+                              Confirm promote
                             </button>
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() =>
-                                setConfirmRemovePeerId(member.peerId)
-                              }
-                              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
+                              onClick={() => setConfirmPromotePeerId(null)}
+                              className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                             >
-                              Remove
+                              Cancel
                             </button>
-                          </>
+                          </div>
                         ) : null}
 
-                        {canManageMember && isConfirmingRemove ? (
+                        {canRemove && isConfirmingRemove ? (
                           <div className="flex w-full items-center gap-2">
                             <button
                               type="button"
@@ -593,7 +881,7 @@ function GroupMembersPanelContent({
 
           {!isLeft ? (
             <div className="space-y-2 border-t border-wk-line pt-4">
-              {isAdmin && adminCount >= 2 ? (
+              {isAdminOnly && ownerOrAdminCount >= 2 ? (
                 confirmStepDown ? (
                   <div className="space-y-2 rounded-xl border border-wk-line bg-wk-bg p-3">
                     <p className="text-xs text-wk-muted">
@@ -633,17 +921,17 @@ function GroupMembersPanelContent({
               {confirmLeave ? (
                 <div className="space-y-2 rounded-xl border border-red-200 bg-red-50/70 p-3 dark:border-red-900/60 dark:bg-red-950/40">
                   <p className="text-xs text-red-900 dark:text-red-200">
-                    {isLastAdminWithOthers
-                      ? "You are the last admin. Choose a new admin before leaving."
+                    {mustChooseSuccessor
+                      ? "Choose a successor before leaving this group."
                       : "Leave this group? Past messages will remain read-only."}
                   </p>
-                  {isLastAdminWithOthers ? (
+                  {mustChooseSuccessor ? (
                     <div>
                       <label
                         htmlFor={successorSelectId}
                         className="mb-1 block text-xs font-medium text-red-900 dark:text-red-200"
                       >
-                        Choose new admin
+                        {isOwner ? "Choose new owner" : "Choose new admin"}
                       </label>
                       <select
                         id={successorSelectId}
@@ -654,7 +942,7 @@ function GroupMembersPanelContent({
                       >
                         <option value="">Select a member…</option>
                         {otherMembers.map((member) => {
-                          const host = formatServerHost(member.baseUrl);
+                          const host = extractVerifiedHost(member.baseUrl);
                           return (
                             <option key={member.peerId} value={member.peerId}>
                               {host
@@ -673,11 +961,11 @@ function GroupMembersPanelContent({
                         isBusy ||
                         membersQuery.isLoading ||
                         membersQuery.isError ||
-                        (isLastAdminWithOthers && !effectiveSuccessorPeerId)
+                        (mustChooseSuccessor && !effectiveSuccessorPeerId)
                       }
                       onClick={() =>
                         leaveMutation.mutate(
-                          isLastAdminWithOthers ? effectiveSuccessorPeerId : "",
+                          mustChooseSuccessor ? effectiveSuccessorPeerId : "",
                         )
                       }
                       className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
