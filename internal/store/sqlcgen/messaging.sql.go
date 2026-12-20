@@ -437,6 +437,15 @@ SELECT
     c.id,
     c.public_id,
     c.kind,
+    c.name,
+    c.own_role,
+    c.left_at,
+    CAST(CASE
+        WHEN c.kind = 'group' THEN
+            (SELECT COUNT(*) FROM conversation_members cm3 WHERE cm3.conversation_id = c.id)
+            + CASE WHEN c.left_at IS NULL THEN 1 ELSE 0 END
+        ELSE 0
+    END AS INTEGER) AS member_count,
     c.created_at,
     c.updated_at,
     CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,
@@ -481,6 +490,10 @@ type ListConversationsWithDetailsRow struct {
 	ID                      int64
 	PublicID                string
 	Kind                    string
+	Name                    string
+	OwnRole                 string
+	LeftAt                  sql.NullInt64
+	MemberCount             int64
 	CreatedAt               int64
 	UpdatedAt               int64
 	LatestActivityAt        int64
@@ -511,6 +524,10 @@ func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConve
 			&i.ID,
 			&i.PublicID,
 			&i.Kind,
+			&i.Name,
+			&i.OwnRole,
+			&i.LeftAt,
+			&i.MemberCount,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.LatestActivityAt,

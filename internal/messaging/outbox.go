@@ -439,12 +439,12 @@ func (w *OutboxWorker) sendSignedDelivery(
 
 	remoteClient, err := w.peerClient.PeerServiceClient(peerBaseURL)
 	if err != nil {
-		return isPermanentDeliveryError(err), fmt.Errorf("create peer client: %w", err)
+		return peerclient.IsPermanentPeerError(err), fmt.Errorf("create peer client: %w", err)
 	}
 
 	rpcResp, err := remoteClient.DeliverMessage(ctx, connect.NewRequest(signedReq))
 	if err != nil {
-		return isPermanentDeliveryError(err), err
+		return peerclient.IsPermanentPeerError(err), err
 	}
 
 	respEnv := rpcResp.Msg
@@ -614,38 +614,6 @@ func (w *OutboxWorker) defaultBackoff(attempt int64) time.Duration {
 		return delay
 	}
 	return half + time.Duration(n.Int64())
-}
-
-func isPermanentDeliveryError(err error) bool {
-	if errors.Is(err, peerclient.ErrInsecureScheme) ||
-		errors.Is(err, peerclient.ErrInvalidPeerURL) ||
-		errors.Is(err, peerclient.ErrBlockedAddress) {
-		return true
-	}
-
-	if cErr, ok := errors.AsType[*connect.Error](err); ok {
-		switch cErr.Code() {
-		case connect.CodeUnauthenticated,
-			connect.CodePermissionDenied,
-			connect.CodeInvalidArgument:
-			return true
-		case connect.CodeCanceled,
-			connect.CodeUnknown,
-			connect.CodeDeadlineExceeded,
-			connect.CodeNotFound,
-			connect.CodeAlreadyExists,
-			connect.CodeResourceExhausted,
-			connect.CodeFailedPrecondition,
-			connect.CodeAborted,
-			connect.CodeOutOfRange,
-			connect.CodeUnimplemented,
-			connect.CodeInternal,
-			connect.CodeUnavailable,
-			connect.CodeDataLoss:
-			return false
-		}
-	}
-	return false
 }
 
 func truncateErrorMessage(msg string) string {

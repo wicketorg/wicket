@@ -1,0 +1,59 @@
+-- name: UpsertControlOutbox :one
+INSERT INTO control_outbox (
+    rpc_type,
+    peer_id,
+    dedupe_key,
+    payload,
+    attempts,
+    next_attempt_at,
+    max_retry_until,
+    last_error,
+    created_at,
+    updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (rpc_type, peer_id, dedupe_key) DO UPDATE SET
+    payload = excluded.payload,
+    attempts = excluded.attempts,
+    next_attempt_at = excluded.next_attempt_at,
+    max_retry_until = excluded.max_retry_until,
+    last_error = excluded.last_error,
+    updated_at = excluded.updated_at
+RETURNING id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at;
+
+-- name: GetNextControlOutboxAttemptAt :one
+SELECT next_attempt_at
+FROM control_outbox
+ORDER BY next_attempt_at ASC
+LIMIT 1;
+
+-- name: ListDueControlOutbox :many
+SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+FROM control_outbox
+WHERE next_attempt_at <= ?
+ORDER BY next_attempt_at ASC, id ASC
+LIMIT ?;
+
+-- name: UpdateControlOutboxRetry :exec
+UPDATE control_outbox
+SET attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
+WHERE id = ?;
+
+-- name: DeleteControlOutboxByID :exec
+DELETE FROM control_outbox
+WHERE id = ?;
+
+-- name: GetControlOutboxByID :one
+SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+FROM control_outbox
+WHERE id = ?;
+
+-- name: ListControlOutboxByPeerID :many
+SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+FROM control_outbox
+WHERE peer_id = ?
+ORDER BY id ASC;
+
+-- name: CountControlOutbox :one
+SELECT COUNT(*)
+FROM control_outbox;

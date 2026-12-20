@@ -34,6 +34,15 @@ SELECT
     c.id,
     c.public_id,
     c.kind,
+    c.name,
+    c.own_role,
+    c.left_at,
+    CAST(CASE
+        WHEN c.kind = 'group' THEN
+            (SELECT COUNT(*) FROM conversation_members cm3 WHERE cm3.conversation_id = c.id)
+            + CASE WHEN c.left_at IS NULL THEN 1 ELSE 0 END
+        ELSE 0
+    END AS INTEGER) AS member_count,
     c.created_at,
     c.updated_at,
     CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,

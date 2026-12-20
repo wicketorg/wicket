@@ -1536,3 +1536,77 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 		}
 	}
 }
+
+func TestSendMessageGroupUnimplementedAndListConversationsPeerDMOnly(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newTestNode(t, "Alice", 20420, clock, netw)
+	bob := newTestNode(t, "Bob", 20421, clock, netw)
+	linkNodes(t, alice, bob)
+
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+	if err != nil {
+		t.Fatalf("GetPeerByBaseURL(bob): %v", err)
+	}
+
+	nowMs := clock.Now().UnixMilli()
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		grp, txErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+			PublicID:     "grp-conv-1",
+			Name:         "Design",
+			OwnRole:      "admin",
+			BaseSnapshot: nil,
+			LeftAt:       sql.NullInt64{},
+			CreatedAt:    nowMs + 1000,
+			UpdatedAt:    nowMs + 1000,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		return q.UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
+			ConversationID: grp.ID,
+			PeerID:         bobPeer.ID,
+			Role:           "member",
+			CreatedAt:      nowMs + 1000,
+		})
+	}); err != nil {
+		t.Fatalf("seed group conversation: %v", err)
+	}
+
+	// SendMessage on group conversation must return CodeUnimplemented until Step 3.
+	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		ConversationId: "grp-conv-1",
+		Body:           "hello group",
+	})); connect.CodeOf(sendErr) != connect.CodeUnimplemented {
+		t.Fatalf("SendMessage(group) code = %v, want CodeUnimplemented", connect.CodeOf(sendErr))
+	}
+
+	// ListConversations must populate Peer only for DM conversations, and group metadata for groups.
+	resp, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	var sawDM, sawGroup bool
+	for _, conv := range resp.Msg.GetConversations() {
+		switch conv.GetKind() {
+		case "dm":
+			sawDM = true
+			if conv.GetPeer() == nil {
+				t.Fatalf("DM conversation %s missing peer", conv.GetId())
+			}
+		case "group":
+			sawGroup = true
+			if conv.GetPeer() != nil {
+				t.Fatalf("group conversation %s unexpectedly populated peer: %+v", conv.GetId(), conv.GetPeer())
+			}
+			if conv.GetName() != "Design" || conv.GetOwnRole() != "admin" || conv.GetMemberCount() != 2 || conv.GetLeftAtUnixMs() != 0 {
+				t.Fatalf("unexpected group conversation metadata: %+v", conv)
+			}
+		}
+	}
+	if !sawDM || !sawGroup {
+		t.Fatalf("sawDM=%v sawGroup=%v, want both true", sawDM, sawGroup)
+	}
+}

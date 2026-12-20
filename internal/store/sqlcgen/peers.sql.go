@@ -86,6 +86,32 @@ func (q *Queries) GetPeerByBaseURL(ctx context.Context, baseUrl string) (Peer, e
 	return i, err
 }
 
+const getPeerByExpectedKeyID = `-- name: GetPeerByExpectedKeyID :one
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+FROM peers
+WHERE expected_key_id = ? AND key_verified = 0
+LIMIT 1
+`
+
+func (q *Queries) GetPeerByExpectedKeyID(ctx context.Context, expectedKeyID string) (Peer, error) {
+	row := q.db.QueryRowContext(ctx, getPeerByExpectedKeyID, expectedKeyID)
+	var i Peer
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.BaseUrl,
+		&i.DisplayName,
+		&i.SupportedSuites,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
+	)
+	return i, err
+}
+
 const getPeerByID = `-- name: GetPeerByID :one
 SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
 FROM peers
@@ -207,6 +233,22 @@ func (q *Queries) GetPeerWithKeyByKeyID(ctx context.Context, keyID string) (GetP
 	return i, err
 }
 
+const incrementPeerConsecutiveFailures = `-- name: IncrementPeerConsecutiveFailures :exec
+UPDATE peers
+SET consecutive_failures = consecutive_failures + 1, updated_at = ?
+WHERE id = ?
+`
+
+type IncrementPeerConsecutiveFailuresParams struct {
+	UpdatedAt int64
+	ID        int64
+}
+
+func (q *Queries) IncrementPeerConsecutiveFailures(ctx context.Context, arg IncrementPeerConsecutiveFailuresParams) error {
+	_, err := q.db.ExecContext(ctx, incrementPeerConsecutiveFailures, arg.UpdatedAt, arg.ID)
+	return err
+}
+
 const insertReferencedPeer = `-- name: InsertReferencedPeer :one
 INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
 VALUES (?, ?, ?, '', 0, 0, ?, ?, ?)
@@ -228,6 +270,47 @@ func (q *Queries) InsertReferencedPeer(ctx context.Context, arg InsertReferenced
 		arg.BaseUrl,
 		arg.DisplayName,
 		arg.ExpectedKeyID,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	var i Peer
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.BaseUrl,
+		&i.DisplayName,
+		&i.SupportedSuites,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.IsContact,
+		&i.KeyVerified,
+		&i.ExpectedKeyID,
+		&i.ConsecutiveFailures,
+	)
+	return i, err
+}
+
+const insertVerifiedGroupPeer = `-- name: InsertVerifiedGroupPeer :one
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, 0, 1, '', ?, ?)
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+`
+
+type InsertVerifiedGroupPeerParams struct {
+	PublicID        string
+	BaseUrl         string
+	DisplayName     string
+	SupportedSuites string
+	CreatedAt       int64
+	UpdatedAt       int64
+}
+
+func (q *Queries) InsertVerifiedGroupPeer(ctx context.Context, arg InsertVerifiedGroupPeerParams) (Peer, error) {
+	row := q.db.QueryRowContext(ctx, insertVerifiedGroupPeer,
+		arg.PublicID,
+		arg.BaseUrl,
+		arg.DisplayName,
+		arg.SupportedSuites,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -414,6 +497,56 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const promoteReferencedPeer = `-- name: PromoteReferencedPeer :exec
+UPDATE peers
+SET key_verified = 1, expected_key_id = '', supported_suites = ?, updated_at = ?
+WHERE id = ? AND key_verified = 0
+`
+
+type PromoteReferencedPeerParams struct {
+	SupportedSuites string
+	UpdatedAt       int64
+	ID              int64
+}
+
+func (q *Queries) PromoteReferencedPeer(ctx context.Context, arg PromoteReferencedPeerParams) error {
+	_, err := q.db.ExecContext(ctx, promoteReferencedPeer, arg.SupportedSuites, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const resetPeerConsecutiveFailures = `-- name: ResetPeerConsecutiveFailures :exec
+UPDATE peers
+SET consecutive_failures = 0, updated_at = ?
+WHERE id = ? AND consecutive_failures != 0
+`
+
+type ResetPeerConsecutiveFailuresParams struct {
+	UpdatedAt int64
+	ID        int64
+}
+
+func (q *Queries) ResetPeerConsecutiveFailures(ctx context.Context, arg ResetPeerConsecutiveFailuresParams) error {
+	_, err := q.db.ExecContext(ctx, resetPeerConsecutiveFailures, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const updateGroupPeerDisplayName = `-- name: UpdateGroupPeerDisplayName :exec
+UPDATE peers
+SET display_name = ?, updated_at = ?
+WHERE id = ? AND is_contact = 0
+`
+
+type UpdateGroupPeerDisplayNameParams struct {
+	DisplayName string
+	UpdatedAt   int64
+	ID          int64
+}
+
+func (q *Queries) UpdateGroupPeerDisplayName(ctx context.Context, arg UpdateGroupPeerDisplayNameParams) error {
+	_, err := q.db.ExecContext(ctx, updateGroupPeerDisplayName, arg.DisplayName, arg.UpdatedAt, arg.ID)
+	return err
 }
 
 const upsertPeer = `-- name: UpsertPeer :one

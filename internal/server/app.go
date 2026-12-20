@@ -19,8 +19,10 @@ import (
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/auth"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/group"
 	"github.com/wicketorg/wicket/internal/messaging"
 	"github.com/wicketorg/wicket/internal/peer"
 	"github.com/wicketorg/wicket/internal/peerclient"
@@ -64,6 +66,9 @@ type AppConfig struct {
 	// OutboxConfig optionally overrides outbox delivery worker settings.
 	OutboxConfig *messaging.OutboxConfig
 
+	// ControlOutboxConfig optionally overrides control_outbox worker settings.
+	ControlOutboxConfig *controloutbox.Config
+
 	// Now optionally overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -79,8 +84,10 @@ type App struct {
 	Auth                    *auth.Service
 	Peer                    *peer.Service
 	Messaging               *messaging.Service
+	Group                   *group.Service
 	Events                  *events.Service
 	Outbox                  *messaging.OutboxWorker
+	ControlOutbox           *controloutbox.Worker
 	PublicURL               string
 	BootstrapToken          string
 	BootstrapTokenGenerated bool
@@ -218,6 +225,47 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		return nil, fmt.Errorf("initialize messaging service: %w", err)
 	}
 
+	var controlOutboxCfg controloutbox.Config
+	if cfg.ControlOutboxConfig != nil {
+		controlOutboxCfg = *cfg.ControlOutboxConfig
+	}
+	if controlOutboxCfg.PeerClient == nil {
+		controlOutboxCfg.PeerClient = pc
+	}
+	if controlOutboxCfg.Registry == nil {
+		controlOutboxCfg.Registry = registry
+	}
+	if controlOutboxCfg.Coder == nil {
+		controlOutboxCfg.Coder = coder
+	}
+	if controlOutboxCfg.IsOwnAudience == nil {
+		controlOutboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+	}
+	if controlOutboxCfg.Now == nil {
+		controlOutboxCfg.Now = nowFn
+	}
+	if controlOutboxCfg.Logger == nil {
+		controlOutboxCfg.Logger = logger
+	}
+	controlOutboxWorker, err := controloutbox.NewWorker(st, controlOutboxCfg)
+	if err != nil {
+		return nil, fmt.Errorf("initialize control outbox worker: %w", err)
+	}
+
+	groupSvc, err := group.NewService(st, group.Config{
+		PublicURL:     publicURL,
+		Registry:      registry,
+		Coder:         coder,
+		PeerClient:    pc,
+		ControlOutbox: controlOutboxWorker,
+		IsOwnAudience: peerSvc.IsOwnAudience,
+		Now:           nowFn,
+		Logger:        logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize group service: %w", err)
+	}
+
 	eventsSvc, err := events.NewService(st, broker)
 	if err != nil {
 		return nil, fmt.Errorf("initialize events service: %w", err)
@@ -244,8 +292,10 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		Auth:                    authSvc,
 		Peer:                    peerSvc,
 		Messaging:               msgSvc,
+		Group:                   groupSvc,
 		Events:                  eventsSvc,
 		Outbox:                  outboxWorker,
+		ControlOutbox:           controlOutboxWorker,
 		PublicURL:               publicURL,
 		BootstrapToken:          bootstrapToken,
 		BootstrapTokenGenerated: generated,
@@ -285,6 +335,9 @@ func (a *App) StartBackground(ctx context.Context) {
 	})
 	a.bgWG.Go(func() {
 		a.Outbox.Run(bgCtx)
+	})
+	a.bgWG.Go(func() {
+		a.ControlOutbox.Run(bgCtx)
 	})
 }
 
@@ -346,6 +399,7 @@ func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Hand
 			auth:      app.Auth,
 			peer:      app.Peer,
 			messaging: app.Messaging,
+			group:     app.Group,
 			events:    app.Events,
 		},
 		connect.WithInterceptors(app.Auth.SessionInterceptor()),
@@ -361,6 +415,7 @@ func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Hand
 	peerPath, peerHandler := peerclient.NewPeerServiceHandler(&peerServiceAdapter{
 		peer:      app.Peer,
 		messaging: app.Messaging,
+		group:     app.Group,
 	})
 	mux.Handle(peerPath, withClientKey(
 		edge.NewLimiter(peerRate, peerBurst).Middleware(
@@ -389,6 +444,7 @@ type clientServiceAdapter struct {
 	auth      *auth.Service
 	peer      *peer.Service
 	messaging *messaging.Service
+	group     *group.Service
 	events    *events.Service
 }
 
@@ -466,10 +522,51 @@ func (c *clientServiceAdapter) SubscribeEvents(ctx context.Context, req *connect
 	return c.events.SubscribeEvents(ctx, req, stream)
 }
 
+func (c *clientServiceAdapter) CreateGroup(ctx context.Context, req *connect.Request[wicketv1.CreateGroupRequest]) (*connect.Response[wicketv1.CreateGroupResponse], error) {
+	return c.group.CreateGroup(ctx, req)
+}
+
+func (c *clientServiceAdapter) ListGroupMembers(ctx context.Context, req *connect.Request[wicketv1.ListGroupMembersRequest]) (*connect.Response[wicketv1.ListGroupMembersResponse], error) {
+	return c.group.ListGroupMembers(ctx, req)
+}
+
+func (c *clientServiceAdapter) RenameGroup(ctx context.Context, req *connect.Request[wicketv1.RenameGroupRequest]) (*connect.Response[wicketv1.RenameGroupResponse], error) {
+	return c.group.RenameGroup(ctx, req)
+}
+
+func (c *clientServiceAdapter) InviteToGroup(ctx context.Context, req *connect.Request[wicketv1.InviteToGroupRequest]) (*connect.Response[wicketv1.InviteToGroupResponse], error) {
+	return c.group.InviteToGroup(ctx, req)
+}
+
+func (c *clientServiceAdapter) ListGroupInvites(ctx context.Context, req *connect.Request[wicketv1.ListGroupInvitesRequest]) (*connect.Response[wicketv1.ListGroupInvitesResponse], error) {
+	return c.group.ListGroupInvites(ctx, req)
+}
+
+func (c *clientServiceAdapter) RespondGroupInvite(ctx context.Context, req *connect.Request[wicketv1.RespondGroupInviteRequest]) (*connect.Response[wicketv1.RespondGroupInviteResponse], error) {
+	return c.group.RespondGroupInvite(ctx, req)
+}
+
+func (c *clientServiceAdapter) PromoteGroupMember(ctx context.Context, req *connect.Request[wicketv1.PromoteGroupMemberRequest]) (*connect.Response[wicketv1.PromoteGroupMemberResponse], error) {
+	return c.group.PromoteGroupMember(ctx, req)
+}
+
+func (c *clientServiceAdapter) StepDownGroupAdmin(ctx context.Context, req *connect.Request[wicketv1.StepDownGroupAdminRequest]) (*connect.Response[wicketv1.StepDownGroupAdminResponse], error) {
+	return c.group.StepDownGroupAdmin(ctx, req)
+}
+
+func (c *clientServiceAdapter) RemoveGroupMember(ctx context.Context, req *connect.Request[wicketv1.RemoveGroupMemberRequest]) (*connect.Response[wicketv1.RemoveGroupMemberResponse], error) {
+	return c.group.RemoveGroupMember(ctx, req)
+}
+
+func (c *clientServiceAdapter) LeaveGroup(ctx context.Context, req *connect.Request[wicketv1.LeaveGroupRequest]) (*connect.Response[wicketv1.LeaveGroupResponse], error) {
+	return c.group.LeaveGroup(ctx, req)
+}
+
 type peerServiceAdapter struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
 	peer      *peer.Service
 	messaging *messaging.Service
+	group     *group.Service
 }
 
 var _ wicketv1connect.PeerServiceHandler = (*peerServiceAdapter)(nil)
@@ -484,4 +581,12 @@ func (p *peerServiceAdapter) DeliverMessage(ctx context.Context, req *connect.Re
 
 func (p *peerServiceAdapter) GetServerKey(ctx context.Context, req *connect.Request[wicketv1.GetServerKeyRequest]) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
 	return p.peer.GetServerKey(ctx, req)
+}
+
+func (p *peerServiceAdapter) DeliverGroupInvite(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return p.group.DeliverGroupInvite(ctx, req)
+}
+
+func (p *peerServiceAdapter) DeliverGroupEvent(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	return p.group.DeliverGroupEvent(ctx, req)
 }

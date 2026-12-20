@@ -149,6 +149,9 @@ func (s *Service) SendMessage(
 			}
 			return fmt.Errorf("lookup conversation: %w", convErr)
 		}
+		if conv.Kind == "group" {
+			return connect.NewError(connect.CodeUnimplemented, errors.New("group messaging is not implemented yet"))
+		}
 
 		peerIDs, peersErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
 		if peersErr != nil {
@@ -680,9 +683,15 @@ func conversationRowToProto(row sqlcgen.ListConversationsWithDetailsRow) *wicket
 	conv := &wicketv1.Conversation{
 		Id:              row.PublicID,
 		Kind:            row.Kind,
+		Name:            row.Name,
+		OwnRole:         row.OwnRole,
+		MemberCount:     int32(row.MemberCount), //nolint:gosec // group member count is bounded by 50
 		UpdatedAtUnixMs: row.LatestActivityAt,
 	}
-	if row.PeerPublicID.Valid {
+	if row.LeftAt.Valid {
+		conv.LeftAtUnixMs = row.LeftAt.Int64
+	}
+	if row.Kind == "dm" && row.PeerPublicID.Valid {
 		conv.Peer = &wicketv1.Contact{
 			Id:              row.PeerPublicID.String,
 			DisplayName:     row.PeerDisplayName.String,

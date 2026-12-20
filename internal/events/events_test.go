@@ -67,6 +67,40 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 			wantType: events.TypeContactRemoved,
 			ev:       events.ContactRemoved("peer-1", "conv-1"),
 		},
+		{
+			name:     "group_updated",
+			wantType: events.TypeGroupUpdated,
+			ev: events.GroupUpdated(&wicketv1.Conversation{
+				Id:              "grp-1",
+				Kind:            "group",
+				Name:            "Team",
+				OwnRole:         "admin",
+				MemberCount:     3,
+				UpdatedAtUnixMs: 1700000000000,
+			}),
+		},
+		{
+			name:     "group_invite_received",
+			wantType: events.TypeGroupInviteReceived,
+			ev: events.GroupInviteReceived(&wicketv1.GroupInvite{
+				InviteId:  "inv-1",
+				GroupId:   "grp-1",
+				GroupName: "Team",
+				Direction: "incoming",
+				Status:    "pending",
+			}),
+		},
+		{
+			name:     "group_invite_updated",
+			wantType: events.TypeGroupInviteUpdated,
+			ev: events.GroupInviteUpdated(&wicketv1.GroupInvite{
+				InviteId:  "inv-1",
+				GroupId:   "grp-1",
+				GroupName: "Team",
+				Direction: "incoming",
+				Status:    "accepted",
+			}),
+		},
 	}
 
 	for _, tc := range cases {

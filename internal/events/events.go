@@ -17,6 +17,9 @@ const (
 	TypeMessageStatusChanged = "message_status_changed"
 	TypeContactAdded         = "contact_added"
 	TypeContactRemoved       = "contact_removed"
+	TypeGroupUpdated         = "group_updated"
+	TypeGroupInviteReceived  = "group_invite_received"
+	TypeGroupInviteUpdated   = "group_invite_updated"
 )
 
 // MessageCreated builds a SubscribeEventsResponse for a newly created message.
@@ -67,6 +70,39 @@ func ContactRemoved(contactID, conversationID string) *wicketv1.SubscribeEventsR
 	}
 }
 
+// GroupUpdated builds a SubscribeEventsResponse for a group conversation update.
+func GroupUpdated(conv *wicketv1.Conversation) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_GroupUpdated{
+			GroupUpdated: &wicketv1.GroupUpdated{
+				Conversation: conv,
+			},
+		},
+	}
+}
+
+// GroupInviteReceived builds a SubscribeEventsResponse for a new incoming group invite.
+func GroupInviteReceived(invite *wicketv1.GroupInvite) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_GroupInviteReceived{
+			GroupInviteReceived: &wicketv1.GroupInviteReceived{
+				Invite: invite,
+			},
+		},
+	}
+}
+
+// GroupInviteUpdated builds a SubscribeEventsResponse for a group invite state change.
+func GroupInviteUpdated(invite *wicketv1.GroupInvite) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_GroupInviteUpdated{
+			GroupInviteUpdated: &wicketv1.GroupInviteUpdated{
+				Invite: invite,
+			},
+		},
+	}
+}
+
 // Encode validates ev and returns its event_type label and canonical protobuf
 // payload (with event_id cleared so Decode stamps the SQLite row ID).
 func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
@@ -84,6 +120,12 @@ func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
 		eventType = TypeContactAdded
 	case *wicketv1.SubscribeEventsResponse_ContactRemoved:
 		eventType = TypeContactRemoved
+	case *wicketv1.SubscribeEventsResponse_GroupUpdated:
+		eventType = TypeGroupUpdated
+	case *wicketv1.SubscribeEventsResponse_GroupInviteReceived:
+		eventType = TypeGroupInviteReceived
+	case *wicketv1.SubscribeEventsResponse_GroupInviteUpdated:
+		eventType = TypeGroupInviteUpdated
 	default:
 		return "", nil, fmt.Errorf("unsupported event variant %T", ev.GetEvent())
 	}

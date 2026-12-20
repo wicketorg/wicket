@@ -124,3 +124,34 @@ ORDER BY id ASC;
 -- name: DeletePeerKeysByPeerID :exec
 DELETE FROM peer_keys
 WHERE peer_id = ?;
+
+-- name: GetPeerByExpectedKeyID :one
+SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures
+FROM peers
+WHERE expected_key_id = ? AND key_verified = 0
+LIMIT 1;
+
+-- name: InsertVerifiedGroupPeer :one
+INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, key_verified, expected_key_id, created_at, updated_at)
+VALUES (?, ?, ?, ?, 0, 1, '', ?, ?)
+RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, key_verified, expected_key_id, consecutive_failures;
+
+-- name: PromoteReferencedPeer :exec
+UPDATE peers
+SET key_verified = 1, expected_key_id = '', supported_suites = ?, updated_at = ?
+WHERE id = ? AND key_verified = 0;
+
+-- name: UpdateGroupPeerDisplayName :exec
+UPDATE peers
+SET display_name = ?, updated_at = ?
+WHERE id = ? AND is_contact = 0;
+
+-- name: IncrementPeerConsecutiveFailures :exec
+UPDATE peers
+SET consecutive_failures = consecutive_failures + 1, updated_at = ?
+WHERE id = ?;
+
+-- name: ResetPeerConsecutiveFailures :exec
+UPDATE peers
+SET consecutive_failures = 0, updated_at = ?
+WHERE id = ? AND consecutive_failures != 0;
