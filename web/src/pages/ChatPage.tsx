@@ -118,7 +118,7 @@ function MessageActionPopover({
         }}
         className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
       >
-        Delivery details
+        Details
       </button>
       {canRetry ? (
         <button
@@ -172,15 +172,17 @@ function formatGroupDeliveryLabel(msg: Message): string | null {
   return "Delivered";
 }
 
-function MessageDeliveriesDialog({
-  messageId,
+function MessageDetailsDialog({
+  conversationId,
+  message,
   canRetry,
   isRetrying,
   retryDisabled,
   onRetry,
   onClose,
 }: {
-  messageId: string;
+  conversationId: string;
+  message: Message;
   canRetry: boolean;
   isRetrying: boolean;
   retryDisabled: boolean;
@@ -189,10 +191,34 @@ function MessageDeliveriesDialog({
 }) {
   const { client } = useWicketClients();
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const isOutgoing = message.direction === MessageDirection.OUTGOING;
+
   const deliveriesQuery = useQuery({
-    queryKey: queryKeys.messageDeliveries(messageId),
-    queryFn: () => client.getMessageDeliveries({ messageId }),
+    queryKey: queryKeys.messageDeliveries(message.id),
+    queryFn: () => client.getMessageDeliveries({ messageId: message.id }),
+    enabled: isOutgoing,
   });
+
+  const membersQuery = useQuery({
+    queryKey: queryKeys.groupMembers(conversationId),
+    queryFn: () => client.listGroupMembers({ conversationId }),
+    enabled: !isOutgoing,
+  });
+
+  const senderMember = useMemo(() => {
+    if (isOutgoing || !message.senderPeerId) {
+      return undefined;
+    }
+    return membersQuery.data?.members.find(
+      (m) => m.peerId === message.senderPeerId,
+    );
+  }, [isOutgoing, membersQuery.data?.members, message.senderPeerId]);
+
+  const senderName =
+    senderMember?.displayName || message.senderDisplayName || "Unknown";
+  const senderHost = formatServerHost(
+    senderMember?.baseUrl || message.senderBaseUrl,
+  );
 
   useEffect(() => {
     const previouslyFocused =
@@ -227,15 +253,15 @@ function MessageDeliveriesDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-labelledby="delivery-details-title"
+        aria-labelledby="message-details-title"
         className="relative z-10 flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-wk-line bg-wk-bg shadow-xl"
       >
         <div className="flex items-center justify-between border-b border-wk-line px-4 py-3">
           <h2
-            id="delivery-details-title"
+            id="message-details-title"
             className="text-base font-semibold text-wk-text"
           >
-            Delivery details
+            Message details
           </h2>
           <button
             ref={closeButtonRef}
@@ -249,7 +275,44 @@ function MessageDeliveriesDialog({
         </div>
 
         <div className="overflow-y-auto px-4 py-3 text-xs">
-          {deliveriesQuery.isLoading ? (
+          {!isOutgoing ? (
+            <dl className="divide-y divide-wk-line/60">
+              <div className="flex items-center justify-between gap-3 py-2.5 first:pt-0">
+                <dt className="text-wk-muted">Sender</dt>
+                <dd className="flex min-w-0 items-center gap-2 font-medium text-wk-text">
+                  <Avatar name={senderName} size="sm" />
+                  <span className="truncate">{senderName}</span>
+                </dd>
+              </div>
+              {senderHost ? (
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <dt className="text-wk-muted">Server</dt>
+                  <dd
+                    translate="no"
+                    className="min-w-0 truncate font-mono text-wk-text"
+                  >
+                    {senderHost}
+                  </dd>
+                </div>
+              ) : null}
+              {senderMember ? (
+                <div className="flex items-center justify-between gap-3 py-2.5">
+                  <dt className="text-wk-muted">Role</dt>
+                  <dd className="text-wk-text">
+                    {senderMember.role === "admin" ? "Admin" : "Member"}
+                    {" · "}
+                    {senderMember.isContact ? "1-on-1 contact" : "Group member"}
+                  </dd>
+                </div>
+              ) : null}
+              <div className="flex items-center justify-between gap-3 py-2.5 last:pb-0">
+                <dt className="text-wk-muted">Sent</dt>
+                <dd className="tabular-nums text-wk-text">
+                  {formatTimestamp(message.createdAtUnixMs)}
+                </dd>
+              </div>
+            </dl>
+          ) : deliveriesQuery.isLoading ? (
             <p role="status" className="py-4 text-center text-wk-muted">
               Loading delivery details…
             </p>
@@ -850,8 +913,8 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   const isRetrying =
                     retryMutation.isPending &&
                     retryMutation.variables === msg.id;
-                  const canInspectDeliveries =
-                    isOutgoing && isGroup && (hasGroupCounts || isFailed);
+                  const canInspectMessage =
+                    isGroup && (!isOutgoing || hasGroupCounts || isFailed);
                   const showStatus =
                     Boolean(statusLabel) &&
                     (isLastInRun ||
@@ -863,7 +926,6 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       nextMsg?.failedCount !== msg.failedCount);
                   const showMetaRow = isLastInRun || showStatus || isFailed;
 
-                  const senderHost = formatServerHost(msg.senderBaseUrl);
                   const showSenderHeader =
                     isGroup && !isOutgoing && isFirstInRun;
 
@@ -881,35 +943,25 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       className={`message-item flex flex-col ${spacingClass} ${isOutgoing ? "items-end" : "items-start"}`}
                     >
                       {showSenderHeader ? (
-                        <div className="mb-1 flex max-w-[85%] flex-wrap items-baseline gap-1.5 text-xs">
-                          <span className="font-medium text-wk-text">
-                            {msg.senderDisplayName || "Unknown"}
-                          </span>
-                          {senderHost ? (
-                            <span
-                              translate="no"
-                              className="font-mono text-wk-muted"
-                            >
-                              {senderHost}
-                            </span>
-                          ) : null}
+                        <div className="mb-1 max-w-[85%] text-xs font-medium text-wk-muted">
+                          {msg.senderDisplayName || "Unknown"}
                         </div>
                       ) : null}
 
                       {/* biome-ignore lint/a11y/noStaticElementInteractions: message bubble opens contextual action menu on right-click, double-click, or double-tap */}
                       <div
                         onContextMenu={
-                          canInspectDeliveries
+                          canInspectMessage
                             ? (event) => handleMessageContextMenu(event, msg.id)
                             : undefined
                         }
                         onDoubleClick={
-                          canInspectDeliveries
+                          canInspectMessage
                             ? (event) => handleMessageDoubleClick(event, msg.id)
                             : undefined
                         }
                         onTouchEnd={
-                          canInspectDeliveries
+                          canInspectMessage
                             ? (event) => handleMessageTouchEnd(event, msg.id)
                             : undefined
                         }
@@ -1085,14 +1137,17 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       {detailsMessageId
         ? (() => {
             const targetMsg = messages.find((m) => m.id === detailsMessageId);
+            if (!targetMsg) {
+              return null;
+            }
             const targetFailed =
-              Boolean(targetMsg) &&
-              targetMsg?.direction === MessageDirection.OUTGOING &&
+              targetMsg.direction === MessageDirection.OUTGOING &&
               (targetMsg.status === MessageStatus.FAILED ||
                 (isGroup && targetMsg.failedCount > 0));
             return (
-              <MessageDeliveriesDialog
-                messageId={detailsMessageId}
+              <MessageDetailsDialog
+                conversationId={conversationId}
+                message={targetMsg}
                 canRetry={targetFailed && !isLeft}
                 isRetrying={
                   retryMutation.isPending &&

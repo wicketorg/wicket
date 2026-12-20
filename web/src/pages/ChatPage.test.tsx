@@ -991,9 +991,30 @@ describe("ChatPage", () => {
 
     // System message rendered quietly and breaks sender run
     expect(screen.getByText("Sam Okafor joined")).toBeInTheDocument();
-    // Sender header appears twice: once for first Priya run, once after system message
+    // Sender header appears twice (name only; server host stays tucked into Message details)
     expect(screen.getAllByText("Priya Nair")).toHaveLength(2);
-    expect(screen.getAllByText("priya.example.com")).toHaveLength(2);
+    expect(screen.queryByText("priya.example.com")).not.toBeInTheDocument();
+
+    // Right-clicking an incoming group message shows sender + server details in the modal
+    const incomingBubble = screen.getByText("First from Priya");
+    await user.pointer({ keys: "[MouseRight]", target: incomingBubble });
+    const incomingMenu = screen.getByRole("menu", { name: "Message actions" });
+    await user.click(
+      within(incomingMenu).getByRole("menuitem", { name: "Details" }),
+    );
+    const senderDialog = await screen.findByRole("dialog", {
+      name: "Message details",
+    });
+    expect(within(senderDialog).getByText("Priya Nair")).toBeInTheDocument();
+    expect(
+      within(senderDialog).getByText("priya.example.com"),
+    ).toBeInTheDocument();
+    await user.click(
+      within(senderDialog).getByRole("button", { name: "Close" }),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Message details" }),
+    ).not.toBeInTheDocument();
 
     // Partial delivery labels
     expect(screen.getByText("Sending to 2 of 3")).toBeInTheDocument();
@@ -1024,14 +1045,12 @@ describe("ChatPage", () => {
     const menu = screen.getByRole("menu", {
       name: "Message actions",
     });
-    await user.click(
-      within(menu).getByRole("menuitem", { name: "Delivery details" }),
-    );
+    await user.click(within(menu).getByRole("menuitem", { name: "Details" }));
     expect(client.getMessageDeliveries).toHaveBeenCalledWith({
       messageId: "msg-out-partial",
     });
     const detailsDialog = await screen.findByRole("dialog", {
-      name: "Delivery details",
+      name: "Message details",
     });
     expect(
       await within(detailsDialog).findByText("Server unreachable"),
@@ -1045,7 +1064,7 @@ describe("ChatPage", () => {
       within(detailsDialog).getByRole("button", { name: "Close" }),
     );
     expect(
-      screen.queryByRole("dialog", { name: "Delivery details" }),
+      screen.queryByRole("dialog", { name: "Message details" }),
     ).not.toBeInTheDocument();
 
     // Retry button works even while pendingCount > 0

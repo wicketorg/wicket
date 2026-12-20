@@ -65,5 +65,5 @@ Declining a request is silent. Wicket does not notify the requester and ignores 
 If one member's server is offline or rejects a message, delivery still completes for the other members.
 
 1. In the chat thread, check the inline delivery status on your message (for example, "Failed for 1 member").
-2. Right-click, double-click, or double-tap the message and select "Delivery details" to see which member servers did not receive the message.
+2. Right-click, double-click, or double-tap the message and select "Details" to see which member servers did not receive the message.
 3. Select "Retry" to send the message again to failed recipients only.
