@@ -72,6 +72,14 @@ function shouldKeepExistingStatus(
   ) {
     return true;
   }
+  if (
+    existing.status === MessageStatus.PENDING &&
+    (existing.deliveredCount > incoming.deliveredCount ||
+      (!options?.allowRetryTransition &&
+        existing.failedCount > incoming.failedCount))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -107,6 +115,9 @@ export function upsertMessageInCache(
                 ...message,
                 status: current.status,
                 errorMessage: current.errorMessage,
+                deliveredCount: current.deliveredCount,
+                pendingCount: current.pendingCount,
+                failedCount: current.failedCount,
               }
             : message;
         const nextMessages = [...page.messages];
@@ -167,6 +178,53 @@ export function updateMessageStatusInCache(
             ...current,
             status: update.status,
             errorMessage: update.errorMessage,
+          };
+        }
+        return { ...page, messages: nextMessages };
+      });
+      return found ? { ...existing, pages: nextPages } : existing;
+    },
+  );
+  return found;
+}
+
+/**
+ * Updates per-recipient delivery counts and aggregated status of a cached message.
+ * Returns true if the message was found in cache and updated.
+ */
+export function updateMessageDeliveryInCache(
+  queryClient: QueryClient,
+  update: {
+    conversationId: string;
+    messageId: string;
+    status: MessageStatus;
+    deliveredCount: number;
+    pendingCount: number;
+    failedCount: number;
+  },
+): boolean {
+  let found = false;
+  queryClient.setQueryData<InfiniteData<ListMessagesResponse>>(
+    queryKeys.messages(update.conversationId),
+    (existing) => {
+      if (!existing || existing.pages.length === 0) {
+        return existing;
+      }
+      const nextPages = existing.pages.map((page) => {
+        const idx = page.messages.findIndex((m) => m.id === update.messageId);
+        if (idx === -1) {
+          return page;
+        }
+        found = true;
+        const nextMessages = [...page.messages];
+        const current = nextMessages[idx];
+        if (current) {
+          nextMessages[idx] = {
+            ...current,
+            status: update.status,
+            deliveredCount: update.deliveredCount,
+            pendingCount: update.pendingCount,
+            failedCount: update.failedCount,
           };
         }
         return { ...page, messages: nextMessages };

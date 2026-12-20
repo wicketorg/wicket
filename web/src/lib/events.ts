@@ -4,7 +4,11 @@ import { useEffect, useRef } from "react";
 import type { SubscribeEventsResponse } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "./api";
 import { isUnauthenticatedError } from "./errors";
-import { updateMessageStatusInCache, upsertMessageInCache } from "./messages";
+import {
+  updateMessageDeliveryInCache,
+  updateMessageStatusInCache,
+  upsertMessageInCache,
+} from "./messages";
 
 export type WaitFn = (ms: number, signal: AbortSignal) => Promise<void>;
 
@@ -79,6 +83,9 @@ export function applyEventToCache(
       void queryClient.invalidateQueries({
         queryKey: queryKeys.conversations,
       });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.groupMembersRoot,
+      });
       break;
     }
     case "contactRemoved": {
@@ -87,6 +94,76 @@ export function applyEventToCache(
         queryKey: queryKeys.messages(removed.conversationId),
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.conversations,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.groupMembersRoot,
+      });
+      break;
+    }
+    case "groupUpdated": {
+      const convId = resp.event.value.conversation?.id;
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.conversations,
+      });
+      if (convId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.groupMembers(convId),
+        });
+      }
+      break;
+    }
+    case "groupInviteReceived": {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.groupInvites,
+      });
+      break;
+    }
+    case "groupInviteUpdated": {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.groupInvites,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.conversations,
+      });
+      break;
+    }
+    case "dmRequestReceived": {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.dmRequests,
+      });
+      break;
+    }
+    case "dmRequestUpdated": {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.dmRequests,
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.contacts });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.conversations,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.groupMembersRoot,
+      });
+      break;
+    }
+    case "messageDeliveryChanged": {
+      const change = resp.event.value;
+      const updated = updateMessageDeliveryInCache(queryClient, change);
+      if (!updated) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.messages(change.conversationId),
+        });
+      }
+      if (change.conversationId) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.groupMembers(change.conversationId),
+        });
+      }
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.messageDeliveries(change.messageId),
+      });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.conversations,
       });
@@ -143,6 +220,15 @@ export function useEventStream(options: EventStreamOptions = {}): void {
                 queryKey: queryKeys.conversations,
               }),
               queryClient.invalidateQueries({ queryKey: queryKeys.invites }),
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.groupInvites,
+              }),
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.dmRequests,
+              }),
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.groupMembersRoot,
+              }),
               queryClient.invalidateQueries({
                 queryKey: queryKeys.messagesRoot,
               }),

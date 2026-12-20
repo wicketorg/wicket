@@ -16,12 +16,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"connectrpc.com/connect"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/messaging"
 	"github.com/wicketorg/wicket/internal/peer"
@@ -162,17 +162,25 @@ func (c *testClock) Advance(d time.Duration) {
 type deliverHook func(ctx context.Context, req *connect.Request[wicketv1.SignedEnvelope], next func(context.Context, *connect.Request[wicketv1.SignedEnvelope]) (*connect.Response[wicketv1.SignedEnvelope], error)) (*connect.Response[wicketv1.SignedEnvelope], error)
 
 type peerServiceMux struct {
+	wicketv1connect.UnimplementedPeerServiceHandler
 	peerSvc *peer.Service
 	msgSvc  *messaging.Service
 
-	mu   sync.RWMutex
-	hook deliverHook
+	mu        sync.RWMutex
+	hook      deliverHook
+	groupHook deliverHook
 }
 
 func (m *peerServiceMux) SetDeliverHook(h deliverHook) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.hook = h
+}
+
+func (m *peerServiceMux) SetDeliverGroupHook(h deliverHook) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.groupHook = h
 }
 
 func (m *peerServiceMux) AcceptInvite(
@@ -202,17 +210,31 @@ func (m *peerServiceMux) DeliverMessage(
 	return m.msgSvc.DeliverMessage(ctx, req)
 }
 
+func (m *peerServiceMux) DeliverGroupMessage(
+	ctx context.Context,
+	req *connect.Request[wicketv1.SignedEnvelope],
+) (*connect.Response[wicketv1.SignedEnvelope], error) {
+	m.mu.RLock()
+	h := m.groupHook
+	m.mu.RUnlock()
+	if h != nil {
+		return h(ctx, req, m.msgSvc.DeliverGroupMessage)
+	}
+	return m.msgSvc.DeliverGroupMessage(ctx, req)
+}
+
 type testNode struct {
-	name       string
-	store      *store.Store
-	broker     *recordingBroker
-	peerSvc    *peer.Service
-	msgSvc     *messaging.Service
-	worker     *messaging.OutboxWorker
-	peerMux    *peerServiceMux
-	peerClient *peerclient.Client
-	key        sqlcgen.ServerKey
-	server     *httptest.Server
+	name          string
+	store         *store.Store
+	broker        *recordingBroker
+	peerSvc       *peer.Service
+	msgSvc        *messaging.Service
+	worker        *messaging.OutboxWorker
+	controlOutbox *controloutbox.Worker
+	peerMux       *peerServiceMux
+	peerClient    *peerclient.Client
+	key           sqlcgen.ServerKey
+	server        *httptest.Server
 }
 
 type nodeOptions struct {
@@ -283,6 +305,16 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	if pollInterval <= 0 {
 		pollInterval = 25 * time.Millisecond
 	}
+	controlWorker, err := controloutbox.NewWorker(st, controloutbox.Config{
+		PeerClient:    pc,
+		IsOwnAudience: peerSvc.IsOwnAudience,
+		PollInterval:  pollInterval,
+		Now:           clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("controloutbox.NewWorker for %s: %v", name, err)
+	}
+
 	worker, err := messaging.NewOutboxWorker(st, messaging.OutboxConfig{
 		PeerClient:     pc,
 		IsOwnAudience:  peerSvc.IsOwnAudience,
@@ -297,9 +329,10 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	}
 
 	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Waker:         worker,
-		IsOwnAudience: peerSvc.IsOwnAudience,
-		Now:           clock.Now,
+		Waker:           worker,
+		PeerKeyVerifier: controlWorker,
+		IsOwnAudience:   peerSvc.IsOwnAudience,
+		Now:             clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("messaging.NewService for %s: %v", name, err)
@@ -316,16 +349,17 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	handler = httpMux
 
 	return &testNode{
-		name:       name,
-		store:      st,
-		broker:     broker,
-		peerSvc:    peerSvc,
-		msgSvc:     msgSvc,
-		worker:     worker,
-		peerMux:    pMux,
-		peerClient: pc,
-		key:        key,
-		server:     ts,
+		name:          name,
+		store:         st,
+		broker:        broker,
+		peerSvc:       peerSvc,
+		msgSvc:        msgSvc,
+		worker:        worker,
+		controlOutbox: controlWorker,
+		peerMux:       pMux,
+		peerClient:    pc,
+		key:           key,
+		server:        ts,
 	}
 }
 
@@ -956,7 +990,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 					return resp, err
 				})
 			},
-			wantError: "peer response does not match the delivery request",
+			wantError: "Peer response failed verification.",
 		},
 		{
 			name: "wrong_response_audience",
@@ -974,7 +1008,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 					return resp, err
 				})
 			},
-			wantError: "peer response does not match the delivery request",
+			wantError: "Peer response failed verification.",
 		},
 	}
 
@@ -1350,9 +1384,12 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 	if err != nil {
 		t.Fatalf("GetOwnerMessageByPublicID: %v", err)
 	}
-	if msgRow.ErrorMessage == "" || len(msgRow.ErrorMessage) > 512 || !utf8.ValidString(msgRow.ErrorMessage) {
-		t.Fatalf("expected valid UTF-8 error_message <= 512 bytes, got len=%d valid=%v",
-			len(msgRow.ErrorMessage), utf8.ValidString(msgRow.ErrorMessage))
+	const wantLocalErr = "Peer denied permission for this request."
+	if msgRow.ErrorMessage != wantLocalErr {
+		t.Fatalf("error_message = %q, want fixed local string %q", msgRow.ErrorMessage, wantLocalErr)
+	}
+	if strings.Contains(msgRow.ErrorMessage, "é") {
+		t.Fatalf("raw remote error text leaked into error_message: %q", msgRow.ErrorMessage)
 	}
 
 	var sawFailed bool
@@ -1360,11 +1397,258 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 		if msc := ev.GetMessageStatusChanged(); msc != nil &&
 			msc.GetMessageId() == msgID &&
 			msc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_FAILED &&
-			msc.GetErrorMessage() == msgRow.ErrorMessage {
+			msc.GetErrorMessage() == wantLocalErr {
 			sawFailed = true
 		}
 	}
 	if !sawFailed {
-		t.Fatalf("expected MessageStatusChanged(failed) event with matching truncated error for %s", msgID)
+		t.Fatalf("expected MessageStatusChanged(failed) event with fixed local error for %s", msgID)
+	}
+}
+
+func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
+
+	alice := newTestNode(t, "Alice", 20411, clock, netw)
+	bob := newTestNode(t, "Bob", 20412, clock, netw)
+	carol := newTestNode(t, "Carol", 20413, clock, netw)
+
+	signDeliver := func(sender *testNode, targetBaseURL, msgID, body string) *wicketv1.SignedEnvelope {
+		t.Helper()
+		env, err := coder.SignMessage(
+			wicketv1connect.PeerServiceDeliverMessageProcedure,
+			peercrypto.DirectionRequest,
+			sender.key.SuiteID,
+			sender.key.KeyID,
+			sender.key.PrivateKey,
+			targetBaseURL,
+			nil,
+			&wicketv1.DeliverMessageRequest{
+				MessageId:    msgID,
+				ContentType:  messaging.ContentTypeTextPlain,
+				Body:         body,
+				SentAtUnixMs: clock.Now().UnixMilli(),
+			},
+		)
+		if err != nil {
+			t.Fatalf("SignMessage: %v", err)
+		}
+		return env
+	}
+
+	nowMs := clock.Now().UnixMilli()
+
+	// 1. Verified group-only peer (is_contact = 0, valid peer_keys entry).
+	if err := alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		p, txErr := q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
+			PublicID:        "group-only-bob",
+			BaseUrl:         bob.server.URL,
+			DisplayName:     "Bob",
+			SupportedSuites: peercrypto.SuiteIDMLDSA65Ed25519V1,
+			CreatedAt:       nowMs,
+			UpdatedAt:       nowMs,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		if _, txErr = q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    p.ID,
+			SuiteID:   bob.key.SuiteID,
+			KeyID:     bob.key.KeyID,
+			PublicKey: bob.key.PublicKey,
+			CreatedAt: nowMs,
+		}); txErr != nil {
+			return txErr
+		}
+		return q.DowngradePeerToGroupOnly(t.Context(), sqlcgen.DowngradePeerToGroupOnlyParams{
+			UpdatedAt: nowMs,
+			ID:        p.ID,
+		})
+	}); err != nil {
+		t.Fatalf("seed group-only bob: %v", err)
+	}
+
+	_, err := alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+		signDeliver(bob, alice.server.URL, "msg-from-group-only", "hi"),
+	))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("DeliverMessage from group-only peer code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 1b. Forged/corrupted signature claiming group-only peer's key_id must fail
+	// authentication (Unauthenticated), not leak contact status (PermissionDenied).
+	badSigEnv := signDeliver(bob, alice.server.URL, "msg-bad-sig-group-only", "forged")
+	badSigEnv.Signature[0] ^= 0xff
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(badSigEnv))
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("DeliverMessage with bad signature from group-only peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 2. Unverified pending peer (in group_pending_peers, NOT in peers).
+	conv, err := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:  "grp-pending-carol",
+		Name:      "Pending Carol Group",
+		OwnRole:   "member",
+		CreatedAt: nowMs,
+		UpdatedAt: nowMs,
+	})
+	if err != nil {
+		t.Fatalf("insert group conv: %v", err)
+	}
+	if _, err = alice.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  carol.key.KeyID,
+		BaseUrl:        carol.server.URL,
+		DisplayName:    "Carol",
+		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:      nowMs,
+	}); err != nil {
+		t.Fatalf("seed pending carol: %v", err)
+	}
+
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+		signDeliver(carol, alice.server.URL, "msg-from-unverified", "hi"),
+	))
+	if connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("DeliverMessage from unverified pending peer code = %v, want Unauthenticated (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// 3. Linked contact downgraded via RemoveContact while in a group conversation.
+	dave := newTestNode(t, "Dave", 20414, clock, netw)
+	linkNodes(t, alice, dave)
+
+	davePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), dave.server.URL)
+	if err != nil {
+		t.Fatalf("GetPeerByBaseURL(dave): %v", err)
+	}
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		grp, txErr := q.InsertConversation(t.Context(), sqlcgen.InsertConversationParams{
+			PublicID:  "grp-shared",
+			Kind:      "group",
+			CreatedAt: nowMs,
+			UpdatedAt: nowMs,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		return q.InsertConversationMember(t.Context(), sqlcgen.InsertConversationMemberParams{
+			ConversationID: grp.ID,
+			PeerID:         davePeer.ID,
+			CreatedAt:      nowMs,
+		})
+	}); err != nil {
+		t.Fatalf("seed shared group for dave: %v", err)
+	}
+
+	if _, err = alice.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+		Id: davePeer.PublicID,
+	})); err != nil {
+		t.Fatalf("RemoveContact(dave): %v", err)
+	}
+
+	// Dave's key is still in peer_keys, but DeliverMessage must reject because is_contact = 0.
+	_, err = alice.msgSvc.DeliverMessage(t.Context(), connect.NewRequest(
+		signDeliver(dave, alice.server.URL, "msg-after-downgrade", "still here?"),
+	))
+	if connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("DeliverMessage after group downgrade code = %v, want PermissionDenied (err=%v)", connect.CodeOf(err), err)
+	}
+
+	// Verify no incoming message was persisted for any of the rejected deliveries.
+	for _, msgID := range []string{"msg-from-group-only", "msg-from-unverified", "msg-after-downgrade"} {
+		count, countErr := alice.store.Reader().CountMessagesByPublicID(t.Context(), msgID)
+		if countErr != nil {
+			t.Fatalf("CountMessagesByPublicID(%s): %v", msgID, countErr)
+		}
+		if count != 0 {
+			t.Fatalf("message %s was unexpectedly persisted (count=%d)", msgID, count)
+		}
+	}
+}
+
+func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newTestNode(t, "Alice", 20420, clock, netw)
+	bob := newTestNode(t, "Bob", 20421, clock, netw)
+	linkNodes(t, alice, bob)
+
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+	if err != nil {
+		t.Fatalf("GetPeerByBaseURL(bob): %v", err)
+	}
+
+	nowMs := clock.Now().UnixMilli()
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		grp, txErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+			PublicID:     "grp-conv-1",
+			Name:         "Design",
+			OwnRole:      "admin",
+			BaseSnapshot: nil,
+			LeftAt:       sql.NullInt64{},
+			CreatedAt:    nowMs + 1000,
+			UpdatedAt:    nowMs + 1000,
+		})
+		if txErr != nil {
+			return txErr
+		}
+		return q.UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
+			ConversationID: grp.ID,
+			PeerID:         bobPeer.ID,
+			Role:           "member",
+			CreatedAt:      nowMs + 1000,
+		})
+	}); err != nil {
+		t.Fatalf("seed group conversation: %v", err)
+	}
+
+	// SendMessage on an active group conversation creates a pending message with pending_count = 1.
+	sendResp, sendErr := alice.msgSvc.SendMessage(t.Context(), connect.NewRequest(&wicketv1.SendMessageRequest{
+		ConversationId: "grp-conv-1",
+		Body:           "hello group",
+	}))
+	if sendErr != nil {
+		t.Fatalf("SendMessage(group): %v", sendErr)
+	}
+	if sendResp.Msg.GetMessage().GetPendingCount() != 1 ||
+		sendResp.Msg.GetMessage().GetDeliveredCount() != 0 ||
+		sendResp.Msg.GetMessage().GetFailedCount() != 0 {
+		t.Fatalf("unexpected SendMessage(group) delivery counts: %+v", sendResp.Msg.GetMessage())
+	}
+
+	// ListConversations must populate Peer only for DM conversations, and group metadata + last_message counts for groups.
+	resp, err := alice.msgSvc.ListConversations(t.Context(), connect.NewRequest(&wicketv1.ListConversationsRequest{}))
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	var sawDM, sawGroup bool
+	for _, conv := range resp.Msg.GetConversations() {
+		switch conv.GetKind() {
+		case "dm":
+			sawDM = true
+			if conv.GetPeer() == nil {
+				t.Fatalf("DM conversation %s missing peer", conv.GetId())
+			}
+		case "group":
+			sawGroup = true
+			if conv.GetPeer() != nil {
+				t.Fatalf("group conversation %s unexpectedly populated peer: %+v", conv.GetId(), conv.GetPeer())
+			}
+			if conv.GetName() != "Design" || conv.GetOwnRole() != "admin" || conv.GetMemberCount() != 2 || conv.GetLeftAtUnixMs() != 0 {
+				t.Fatalf("unexpected group conversation metadata: %+v", conv)
+			}
+			if conv.GetLastMessage() == nil || conv.GetLastMessage().GetPendingCount() != 1 {
+				t.Fatalf("unexpected group last_message: %+v", conv.GetLastMessage())
+			}
+		}
+	}
+	if !sawDM || !sawGroup {
+		t.Fatalf("sawDM=%v sawGroup=%v, want both true", sawDM, sawGroup)
 	}
 }

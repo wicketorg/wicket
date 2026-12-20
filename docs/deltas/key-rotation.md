@@ -53,7 +53,9 @@ message KeyRotation {
 message GetServerKeyResponse {
   string suite_id = 1;
   bytes public_key = 2;
-  KeyRotation rotation = 3; // last rotation, for catch-up
+  string base_url = 3;
+  bytes signature = 4;
+  KeyRotation rotation = 5; // last rotation, for catch-up
 }
 ```
 
@@ -67,7 +69,7 @@ Proposed additions:
 - `server_keys.retired_at` (nullable): when the old key stops signing.
 - `peer_keys.valid_until` (nullable): end of the grace period for a contact's old key.
 - Storage of the signed rotation statement (server side, for catch-up): open question.
-- Delivery queue for RotateKey: the outbox can only queue chat messages (`outbox.message_id` references `messages`). It needs a schema change or a new queue.
+- Delivery queue for RotateKey: `control_outbox` now exists from `group-chat` and can be reused for outbound signed control RPCs (7-day retry window).
 - Pre-rotation (if accepted): a next-key hash column on both tables.
 
 ### Data flow
@@ -77,7 +79,7 @@ Proposed:
 ```
 operator: trigger rotation
 server: make K2; sign "K1 -> K2" with K1 and K2; K2 active, K1 retired_at = now
-queue (outbox change or new queue) --RotateKey(statement)--> each contact, with retries
+control_outbox --RotateKey(statement)--> each contact, with retries
 contact: verify both signatures and K1 == pinned key; pin K2; K1 valid_until = now + grace
 contact: emit chat event
 contact (missed it) --GetServerKey--> server: K2 + statement -> same checks
@@ -99,7 +101,7 @@ Not relevant: one outbound request per contact per rotation.
 - Rotation trigger: CLI on the DB (like `wicket recover`) or an owner action in the PWA? (blocks 1)
 - Statement design: outer envelope plus two inner signatures, or one of them? RPC and message names. (blocks 1, 2)
 - Where the server stores the signed statement for catch-up. (blocks 1)
-- Delivery queue: extend the outbox schema, or add a new queue? (blocks 2)
+- Delivery queue: reuse `control_outbox` (added by `group-chat`), or change its retry window/behavior for rotations? (blocks 2)
 - Grace period length: 7 days proposed. (blocks 2)
 - What makes an offline contact learn K2? Today a K2-signed DeliverMessage with an unknown key_id is refused. Should that refusal make the contact call GetServerKey? (blocks 2)
 - K2-signed messages that a contact refuses before it learns K2: does the sender retry them, and for how long? (blocks 2)
@@ -122,3 +124,8 @@ Not relevant: one outbound request per contact per rotation.
   - Needs: 1, 2
   - Done when: useful decisions moved to code comments or the commit description; deferred work has a delta plan; this file deleted.
   - Checks: `make gen && make lint && make test`
+
+## Overlaps
+- `group-chat`: `PeerService`, `peers`/`peer_keys`, `group_events.actor_key_id`, and outbound control queue. Agreed: accepted with a note (`group-chat` adds `control_outbox`, which this plan can reuse; this plan must fan out rotations to `peers.is_contact = 0` group-only peers and resolve rotated keys for `group_events.actor_key_id`).
+- `message-encryption`: server signing/encryption key lifecycle and `server_keys` / `WICKET_KEY_ENCRYPTION_KEY` storage. Agreed: to be settled when `message-encryption` is grilled.
+- `group-sync`: `group_events.actor_key_id` and snapshot signer verification when catching up across rotated keys. Agreed: to be settled during grilling.

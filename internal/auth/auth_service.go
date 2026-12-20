@@ -15,6 +15,7 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -97,9 +98,10 @@ func (s *Service) BeginSetup(
 		if passkeyCount > 0 {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("server is already initialized"))
 		}
-		displayName = strings.TrimSpace(req.Msg.GetDisplayName())
-		if displayName == "" {
-			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("display name is required"))
+		var nameErr error
+		displayName, nameErr = nameutil.ValidateRequired(req.Msg.GetDisplayName(), "display name")
+		if nameErr != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, nameErr)
 		}
 	case TokenKindRecovery:
 		if passkeyCount == 0 {

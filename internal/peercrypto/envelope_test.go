@@ -27,7 +27,7 @@ func TestEnvelopeSignAndVerifyMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 
 	req := &wicketv1.DeliverMessageRequest{
 		MessageId:    "01950000-0000-7000-8000-000000000001",
@@ -85,7 +85,7 @@ func TestEnvelopeUnmarshalAndVerifySelfSigned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 
 	req := &wicketv1.AcceptInviteRequest{
 		Token:           "dG9rZW4",
@@ -176,7 +176,7 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 	payload := []byte("signed payload bytes")
 
 	validEnv, err := coder.SignEnvelope(
@@ -341,8 +341,8 @@ func TestEnvelopeTamperingAndReplayChecks(t *testing.T) {
 		env := proto.CloneOf(validEnv)
 		env.SuiteId = aliasSuite.id
 		err := customCoder.VerifyEnvelope(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub)
-		if !errors.Is(err, peercrypto.ErrInvalidSignature) {
-			t.Fatalf("got %v, want ErrInvalidSignature", err)
+		if !errors.Is(err, peercrypto.ErrKeyIDMismatch) {
+			t.Fatalf("got %v, want ErrKeyIDMismatch", err)
 		}
 	})
 
@@ -376,7 +376,7 @@ func TestEnvelopeReplayWindowBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 
 	signer := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(func() time.Time { return baseTime }))
 	env, err := signer.SignEnvelope(
@@ -450,7 +450,7 @@ func TestEnvelopeResponseRequestHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 	proc := wicketv1connect.PeerServiceDeliverMessageProcedure
 
 	req, err := coder.SignEnvelope(proc, peercrypto.DirectionRequest, suite.ID(), keyID, priv, testAudience, nil, []byte("request"))
@@ -502,7 +502,7 @@ func TestEnvelopeV1SignatureDoesNotVerify(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey() error: %v", err)
 	}
-	keyID := peercrypto.KeyID(pub)
+	keyID := peercrypto.KeyID(suite.ID(), pub)
 	proc := wicketv1connect.PeerServiceDeliverMessageProcedure
 	payload := []byte("payload")
 
@@ -532,5 +532,65 @@ func TestEnvelopeV1SignatureDoesNotVerify(t *testing.T) {
 	}
 	if err = coder.VerifyEnvelope(env, proc, peercrypto.DirectionRequest, pub); !errors.Is(err, peercrypto.ErrInvalidSignature) {
 		t.Fatalf("VerifyEnvelope(v1 signature) = %v, want ErrInvalidSignature", err)
+	}
+}
+
+func TestEnvelopeUnmarshalDiscardsUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	fixedNow := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(func() time.Time { return fixedNow }))
+	suite := peercrypto.NewMLDSA65Ed25519V1()
+	pub, priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey() error: %v", err)
+	}
+	keyID := peercrypto.KeyID(suite.ID(), pub)
+
+	msg := &wicketv1.DeliverMessageRequest{
+		MessageId:    "msg-1",
+		ContentType:  "text/plain",
+		Body:         "hello",
+		SentAtUnixMs: fixedNow.UnixMilli(),
+	}
+	payload, err := proto.Marshal(msg)
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+	// Append unknown field #99 (wire type 2 = length-delimited, value "future").
+	// Tag = (99 << 3) | 2 = 794 = 0x9a 0x06 in varint.
+	payload = append(payload, 0x9a, 0x06, 0x06)
+	payload = append(payload, []byte("future")...)
+
+	env, err := coder.SignEnvelope(
+		wicketv1connect.PeerServiceDeliverMessageProcedure,
+		peercrypto.DirectionRequest,
+		suite.ID(),
+		keyID,
+		priv,
+		testAudience,
+		nil,
+		payload,
+	)
+	if err != nil {
+		t.Fatalf("SignEnvelope: %v", err)
+	}
+
+	var dst1 wicketv1.DeliverMessageRequest
+	if err = coder.VerifyAndUnmarshal(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub, &dst1); err != nil {
+		t.Fatalf("VerifyAndUnmarshal with unknown field: %v", err)
+	}
+	if dst1.GetBody() != "hello" || len(dst1.ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("VerifyAndUnmarshal got body=%q unknown=%d, want hello / 0", dst1.GetBody(), len(dst1.ProtoReflect().GetUnknown()))
+	}
+
+	var dst2 wicketv1.DeliverMessageRequest
+	if err = coder.UnmarshalAndVerify(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, &dst2, func() ([]byte, error) {
+		return pub, nil
+	}); err != nil {
+		t.Fatalf("UnmarshalAndVerify with unknown field: %v", err)
+	}
+	if dst2.GetBody() != "hello" || len(dst2.ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("UnmarshalAndVerify got body=%q unknown=%d, want hello / 0", dst2.GetBody(), len(dst2.ProtoReflect().GetUnknown()))
 	}
 }

@@ -85,11 +85,17 @@ func TestMLDSA65Ed25519V1RoundTripAndLayout(t *testing.T) {
 		t.Fatalf("embedded ML-DSA-65 public key invalid: %v", pkErr)
 	}
 
-	// Verify KeyID is unpadded base64url of SHA-256(canonical_pubkey).
-	sum := sha256.Sum256(pub)
-	wantKeyID := base64.RawURLEncoding.EncodeToString(sum[:])
-	if got := peercrypto.KeyID(pub); got != wantKeyID {
-		t.Fatalf("KeyID(pub) = %q, want %q", got, wantKeyID)
+	// Verify KeyID is unpadded base64url of SHA-256(suiteID || "\x00" || canonical_pubkey).
+	h := sha256.New()
+	h.Write([]byte(suite.ID()))
+	h.Write([]byte{0})
+	h.Write(pub)
+	wantKeyID := base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+	if got := peercrypto.KeyID(suite.ID(), pub); got != wantKeyID {
+		t.Fatalf("KeyID(suite.ID(), pub) = %q, want %q", got, wantKeyID)
+	}
+	if other := peercrypto.KeyID("other-suite-v1", pub); other == wantKeyID {
+		t.Fatalf("KeyID must differ across suites for the same public key: both %q", other)
 	}
 
 	msg := []byte("wicket hybrid post-quantum signature test")

@@ -13,10 +13,16 @@ import (
 )
 
 const (
-	TypeMessageCreated       = "message_created"
-	TypeMessageStatusChanged = "message_status_changed"
-	TypeContactAdded         = "contact_added"
-	TypeContactRemoved       = "contact_removed"
+	TypeMessageCreated         = "message_created"
+	TypeMessageStatusChanged   = "message_status_changed"
+	TypeMessageDeliveryChanged = "message_delivery_changed"
+	TypeContactAdded           = "contact_added"
+	TypeContactRemoved         = "contact_removed"
+	TypeGroupUpdated           = "group_updated"
+	TypeGroupInviteReceived    = "group_invite_received"
+	TypeGroupInviteUpdated     = "group_invite_updated"
+	TypeDMRequestReceived      = "dm_request_received"
+	TypeDMRequestUpdated       = "dm_request_updated"
 )
 
 // MessageCreated builds a SubscribeEventsResponse for a newly created message.
@@ -39,6 +45,27 @@ func MessageStatusChanged(messageID, conversationID string, status wicketv1.Mess
 				ConversationId: conversationID,
 				Status:         status,
 				ErrorMessage:   errorMessage,
+			},
+		},
+	}
+}
+
+// MessageDeliveryChanged builds a SubscribeEventsResponse for per-recipient
+// delivery count updates on an outgoing group message.
+func MessageDeliveryChanged(
+	messageID, conversationID string,
+	status wicketv1.MessageStatus,
+	deliveredCount, pendingCount, failedCount int32,
+) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_MessageDeliveryChanged{
+			MessageDeliveryChanged: &wicketv1.MessageDeliveryChanged{
+				MessageId:      messageID,
+				ConversationId: conversationID,
+				Status:         status,
+				DeliveredCount: deliveredCount,
+				PendingCount:   pendingCount,
+				FailedCount:    failedCount,
 			},
 		},
 	}
@@ -67,6 +94,61 @@ func ContactRemoved(contactID, conversationID string) *wicketv1.SubscribeEventsR
 	}
 }
 
+// GroupUpdated builds a SubscribeEventsResponse for a group conversation update.
+func GroupUpdated(conv *wicketv1.Conversation) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_GroupUpdated{
+			GroupUpdated: &wicketv1.GroupUpdated{
+				Conversation: conv,
+			},
+		},
+	}
+}
+
+// GroupInviteReceived builds a SubscribeEventsResponse for a new incoming group invite.
+func GroupInviteReceived(invite *wicketv1.GroupInvite) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_GroupInviteReceived{
+			GroupInviteReceived: &wicketv1.GroupInviteReceived{
+				Invite: invite,
+			},
+		},
+	}
+}
+
+// GroupInviteUpdated builds a SubscribeEventsResponse for a group invite state change.
+func GroupInviteUpdated(invite *wicketv1.GroupInvite) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_GroupInviteUpdated{
+			GroupInviteUpdated: &wicketv1.GroupInviteUpdated{
+				Invite: invite,
+			},
+		},
+	}
+}
+
+// DMRequestReceived builds a SubscribeEventsResponse for a new incoming DM request.
+func DMRequestReceived(req *wicketv1.DMRequest) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_DmRequestReceived{
+			DmRequestReceived: &wicketv1.DMRequestReceived{
+				Request: req,
+			},
+		},
+	}
+}
+
+// DMRequestUpdated builds a SubscribeEventsResponse for a DM request state change.
+func DMRequestUpdated(req *wicketv1.DMRequest) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_DmRequestUpdated{
+			DmRequestUpdated: &wicketv1.DMRequestUpdated{
+				Request: req,
+			},
+		},
+	}
+}
+
 // Encode validates ev and returns its event_type label and canonical protobuf
 // payload (with event_id cleared so Decode stamps the SQLite row ID).
 func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
@@ -80,10 +162,22 @@ func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
 		eventType = TypeMessageCreated
 	case *wicketv1.SubscribeEventsResponse_MessageStatusChanged:
 		eventType = TypeMessageStatusChanged
+	case *wicketv1.SubscribeEventsResponse_MessageDeliveryChanged:
+		eventType = TypeMessageDeliveryChanged
 	case *wicketv1.SubscribeEventsResponse_ContactAdded:
 		eventType = TypeContactAdded
 	case *wicketv1.SubscribeEventsResponse_ContactRemoved:
 		eventType = TypeContactRemoved
+	case *wicketv1.SubscribeEventsResponse_GroupUpdated:
+		eventType = TypeGroupUpdated
+	case *wicketv1.SubscribeEventsResponse_GroupInviteReceived:
+		eventType = TypeGroupInviteReceived
+	case *wicketv1.SubscribeEventsResponse_GroupInviteUpdated:
+		eventType = TypeGroupInviteUpdated
+	case *wicketv1.SubscribeEventsResponse_DmRequestReceived:
+		eventType = TypeDMRequestReceived
+	case *wicketv1.SubscribeEventsResponse_DmRequestUpdated:
+		eventType = TypeDMRequestUpdated
 	default:
 		return "", nil, fmt.Errorf("unsupported event variant %T", ev.GetEvent())
 	}

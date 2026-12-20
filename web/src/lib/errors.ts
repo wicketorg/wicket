@@ -90,6 +90,19 @@ const timestampFormatter = new Intl.DateTimeFormat(undefined, {
   timeStyle: "short",
 });
 
+export function formatServerHost(baseUrl?: string): string {
+  const trimmed = baseUrl?.trim() ?? "";
+  if (!trimmed) {
+    return "";
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.host || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function formatTimestamp(unixMs: bigint): string {
   const ms = Number(unixMs);
   if (!Number.isFinite(ms) || ms <= 0) {

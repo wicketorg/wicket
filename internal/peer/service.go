@@ -21,7 +21,9 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
 	"github.com/wicketorg/wicket/internal/store"
@@ -32,7 +34,6 @@ const (
 	defaultInviteTTL     = 24 * time.Hour
 	inviteTokenByteCount = 32
 	maxInviteLabelLen    = 120
-	maxDisplayNameLen    = 120
 	maxSupportedSuites   = 16
 	maxSuiteIDLen        = 64
 
@@ -71,6 +72,9 @@ type Config struct {
 	// PeerClient performs outbound SSRF-checked HTTPS PeerService calls.
 	PeerClient *peerclient.Client
 
+	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
+	PeerKeyLimiter *edge.Limiter
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -78,17 +82,39 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// PendingPeerMaterializer materializes matching group_pending_peers rows into
+// conversation_members inside an active transaction when a peer is verified via
+// 1-on-1 linking.
+type PendingPeerMaterializer func(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	peerID int64,
+	keyID string,
+	baseURL string,
+	nowMs int64,
+) (brokerEventIDs []int64, wakeOutbox bool, err error)
+
 // Service implements invite management, peer invite handshakes (PeerService.AcceptInvite),
 // and contact management (ListContacts, RemoveContact).
 type Service struct {
-	store      *store.Store
-	publicURL  string
-	inviteTTL  time.Duration
-	registry   *peercrypto.Registry
-	coder      *peercrypto.EnvelopeCoder
-	peerClient *peerclient.Client
-	now        func() time.Time
-	logger     *slog.Logger
+	store              *store.Store
+	publicURL          string
+	inviteTTL          time.Duration
+	registry           *peercrypto.Registry
+	coder              *peercrypto.EnvelopeCoder
+	peerClient         *peerclient.Client
+	peerKeyLimiter     *edge.Limiter
+	now                func() time.Time
+	logger             *slog.Logger
+	materializePending PendingPeerMaterializer
+	wakeControlOutbox  func()
+}
+
+// SetPendingPeerMaterializer registers hooks to materialize matching
+// group_pending_peers rows when a peer is verified via 1-on-1 linking.
+func (s *Service) SetPendingPeerMaterializer(fn PendingPeerMaterializer, wake func()) {
+	s.materializePending = fn
+	s.wakeControlOutbox = wake
 }
 
 // NewService constructs a peer Service backed by st.
@@ -131,14 +157,15 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	}
 
 	return &Service{
-		store:      st,
-		publicURL:  publicURL,
-		inviteTTL:  inviteTTL,
-		registry:   registry,
-		coder:      coder,
-		peerClient: pc,
-		now:        nowFn,
-		logger:     cmp.Or(cfg.Logger, slog.Default()),
+		store:          st,
+		publicURL:      publicURL,
+		inviteTTL:      inviteTTL,
+		registry:       registry,
+		coder:          coder,
+		peerClient:     pc,
+		peerKeyLimiter: cfg.PeerKeyLimiter,
+		now:            nowFn,
+		logger:         cmp.Or(cfg.Logger, slog.Default()),
 	}, nil
 }
 
@@ -374,7 +401,7 @@ func (s *Service) RedeemInvite(
 				return nil, errSuiteMismatch
 			}
 			hostPubKey := acceptResp.GetPublicKey()
-			if subtle.ConstantTimeCompare([]byte(peercrypto.KeyID(hostPubKey)), []byte(parsed.Fingerprint)) != 1 {
+			if subtle.ConstantTimeCompare([]byte(peercrypto.KeyID(acceptResp.GetSuiteId(), hostPubKey)), []byte(parsed.Fingerprint)) != 1 {
 				return nil, errFingerprintMismatch
 			}
 			return hostPubKey, nil
@@ -416,11 +443,13 @@ func (s *Service) RedeemInvite(
 		)
 	}
 
-	hostKeyID := peercrypto.KeyID(acceptResp.GetPublicKey())
+	hostKeyID := peercrypto.KeyID(acceptResp.GetSuiteId(), acceptResp.GetPublicKey())
 	nowMs := s.now().UnixMilli()
 
 	var contact *wicketv1.Contact
 	var eventID int64
+	var pendingEventIDs []int64
+	wakeControl := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		var upsertErr error
@@ -433,7 +462,16 @@ func (s *Service) RedeemInvite(
 			supportedSuites: hostSuites,
 			nowMs:           nowMs,
 		})
-		return upsertErr
+		if upsertErr != nil {
+			return upsertErr
+		}
+		peerRow, lookupErr := q.GetPeerByPublicID(ctx, contact.GetId())
+		if lookupErr != nil {
+			return fmt.Errorf("reload linked peer: %w", lookupErr)
+		}
+		var matErr error
+		pendingEventIDs, wakeControl, matErr = s.materializePendingPeersTx(ctx, q, peerRow.ID, hostKeyID, targetBaseURL, nowMs)
+		return matErr
 	})
 	if err != nil {
 		if _, ok := errors.AsType[*connect.Error](err); ok {
@@ -443,6 +481,7 @@ func (s *Service) RedeemInvite(
 	}
 
 	s.store.Broker().Notify(eventID)
+	s.notifyPendingEvents(pendingEventIDs, wakeControl)
 
 	return connect.NewResponse(&wicketv1.RedeemInviteResponse{
 		Contact:        contact,
@@ -496,9 +535,15 @@ func (s *Service) AcceptInvite(
 		return nil, err
 	}
 
-	joinerKeyID := peercrypto.KeyID(acceptReq.GetPublicKey())
+	joinerKeyID := peercrypto.KeyID(acceptReq.GetSuiteId(), acceptReq.GetPublicKey())
 	if joinerBaseURL == s.publicURL || subtle.ConstantTimeCompare([]byte(joinerKeyID), []byte(localKey.KeyID)) == 1 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("you cannot redeem your own invite"))
+	}
+	if err = checkPeerNotBlocked(ctx, s.store.Reader(), joinerKeyID); err != nil {
+		return nil, toConnectError(err)
+	}
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(joinerKeyID, s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, errors.New("too many requests from this peer; wait a minute and try again"))
 	}
 
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
@@ -530,7 +575,12 @@ func (s *Service) AcceptInvite(
 	}
 
 	var eventID int64
+	var pendingEventIDs []int64
+	wakeControl := false
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		if blockErr := checkPeerNotBlocked(ctx, q, joinerKeyID); blockErr != nil {
+			return blockErr
+		}
 		inv, lookupErr := lookupValidInvite(ctx, q, tokenHash, nowMs)
 		if lookupErr != nil {
 			return lookupErr
@@ -547,6 +597,12 @@ func (s *Service) AcceptInvite(
 		})
 		if upsertErr != nil {
 			return upsertErr
+		}
+
+		var matErr error
+		pendingEventIDs, wakeControl, matErr = s.materializePendingPeersTx(ctx, q, peerRow.ID, joinerKeyID, joinerBaseURL, nowMs)
+		if matErr != nil {
+			return matErr
 		}
 
 		consumed, consumeErr := q.ConsumeInvite(ctx, sqlcgen.ConsumeInviteParams{
@@ -590,6 +646,7 @@ func (s *Service) AcceptInvite(
 	}
 
 	s.store.Broker().Notify(eventID)
+	s.notifyPendingEvents(pendingEventIDs, wakeControl)
 
 	acceptResp := &wicketv1.AcceptInviteResponse{
 		BaseUrl:         s.publicURL,
@@ -629,38 +686,47 @@ func (s *Service) IsOwnAudience(audience string) bool {
 }
 
 // GetServerKey implements PeerService.GetServerKey. It is unauthenticated and
-// returns this server's active public key.
+// returns this server's active public key along with a proof-of-possession
+// signature bound to the caller's 32-byte nonce and this server's base URL.
+// There is no legacy unsigned fallback because a downgrade path reopens key spoofing.
 func (s *Service) GetServerKey(
 	ctx context.Context,
-	_ *connect.Request[wicketv1.GetServerKeyRequest],
+	req *connect.Request[wicketv1.GetServerKeyRequest],
 ) (*connect.Response[wicketv1.GetServerKeyResponse], error) {
+	nonce := req.Msg.GetNonce()
+	if len(nonce) != peercrypto.ServerKeyNonceSize {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("nonce must be %d bytes", peercrypto.ServerKeyNonceSize))
+	}
+
 	key, err := s.loadActiveServerKey(ctx)
 	if err != nil {
 		return nil, err
 	}
+	sig, err := peercrypto.SignServerKeyProof(s.registry, key.SuiteID, key.PrivateKey, s.publicURL, nonce)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("sign server key proof: %w", err))
+	}
 	return connect.NewResponse(&wicketv1.GetServerKeyResponse{
 		SuiteId:   key.SuiteID,
 		PublicKey: key.PublicKey,
+		BaseUrl:   s.publicURL,
+		Signature: sig,
 	}), nil
 }
 
-// verifyServerKey checks that baseURL serves the key with suiteID and keyID,
-// so that a joiner cannot claim a URL that it does not control.
+// verifyServerKey checks that baseURL serves the key with suiteID and keyID
+// with a valid proof-of-possession signature bound to baseURL, so that a joiner
+// cannot claim a URL or key that it does not control.
 func (s *Service) verifyServerKey(ctx context.Context, baseURL, suiteID, keyID string) error {
 	ctx, cancel := context.WithTimeout(ctx, serverKeyCallbackTimeout)
 	defer cancel()
 
-	client, err := s.peerClient.PeerServiceClient(baseURL)
+	verified, err := s.peerClient.FetchVerifiedServerKey(ctx, baseURL, keyID)
 	if err == nil {
-		var resp *connect.Response[wicketv1.GetServerKeyResponse]
-		resp, err = client.GetServerKey(ctx, connect.NewRequest(&wicketv1.GetServerKeyRequest{}))
-		if err == nil {
-			if resp.Msg.GetSuiteId() == suiteID &&
-				subtle.ConstantTimeCompare([]byte(peercrypto.KeyID(resp.Msg.GetPublicKey())), []byte(keyID)) == 1 {
-				return nil
-			}
-			err = errors.New("served key does not match the signed invite request")
+		if verified.SuiteID == suiteID {
+			return nil
 		}
+		err = errors.New("served key suite does not match the signed invite request")
 	}
 	s.logger.Warn("could not verify joiner server key", "base_url", baseURL, "err", err)
 	return connect.NewError(connect.CodeFailedPrecondition, errors.New(msgServerKeyUnverified))
@@ -693,9 +759,10 @@ func (s *Service) ListContacts(
 	}), nil
 }
 
-// RemoveContact atomically deletes the peer's signing keys, DM conversation
-// (cascading to its messages), and peer row (cascading to conversation_members
-// and outbox), then emits ContactRemoved without notifying the remote peer.
+// RemoveContact removes a 1-on-1 contact without notifying the remote peer.
+// If the peer belongs to any group conversation (active or left), it deletes
+// only the DM conversation and downgrades the peer to group-only (is_contact = 0)
+// while preserving peer_keys; otherwise it deletes the peer, keys, and DM.
 func (s *Service) RemoveContact(
 	ctx context.Context,
 	req *connect.Request[wicketv1.RemoveContactRequest],
@@ -716,6 +783,9 @@ func (s *Service) RemoveContact(
 			}
 			return fmt.Errorf("lookup contact: %w", lookupErr)
 		}
+		if peerRow.IsContact == 0 {
+			return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+		}
 
 		var convPublicID string
 		conv, convErr := q.GetDMConversationByPeerID(ctx, peerRow.ID)
@@ -725,22 +795,36 @@ func (s *Service) RemoveContact(
 			return fmt.Errorf("lookup DM conversation: %w", convErr)
 		}
 
-		if delKeysErr := q.DeletePeerKeysByPeerID(ctx, peerRow.ID); delKeysErr != nil {
-			return fmt.Errorf("delete peer keys: %w", delKeysErr)
-		}
-
 		if convErr == nil {
 			if _, delConvErr := q.DeleteConversationByID(ctx, conv.ID); delConvErr != nil {
 				return fmt.Errorf("delete DM conversation: %w", delConvErr)
 			}
 		}
 
-		rows, delPeerErr := q.DeletePeerByID(ctx, peerRow.ID)
-		if delPeerErr != nil {
-			return fmt.Errorf("delete peer: %w", delPeerErr)
+		inGroup, groupErr := q.IsPeerInAnyGroupConversation(ctx, peerRow.ID)
+		if groupErr != nil {
+			return fmt.Errorf("check peer group membership: %w", groupErr)
 		}
-		if rows == 0 {
-			return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+
+		if inGroup {
+			if downgradeErr := q.DowngradePeerToGroupOnly(ctx, sqlcgen.DowngradePeerToGroupOnlyParams{
+				UpdatedAt: nowMs,
+				ID:        peerRow.ID,
+			}); downgradeErr != nil {
+				return fmt.Errorf("downgrade peer to group-only: %w", downgradeErr)
+			}
+		} else {
+			if delKeysErr := q.DeletePeerKeysByPeerID(ctx, peerRow.ID); delKeysErr != nil {
+				return fmt.Errorf("delete peer keys: %w", delKeysErr)
+			}
+
+			rows, delPeerErr := q.DeletePeerByID(ctx, peerRow.ID)
+			if delPeerErr != nil {
+				return fmt.Errorf("delete peer: %w", delPeerErr)
+			}
+			if rows == 0 {
+				return connect.NewError(connect.CodeNotFound, errors.New("contact not found"))
+			}
 		}
 
 		ev, evErr := events.InsertTx(ctx, q, events.ContactRemoved(peerRow.PublicID, convPublicID), nowMs)
@@ -772,6 +856,29 @@ type linkedPeerParams struct {
 	nowMs           int64
 }
 
+func (s *Service) materializePendingPeersTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	peerID int64,
+	keyID string,
+	baseURL string,
+	nowMs int64,
+) ([]int64, bool, error) {
+	if s.materializePending == nil {
+		return nil, false, nil
+	}
+	return s.materializePending(ctx, q, peerID, keyID, baseURL, nowMs)
+}
+
+func (s *Service) notifyPendingEvents(ids []int64, wake bool) {
+	for _, id := range ids {
+		s.store.Broker().Notify(id)
+	}
+	if wake && s.wakeControlOutbox != nil {
+		s.wakeControlOutbox()
+	}
+}
+
 func upsertLinkedPeerTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
@@ -801,6 +908,20 @@ func upsertLinkedPeerTx(
 		return nil, 0, err
 	}
 	return contact, ev.ID, nil
+}
+
+func checkPeerNotBlocked(ctx context.Context, q *sqlcgen.Queries, keyID string) error {
+	existing, err := q.GetPeerWithKeyByKeyID(ctx, keyID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("lookup peer block status: %w", err)
+	}
+	if existing.IsBlocked != 0 {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("peer is blocked"))
+	}
+	return nil
 }
 
 // checkPeerIdentity refuses a new key for a known base URL and a known key at
@@ -950,7 +1071,7 @@ func (s *Service) loadLocalDisplayName(ctx context.Context) (string, error) {
 }
 
 func fallbackDisplayName(displayName, baseURL string) string {
-	trimmed := strings.TrimSpace(displayName)
+	trimmed := nameutil.Sanitize(displayName)
 	if trimmed != "" {
 		return trimmed
 	}
@@ -961,11 +1082,11 @@ func fallbackDisplayName(displayName, baseURL string) string {
 }
 
 func validateRemoteDisplayName(displayName, baseURL string) (string, error) {
-	trimmed := strings.TrimSpace(displayName)
-	if utf8.RuneCountInString(trimmed) > maxDisplayNameLen {
-		return "", fmt.Errorf("display_name must be at most %d characters", maxDisplayNameLen)
+	clean, err := nameutil.Validate(displayName, "display_name")
+	if err != nil {
+		return "", err
 	}
-	return fallbackDisplayName(trimmed, baseURL), nil
+	return fallbackDisplayName(clean, baseURL), nil
 }
 
 func validateSupportedSuites(suites []string) ([]string, error) {

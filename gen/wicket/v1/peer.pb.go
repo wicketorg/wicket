@@ -23,6 +23,7 @@ const (
 
 type GetServerKeyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Nonce         []byte                 `protobuf:"bytes,1,opt,name=nonce,proto3" json:"nonce,omitempty"` // required, 32 random bytes
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -57,10 +58,19 @@ func (*GetServerKeyRequest) Descriptor() ([]byte, []int) {
 	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{0}
 }
 
+func (x *GetServerKeyRequest) GetNonce() []byte {
+	if x != nil {
+		return x.Nonce
+	}
+	return nil
+}
+
 type GetServerKeyResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SuiteId       string                 `protobuf:"bytes,1,opt,name=suite_id,json=suiteId,proto3" json:"suite_id,omitempty"`
 	PublicKey     []byte                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	BaseUrl       string                 `protobuf:"bytes,3,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
+	Signature     []byte                 `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"` // over "wicket-server-key-v1\x00" || len(base_url) || base_url || nonce
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -105,6 +115,20 @@ func (x *GetServerKeyResponse) GetSuiteId() string {
 func (x *GetServerKeyResponse) GetPublicKey() []byte {
 	if x != nil {
 		return x.PublicKey
+	}
+	return nil
+}
+
+func (x *GetServerKeyResponse) GetBaseUrl() string {
+	if x != nil {
+		return x.BaseUrl
+	}
+	return ""
+}
+
+func (x *GetServerKeyResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
 	}
 	return nil
 }
@@ -483,16 +507,976 @@ func (x *DeliverMessageResponse) GetReceivedAtUnixMs() int64 {
 	return 0
 }
 
+type GroupMemberRef struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BaseUrl       string                 `protobuf:"bytes,1,opt,name=base_url,json=baseUrl,proto3" json:"base_url,omitempty"`
+	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Role          string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"` // "owner" | "admin" | "member"
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GroupMemberRef) Reset() {
+	*x = GroupMemberRef{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GroupMemberRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GroupMemberRef) ProtoMessage() {}
+
+func (x *GroupMemberRef) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GroupMemberRef.ProtoReflect.Descriptor instead.
+func (*GroupMemberRef) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *GroupMemberRef) GetBaseUrl() string {
+	if x != nil {
+		return x.BaseUrl
+	}
+	return ""
+}
+
+func (x *GroupMemberRef) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *GroupMemberRef) GetKeyId() string {
+	if x != nil {
+		return x.KeyId
+	}
+	return ""
+}
+
+func (x *GroupMemberRef) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+type GroupSnapshot struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	GroupId           string                 `protobuf:"bytes,1,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	GroupName         string                 `protobuf:"bytes,2,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"`
+	SnapshotAtUnixMs  int64                  `protobuf:"varint,3,opt,name=snapshot_at_unix_ms,json=snapshotAtUnixMs,proto3" json:"snapshot_at_unix_ms,omitempty"`
+	SuiteId           string                 `protobuf:"bytes,4,opt,name=suite_id,json=suiteId,proto3" json:"suite_id,omitempty"`
+	SignerKeyId       string                 `protobuf:"bytes,5,opt,name=signer_key_id,json=signerKeyId,proto3" json:"signer_key_id,omitempty"`
+	Roster            []*GroupMemberRef      `protobuf:"bytes,6,rep,name=roster,proto3" json:"roster,omitempty"`
+	IncludedEventIds  []string               `protobuf:"bytes,7,rep,name=included_event_ids,json=includedEventIds,proto3" json:"included_event_ids,omitempty"`    // bounded to at most 200 recent events
+	ConsumedInviteIds []string               `protobuf:"bytes,8,rep,name=consumed_invite_ids,json=consumedInviteIds,proto3" json:"consumed_invite_ids,omitempty"` // unexpired consumed invite IDs
+	Signature         []byte                 `protobuf:"bytes,9,opt,name=signature,proto3" json:"signature,omitempty"`                                            // domain-separated admin signature over canonical snapshot fields
+	PrevSnapshotHash  string                 `protobuf:"bytes,10,opt,name=prev_snapshot_hash,json=prevSnapshotHash,proto3" json:"prev_snapshot_hash,omitempty"`
+	SnapshotHash      string                 `protobuf:"bytes,11,opt,name=snapshot_hash,json=snapshotHash,proto3" json:"snapshot_hash,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *GroupSnapshot) Reset() {
+	*x = GroupSnapshot{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GroupSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GroupSnapshot) ProtoMessage() {}
+
+func (x *GroupSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GroupSnapshot.ProtoReflect.Descriptor instead.
+func (*GroupSnapshot) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *GroupSnapshot) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *GroupSnapshot) GetGroupName() string {
+	if x != nil {
+		return x.GroupName
+	}
+	return ""
+}
+
+func (x *GroupSnapshot) GetSnapshotAtUnixMs() int64 {
+	if x != nil {
+		return x.SnapshotAtUnixMs
+	}
+	return 0
+}
+
+func (x *GroupSnapshot) GetSuiteId() string {
+	if x != nil {
+		return x.SuiteId
+	}
+	return ""
+}
+
+func (x *GroupSnapshot) GetSignerKeyId() string {
+	if x != nil {
+		return x.SignerKeyId
+	}
+	return ""
+}
+
+func (x *GroupSnapshot) GetRoster() []*GroupMemberRef {
+	if x != nil {
+		return x.Roster
+	}
+	return nil
+}
+
+func (x *GroupSnapshot) GetIncludedEventIds() []string {
+	if x != nil {
+		return x.IncludedEventIds
+	}
+	return nil
+}
+
+func (x *GroupSnapshot) GetConsumedInviteIds() []string {
+	if x != nil {
+		return x.ConsumedInviteIds
+	}
+	return nil
+}
+
+func (x *GroupSnapshot) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *GroupSnapshot) GetPrevSnapshotHash() string {
+	if x != nil {
+		return x.PrevSnapshotHash
+	}
+	return ""
+}
+
+func (x *GroupSnapshot) GetSnapshotHash() string {
+	if x != nil {
+		return x.SnapshotHash
+	}
+	return ""
+}
+
+type GroupInviteProof struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	InviteId        string                 `protobuf:"bytes,1,opt,name=invite_id,json=inviteId,proto3" json:"invite_id,omitempty"`
+	GroupId         string                 `protobuf:"bytes,2,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	SuiteId         string                 `protobuf:"bytes,3,opt,name=suite_id,json=suiteId,proto3" json:"suite_id,omitempty"`
+	InviterKeyId    string                 `protobuf:"bytes,4,opt,name=inviter_key_id,json=inviterKeyId,proto3" json:"inviter_key_id,omitempty"`
+	InviteeBaseUrl  string                 `protobuf:"bytes,5,opt,name=invitee_base_url,json=inviteeBaseUrl,proto3" json:"invitee_base_url,omitempty"`
+	InviteeKeyId    string                 `protobuf:"bytes,6,opt,name=invitee_key_id,json=inviteeKeyId,proto3" json:"invitee_key_id,omitempty"`
+	ExpiresAtUnixMs int64                  `protobuf:"varint,7,opt,name=expires_at_unix_ms,json=expiresAtUnixMs,proto3" json:"expires_at_unix_ms,omitempty"`
+	Signature       []byte                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"` // domain-separated admin signature over canonical proof fields
+	IssuedAtUnixMs  int64                  `protobuf:"varint,9,opt,name=issued_at_unix_ms,json=issuedAtUnixMs,proto3" json:"issued_at_unix_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GroupInviteProof) Reset() {
+	*x = GroupInviteProof{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GroupInviteProof) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GroupInviteProof) ProtoMessage() {}
+
+func (x *GroupInviteProof) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GroupInviteProof.ProtoReflect.Descriptor instead.
+func (*GroupInviteProof) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *GroupInviteProof) GetInviteId() string {
+	if x != nil {
+		return x.InviteId
+	}
+	return ""
+}
+
+func (x *GroupInviteProof) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *GroupInviteProof) GetSuiteId() string {
+	if x != nil {
+		return x.SuiteId
+	}
+	return ""
+}
+
+func (x *GroupInviteProof) GetInviterKeyId() string {
+	if x != nil {
+		return x.InviterKeyId
+	}
+	return ""
+}
+
+func (x *GroupInviteProof) GetInviteeBaseUrl() string {
+	if x != nil {
+		return x.InviteeBaseUrl
+	}
+	return ""
+}
+
+func (x *GroupInviteProof) GetInviteeKeyId() string {
+	if x != nil {
+		return x.InviteeKeyId
+	}
+	return ""
+}
+
+func (x *GroupInviteProof) GetExpiresAtUnixMs() int64 {
+	if x != nil {
+		return x.ExpiresAtUnixMs
+	}
+	return 0
+}
+
+func (x *GroupInviteProof) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *GroupInviteProof) GetIssuedAtUnixMs() int64 {
+	if x != nil {
+		return x.IssuedAtUnixMs
+	}
+	return 0
+}
+
+type DeliverGroupInviteRequest struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Proof              *GroupInviteProof      `protobuf:"bytes,1,opt,name=proof,proto3" json:"proof,omitempty"`
+	InviterBaseUrl     string                 `protobuf:"bytes,2,opt,name=inviter_base_url,json=inviterBaseUrl,proto3" json:"inviter_base_url,omitempty"`
+	InviterDisplayName string                 `protobuf:"bytes,3,opt,name=inviter_display_name,json=inviterDisplayName,proto3" json:"inviter_display_name,omitempty"`
+	Snapshot           *GroupSnapshot         `protobuf:"bytes,4,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *DeliverGroupInviteRequest) Reset() {
+	*x = DeliverGroupInviteRequest{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliverGroupInviteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliverGroupInviteRequest) ProtoMessage() {}
+
+func (x *DeliverGroupInviteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliverGroupInviteRequest.ProtoReflect.Descriptor instead.
+func (*DeliverGroupInviteRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *DeliverGroupInviteRequest) GetProof() *GroupInviteProof {
+	if x != nil {
+		return x.Proof
+	}
+	return nil
+}
+
+func (x *DeliverGroupInviteRequest) GetInviterBaseUrl() string {
+	if x != nil {
+		return x.InviterBaseUrl
+	}
+	return ""
+}
+
+func (x *DeliverGroupInviteRequest) GetInviterDisplayName() string {
+	if x != nil {
+		return x.InviterDisplayName
+	}
+	return ""
+}
+
+func (x *DeliverGroupInviteRequest) GetSnapshot() *GroupSnapshot {
+	if x != nil {
+		return x.Snapshot
+	}
+	return nil
+}
+
+type DeliverGroupInviteResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	InviteId         string                 `protobuf:"bytes,1,opt,name=invite_id,json=inviteId,proto3" json:"invite_id,omitempty"`
+	ReceivedAtUnixMs int64                  `protobuf:"varint,2,opt,name=received_at_unix_ms,json=receivedAtUnixMs,proto3" json:"received_at_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *DeliverGroupInviteResponse) Reset() {
+	*x = DeliverGroupInviteResponse{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliverGroupInviteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliverGroupInviteResponse) ProtoMessage() {}
+
+func (x *DeliverGroupInviteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliverGroupInviteResponse.ProtoReflect.Descriptor instead.
+func (*DeliverGroupInviteResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *DeliverGroupInviteResponse) GetInviteId() string {
+	if x != nil {
+		return x.InviteId
+	}
+	return ""
+}
+
+func (x *DeliverGroupInviteResponse) GetReceivedAtUnixMs() int64 {
+	if x != nil {
+		return x.ReceivedAtUnixMs
+	}
+	return 0
+}
+
+type DeliverGroupEventRequest struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	EventId           string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"` // base64url(SHA-256(canonical signed event))
+	GroupId           string                 `protobuf:"bytes,2,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	EventType         string                 `protobuf:"bytes,3,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"` // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_DEMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED, INVITE_REVOKED
+	ActorKeyId        string                 `protobuf:"bytes,4,opt,name=actor_key_id,json=actorKeyId,proto3" json:"actor_key_id,omitempty"`
+	TargetKeyId       string                 `protobuf:"bytes,5,opt,name=target_key_id,json=targetKeyId,proto3" json:"target_key_id,omitempty"`
+	TargetBaseUrl     string                 `protobuf:"bytes,6,opt,name=target_base_url,json=targetBaseUrl,proto3" json:"target_base_url,omitempty"`
+	TargetDisplayName string                 `protobuf:"bytes,7,opt,name=target_display_name,json=targetDisplayName,proto3" json:"target_display_name,omitempty"`
+	GroupName         string                 `protobuf:"bytes,8,opt,name=group_name,json=groupName,proto3" json:"group_name,omitempty"`
+	SuccessorKeyId    string                 `protobuf:"bytes,9,opt,name=successor_key_id,json=successorKeyId,proto3" json:"successor_key_id,omitempty"`
+	InviteProof       *GroupInviteProof      `protobuf:"bytes,10,opt,name=invite_proof,json=inviteProof,proto3" json:"invite_proof,omitempty"` // required for MEMBER_JOINED
+	TimestampUnixMs   int64                  `protobuf:"varint,11,opt,name=timestamp_unix_ms,json=timestampUnixMs,proto3" json:"timestamp_unix_ms,omitempty"`
+	EventSignature    []byte                 `protobuf:"bytes,12,opt,name=event_signature,json=eventSignature,proto3" json:"event_signature,omitempty"`
+	InviteId          string                 `protobuf:"bytes,13,opt,name=invite_id,json=inviteId,proto3" json:"invite_id,omitempty"` // populated for INVITE_REVOKED
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *DeliverGroupEventRequest) Reset() {
+	*x = DeliverGroupEventRequest{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliverGroupEventRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliverGroupEventRequest) ProtoMessage() {}
+
+func (x *DeliverGroupEventRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliverGroupEventRequest.ProtoReflect.Descriptor instead.
+func (*DeliverGroupEventRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DeliverGroupEventRequest) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetEventType() string {
+	if x != nil {
+		return x.EventType
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetActorKeyId() string {
+	if x != nil {
+		return x.ActorKeyId
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetTargetKeyId() string {
+	if x != nil {
+		return x.TargetKeyId
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetTargetBaseUrl() string {
+	if x != nil {
+		return x.TargetBaseUrl
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetTargetDisplayName() string {
+	if x != nil {
+		return x.TargetDisplayName
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetGroupName() string {
+	if x != nil {
+		return x.GroupName
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetSuccessorKeyId() string {
+	if x != nil {
+		return x.SuccessorKeyId
+	}
+	return ""
+}
+
+func (x *DeliverGroupEventRequest) GetInviteProof() *GroupInviteProof {
+	if x != nil {
+		return x.InviteProof
+	}
+	return nil
+}
+
+func (x *DeliverGroupEventRequest) GetTimestampUnixMs() int64 {
+	if x != nil {
+		return x.TimestampUnixMs
+	}
+	return 0
+}
+
+func (x *DeliverGroupEventRequest) GetEventSignature() []byte {
+	if x != nil {
+		return x.EventSignature
+	}
+	return nil
+}
+
+func (x *DeliverGroupEventRequest) GetInviteId() string {
+	if x != nil {
+		return x.InviteId
+	}
+	return ""
+}
+
+type DeliverGroupEventResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Optional: populated by an admin (such as the inviter) to reconcile join-time races.
+	Snapshot      *GroupSnapshot `protobuf:"bytes,1,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeliverGroupEventResponse) Reset() {
+	*x = DeliverGroupEventResponse{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliverGroupEventResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliverGroupEventResponse) ProtoMessage() {}
+
+func (x *DeliverGroupEventResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliverGroupEventResponse.ProtoReflect.Descriptor instead.
+func (*DeliverGroupEventResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *DeliverGroupEventResponse) GetSnapshot() *GroupSnapshot {
+	if x != nil {
+		return x.Snapshot
+	}
+	return nil
+}
+
+type DeliverGroupMessageRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	GroupId       string                 `protobuf:"bytes,1,opt,name=group_id,json=groupId,proto3" json:"group_id,omitempty"`
+	MessageId     string                 `protobuf:"bytes,2,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	ContentType   string                 `protobuf:"bytes,3,opt,name=content_type,json=contentType,proto3" json:"content_type,omitempty"`
+	Body          string                 `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
+	SentAtUnixMs  int64                  `protobuf:"varint,5,opt,name=sent_at_unix_ms,json=sentAtUnixMs,proto3" json:"sent_at_unix_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeliverGroupMessageRequest) Reset() {
+	*x = DeliverGroupMessageRequest{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliverGroupMessageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliverGroupMessageRequest) ProtoMessage() {}
+
+func (x *DeliverGroupMessageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliverGroupMessageRequest.ProtoReflect.Descriptor instead.
+func (*DeliverGroupMessageRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *DeliverGroupMessageRequest) GetGroupId() string {
+	if x != nil {
+		return x.GroupId
+	}
+	return ""
+}
+
+func (x *DeliverGroupMessageRequest) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *DeliverGroupMessageRequest) GetContentType() string {
+	if x != nil {
+		return x.ContentType
+	}
+	return ""
+}
+
+func (x *DeliverGroupMessageRequest) GetBody() string {
+	if x != nil {
+		return x.Body
+	}
+	return ""
+}
+
+func (x *DeliverGroupMessageRequest) GetSentAtUnixMs() int64 {
+	if x != nil {
+		return x.SentAtUnixMs
+	}
+	return 0
+}
+
+type DeliverGroupMessageResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	MessageId        string                 `protobuf:"bytes,1,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	ReceivedAtUnixMs int64                  `protobuf:"varint,2,opt,name=received_at_unix_ms,json=receivedAtUnixMs,proto3" json:"received_at_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *DeliverGroupMessageResponse) Reset() {
+	*x = DeliverGroupMessageResponse{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeliverGroupMessageResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeliverGroupMessageResponse) ProtoMessage() {}
+
+func (x *DeliverGroupMessageResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeliverGroupMessageResponse.ProtoReflect.Descriptor instead.
+func (*DeliverGroupMessageResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *DeliverGroupMessageResponse) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *DeliverGroupMessageResponse) GetReceivedAtUnixMs() int64 {
+	if x != nil {
+		return x.ReceivedAtUnixMs
+	}
+	return 0
+}
+
+type RequestDirectMessageRequest struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	RequestId            string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	SharedGroupId        string                 `protobuf:"bytes,2,opt,name=shared_group_id,json=sharedGroupId,proto3" json:"shared_group_id,omitempty"`
+	RequesterBaseUrl     string                 `protobuf:"bytes,3,opt,name=requester_base_url,json=requesterBaseUrl,proto3" json:"requester_base_url,omitempty"`
+	RequesterDisplayName string                 `protobuf:"bytes,4,opt,name=requester_display_name,json=requesterDisplayName,proto3" json:"requester_display_name,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *RequestDirectMessageRequest) Reset() {
+	*x = RequestDirectMessageRequest{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestDirectMessageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestDirectMessageRequest) ProtoMessage() {}
+
+func (x *RequestDirectMessageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestDirectMessageRequest.ProtoReflect.Descriptor instead.
+func (*RequestDirectMessageRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *RequestDirectMessageRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RequestDirectMessageRequest) GetSharedGroupId() string {
+	if x != nil {
+		return x.SharedGroupId
+	}
+	return ""
+}
+
+func (x *RequestDirectMessageRequest) GetRequesterBaseUrl() string {
+	if x != nil {
+		return x.RequesterBaseUrl
+	}
+	return ""
+}
+
+func (x *RequestDirectMessageRequest) GetRequesterDisplayName() string {
+	if x != nil {
+		return x.RequesterDisplayName
+	}
+	return ""
+}
+
+type RequestDirectMessageResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RequestId        string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	ReceivedAtUnixMs int64                  `protobuf:"varint,2,opt,name=received_at_unix_ms,json=receivedAtUnixMs,proto3" json:"received_at_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RequestDirectMessageResponse) Reset() {
+	*x = RequestDirectMessageResponse{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestDirectMessageResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestDirectMessageResponse) ProtoMessage() {}
+
+func (x *RequestDirectMessageResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestDirectMessageResponse.ProtoReflect.Descriptor instead.
+func (*RequestDirectMessageResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *RequestDirectMessageResponse) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RequestDirectMessageResponse) GetReceivedAtUnixMs() int64 {
+	if x != nil {
+		return x.ReceivedAtUnixMs
+	}
+	return 0
+}
+
+type RespondDirectMessageRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Accepted      bool                   `protobuf:"varint,2,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RespondDirectMessageRequest) Reset() {
+	*x = RespondDirectMessageRequest{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RespondDirectMessageRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RespondDirectMessageRequest) ProtoMessage() {}
+
+func (x *RespondDirectMessageRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RespondDirectMessageRequest.ProtoReflect.Descriptor instead.
+func (*RespondDirectMessageRequest) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *RespondDirectMessageRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RespondDirectMessageRequest) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
+type RespondDirectMessageResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RequestId        string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	ReceivedAtUnixMs int64                  `protobuf:"varint,2,opt,name=received_at_unix_ms,json=receivedAtUnixMs,proto3" json:"received_at_unix_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RespondDirectMessageResponse) Reset() {
+	*x = RespondDirectMessageResponse{}
+	mi := &file_wicket_v1_peer_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RespondDirectMessageResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RespondDirectMessageResponse) ProtoMessage() {}
+
+func (x *RespondDirectMessageResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wicket_v1_peer_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RespondDirectMessageResponse.ProtoReflect.Descriptor instead.
+func (*RespondDirectMessageResponse) Descriptor() ([]byte, []int) {
+	return file_wicket_v1_peer_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *RespondDirectMessageResponse) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RespondDirectMessageResponse) GetReceivedAtUnixMs() int64 {
+	if x != nil {
+		return x.ReceivedAtUnixMs
+	}
+	return 0
+}
+
 var File_wicket_v1_peer_proto protoreflect.FileDescriptor
 
 const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\n" +
-	"\x14wicket/v1/peer.proto\x12\twicket.v1\"\x15\n" +
-	"\x13GetServerKeyRequest\"P\n" +
+	"\x14wicket/v1/peer.proto\x12\twicket.v1\"+\n" +
+	"\x13GetServerKeyRequest\x12\x14\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x89\x01\n" +
 	"\x14GetServerKeyResponse\x12\x19\n" +
 	"\bsuite_id\x18\x01 \x01(\tR\asuiteId\x12\x1d\n" +
 	"\n" +
-	"public_key\x18\x02 \x01(\fR\tpublicKey\"\xe0\x01\n" +
+	"public_key\x18\x02 \x01(\fR\tpublicKey\x12\x19\n" +
+	"\bbase_url\x18\x03 \x01(\tR\abaseUrl\x12\x1c\n" +
+	"\tsignature\x18\x04 \x01(\fR\tsignature\"\xe0\x01\n" +
 	"\x0eSignedEnvelope\x12\x19\n" +
 	"\bsuite_id\x18\x01 \x01(\tR\asuiteId\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12%\n" +
@@ -525,11 +1509,102 @@ const file_wicket_v1_peer_proto_rawDesc = "" +
 	"\x16DeliverMessageResponse\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12-\n" +
-	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs2\xec\x01\n" +
+	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs\"y\n" +
+	"\x0eGroupMemberRef\x12\x19\n" +
+	"\bbase_url\x18\x01 \x01(\tR\abaseUrl\x12!\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x15\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12\x12\n" +
+	"\x04role\x18\x04 \x01(\tR\x04role\"\xb9\x03\n" +
+	"\rGroupSnapshot\x12\x19\n" +
+	"\bgroup_id\x18\x01 \x01(\tR\agroupId\x12\x1d\n" +
+	"\n" +
+	"group_name\x18\x02 \x01(\tR\tgroupName\x12-\n" +
+	"\x13snapshot_at_unix_ms\x18\x03 \x01(\x03R\x10snapshotAtUnixMs\x12\x19\n" +
+	"\bsuite_id\x18\x04 \x01(\tR\asuiteId\x12\"\n" +
+	"\rsigner_key_id\x18\x05 \x01(\tR\vsignerKeyId\x121\n" +
+	"\x06roster\x18\x06 \x03(\v2\x19.wicket.v1.GroupMemberRefR\x06roster\x12,\n" +
+	"\x12included_event_ids\x18\a \x03(\tR\x10includedEventIds\x12.\n" +
+	"\x13consumed_invite_ids\x18\b \x03(\tR\x11consumedInviteIds\x12\x1c\n" +
+	"\tsignature\x18\t \x01(\fR\tsignature\x12,\n" +
+	"\x12prev_snapshot_hash\x18\n" +
+	" \x01(\tR\x10prevSnapshotHash\x12#\n" +
+	"\rsnapshot_hash\x18\v \x01(\tR\fsnapshotHash\"\xd1\x02\n" +
+	"\x10GroupInviteProof\x12\x1b\n" +
+	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12\x19\n" +
+	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12\x19\n" +
+	"\bsuite_id\x18\x03 \x01(\tR\asuiteId\x12$\n" +
+	"\x0einviter_key_id\x18\x04 \x01(\tR\finviterKeyId\x12(\n" +
+	"\x10invitee_base_url\x18\x05 \x01(\tR\x0einviteeBaseUrl\x12$\n" +
+	"\x0einvitee_key_id\x18\x06 \x01(\tR\finviteeKeyId\x12+\n" +
+	"\x12expires_at_unix_ms\x18\a \x01(\x03R\x0fexpiresAtUnixMs\x12\x1c\n" +
+	"\tsignature\x18\b \x01(\fR\tsignature\x12)\n" +
+	"\x11issued_at_unix_ms\x18\t \x01(\x03R\x0eissuedAtUnixMs\"\xe0\x01\n" +
+	"\x19DeliverGroupInviteRequest\x121\n" +
+	"\x05proof\x18\x01 \x01(\v2\x1b.wicket.v1.GroupInviteProofR\x05proof\x12(\n" +
+	"\x10inviter_base_url\x18\x02 \x01(\tR\x0einviterBaseUrl\x120\n" +
+	"\x14inviter_display_name\x18\x03 \x01(\tR\x12inviterDisplayName\x124\n" +
+	"\bsnapshot\x18\x04 \x01(\v2\x18.wicket.v1.GroupSnapshotR\bsnapshot\"h\n" +
+	"\x1aDeliverGroupInviteResponse\x12\x1b\n" +
+	"\tinvite_id\x18\x01 \x01(\tR\binviteId\x12-\n" +
+	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs\"\x88\x04\n" +
+	"\x18DeliverGroupEventRequest\x12\x19\n" +
+	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x19\n" +
+	"\bgroup_id\x18\x02 \x01(\tR\agroupId\x12\x1d\n" +
+	"\n" +
+	"event_type\x18\x03 \x01(\tR\teventType\x12 \n" +
+	"\factor_key_id\x18\x04 \x01(\tR\n" +
+	"actorKeyId\x12\"\n" +
+	"\rtarget_key_id\x18\x05 \x01(\tR\vtargetKeyId\x12&\n" +
+	"\x0ftarget_base_url\x18\x06 \x01(\tR\rtargetBaseUrl\x12.\n" +
+	"\x13target_display_name\x18\a \x01(\tR\x11targetDisplayName\x12\x1d\n" +
+	"\n" +
+	"group_name\x18\b \x01(\tR\tgroupName\x12(\n" +
+	"\x10successor_key_id\x18\t \x01(\tR\x0esuccessorKeyId\x12>\n" +
+	"\finvite_proof\x18\n" +
+	" \x01(\v2\x1b.wicket.v1.GroupInviteProofR\vinviteProof\x12*\n" +
+	"\x11timestamp_unix_ms\x18\v \x01(\x03R\x0ftimestampUnixMs\x12'\n" +
+	"\x0fevent_signature\x18\f \x01(\fR\x0eeventSignature\x12\x1b\n" +
+	"\tinvite_id\x18\r \x01(\tR\binviteId\"Q\n" +
+	"\x19DeliverGroupEventResponse\x124\n" +
+	"\bsnapshot\x18\x01 \x01(\v2\x18.wicket.v1.GroupSnapshotR\bsnapshot\"\xb4\x01\n" +
+	"\x1aDeliverGroupMessageRequest\x12\x19\n" +
+	"\bgroup_id\x18\x01 \x01(\tR\agroupId\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x02 \x01(\tR\tmessageId\x12!\n" +
+	"\fcontent_type\x18\x03 \x01(\tR\vcontentType\x12\x12\n" +
+	"\x04body\x18\x04 \x01(\tR\x04body\x12%\n" +
+	"\x0fsent_at_unix_ms\x18\x05 \x01(\x03R\fsentAtUnixMs\"k\n" +
+	"\x1bDeliverGroupMessageResponse\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x01 \x01(\tR\tmessageId\x12-\n" +
+	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs\"\xc8\x01\n" +
+	"\x1bRequestDirectMessageRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12&\n" +
+	"\x0fshared_group_id\x18\x02 \x01(\tR\rsharedGroupId\x12,\n" +
+	"\x12requester_base_url\x18\x03 \x01(\tR\x10requesterBaseUrl\x124\n" +
+	"\x16requester_display_name\x18\x04 \x01(\tR\x14requesterDisplayName\"l\n" +
+	"\x1cRequestDirectMessageResponse\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12-\n" +
+	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs\"X\n" +
+	"\x1bRespondDirectMessageRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
+	"\baccepted\x18\x02 \x01(\bR\baccepted\"l\n" +
+	"\x1cRespondDirectMessageResponse\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12-\n" +
+	"\x13received_at_unix_ms\x18\x02 \x01(\x03R\x10receivedAtUnixMs2\xec\x04\n" +
 	"\vPeerService\x12D\n" +
 	"\fAcceptInvite\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12F\n" +
 	"\x0eDeliverMessage\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12O\n" +
-	"\fGetServerKey\x12\x1e.wicket.v1.GetServerKeyRequest\x1a\x1f.wicket.v1.GetServerKeyResponseB\x93\x01\n" +
+	"\fGetServerKey\x12\x1e.wicket.v1.GetServerKeyRequest\x1a\x1f.wicket.v1.GetServerKeyResponse\x12J\n" +
+	"\x12DeliverGroupInvite\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12I\n" +
+	"\x11DeliverGroupEvent\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12K\n" +
+	"\x13DeliverGroupMessage\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12L\n" +
+	"\x14RequestDirectMessage\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelope\x12L\n" +
+	"\x14RespondDirectMessage\x12\x19.wicket.v1.SignedEnvelope\x1a\x19.wicket.v1.SignedEnvelopeB\x93\x01\n" +
 	"\rcom.wicket.v1B\tPeerProtoP\x01Z2github.com/wicketorg/wicket/gen/wicket/v1;wicketv1\xa2\x02\x03WXX\xaa\x02\tWicket.V1\xca\x02\tWicket\\V1\xe2\x02\x15Wicket\\V1\\GPBMetadata\xea\x02\n" +
 	"Wicket::V1b\x06proto3"
 
@@ -545,28 +1620,56 @@ func file_wicket_v1_peer_proto_rawDescGZIP() []byte {
 	return file_wicket_v1_peer_proto_rawDescData
 }
 
-var file_wicket_v1_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_wicket_v1_peer_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_wicket_v1_peer_proto_goTypes = []any{
-	(*GetServerKeyRequest)(nil),    // 0: wicket.v1.GetServerKeyRequest
-	(*GetServerKeyResponse)(nil),   // 1: wicket.v1.GetServerKeyResponse
-	(*SignedEnvelope)(nil),         // 2: wicket.v1.SignedEnvelope
-	(*AcceptInviteRequest)(nil),    // 3: wicket.v1.AcceptInviteRequest
-	(*AcceptInviteResponse)(nil),   // 4: wicket.v1.AcceptInviteResponse
-	(*DeliverMessageRequest)(nil),  // 5: wicket.v1.DeliverMessageRequest
-	(*DeliverMessageResponse)(nil), // 6: wicket.v1.DeliverMessageResponse
+	(*GetServerKeyRequest)(nil),          // 0: wicket.v1.GetServerKeyRequest
+	(*GetServerKeyResponse)(nil),         // 1: wicket.v1.GetServerKeyResponse
+	(*SignedEnvelope)(nil),               // 2: wicket.v1.SignedEnvelope
+	(*AcceptInviteRequest)(nil),          // 3: wicket.v1.AcceptInviteRequest
+	(*AcceptInviteResponse)(nil),         // 4: wicket.v1.AcceptInviteResponse
+	(*DeliverMessageRequest)(nil),        // 5: wicket.v1.DeliverMessageRequest
+	(*DeliverMessageResponse)(nil),       // 6: wicket.v1.DeliverMessageResponse
+	(*GroupMemberRef)(nil),               // 7: wicket.v1.GroupMemberRef
+	(*GroupSnapshot)(nil),                // 8: wicket.v1.GroupSnapshot
+	(*GroupInviteProof)(nil),             // 9: wicket.v1.GroupInviteProof
+	(*DeliverGroupInviteRequest)(nil),    // 10: wicket.v1.DeliverGroupInviteRequest
+	(*DeliverGroupInviteResponse)(nil),   // 11: wicket.v1.DeliverGroupInviteResponse
+	(*DeliverGroupEventRequest)(nil),     // 12: wicket.v1.DeliverGroupEventRequest
+	(*DeliverGroupEventResponse)(nil),    // 13: wicket.v1.DeliverGroupEventResponse
+	(*DeliverGroupMessageRequest)(nil),   // 14: wicket.v1.DeliverGroupMessageRequest
+	(*DeliverGroupMessageResponse)(nil),  // 15: wicket.v1.DeliverGroupMessageResponse
+	(*RequestDirectMessageRequest)(nil),  // 16: wicket.v1.RequestDirectMessageRequest
+	(*RequestDirectMessageResponse)(nil), // 17: wicket.v1.RequestDirectMessageResponse
+	(*RespondDirectMessageRequest)(nil),  // 18: wicket.v1.RespondDirectMessageRequest
+	(*RespondDirectMessageResponse)(nil), // 19: wicket.v1.RespondDirectMessageResponse
 }
 var file_wicket_v1_peer_proto_depIdxs = []int32{
-	2, // 0: wicket.v1.PeerService.AcceptInvite:input_type -> wicket.v1.SignedEnvelope
-	2, // 1: wicket.v1.PeerService.DeliverMessage:input_type -> wicket.v1.SignedEnvelope
-	0, // 2: wicket.v1.PeerService.GetServerKey:input_type -> wicket.v1.GetServerKeyRequest
-	2, // 3: wicket.v1.PeerService.AcceptInvite:output_type -> wicket.v1.SignedEnvelope
-	2, // 4: wicket.v1.PeerService.DeliverMessage:output_type -> wicket.v1.SignedEnvelope
-	1, // 5: wicket.v1.PeerService.GetServerKey:output_type -> wicket.v1.GetServerKeyResponse
-	3, // [3:6] is the sub-list for method output_type
-	0, // [0:3] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	7,  // 0: wicket.v1.GroupSnapshot.roster:type_name -> wicket.v1.GroupMemberRef
+	9,  // 1: wicket.v1.DeliverGroupInviteRequest.proof:type_name -> wicket.v1.GroupInviteProof
+	8,  // 2: wicket.v1.DeliverGroupInviteRequest.snapshot:type_name -> wicket.v1.GroupSnapshot
+	9,  // 3: wicket.v1.DeliverGroupEventRequest.invite_proof:type_name -> wicket.v1.GroupInviteProof
+	8,  // 4: wicket.v1.DeliverGroupEventResponse.snapshot:type_name -> wicket.v1.GroupSnapshot
+	2,  // 5: wicket.v1.PeerService.AcceptInvite:input_type -> wicket.v1.SignedEnvelope
+	2,  // 6: wicket.v1.PeerService.DeliverMessage:input_type -> wicket.v1.SignedEnvelope
+	0,  // 7: wicket.v1.PeerService.GetServerKey:input_type -> wicket.v1.GetServerKeyRequest
+	2,  // 8: wicket.v1.PeerService.DeliverGroupInvite:input_type -> wicket.v1.SignedEnvelope
+	2,  // 9: wicket.v1.PeerService.DeliverGroupEvent:input_type -> wicket.v1.SignedEnvelope
+	2,  // 10: wicket.v1.PeerService.DeliverGroupMessage:input_type -> wicket.v1.SignedEnvelope
+	2,  // 11: wicket.v1.PeerService.RequestDirectMessage:input_type -> wicket.v1.SignedEnvelope
+	2,  // 12: wicket.v1.PeerService.RespondDirectMessage:input_type -> wicket.v1.SignedEnvelope
+	2,  // 13: wicket.v1.PeerService.AcceptInvite:output_type -> wicket.v1.SignedEnvelope
+	2,  // 14: wicket.v1.PeerService.DeliverMessage:output_type -> wicket.v1.SignedEnvelope
+	1,  // 15: wicket.v1.PeerService.GetServerKey:output_type -> wicket.v1.GetServerKeyResponse
+	2,  // 16: wicket.v1.PeerService.DeliverGroupInvite:output_type -> wicket.v1.SignedEnvelope
+	2,  // 17: wicket.v1.PeerService.DeliverGroupEvent:output_type -> wicket.v1.SignedEnvelope
+	2,  // 18: wicket.v1.PeerService.DeliverGroupMessage:output_type -> wicket.v1.SignedEnvelope
+	2,  // 19: wicket.v1.PeerService.RequestDirectMessage:output_type -> wicket.v1.SignedEnvelope
+	2,  // 20: wicket.v1.PeerService.RespondDirectMessage:output_type -> wicket.v1.SignedEnvelope
+	13, // [13:21] is the sub-list for method output_type
+	5,  // [5:13] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_wicket_v1_peer_proto_init() }
@@ -580,7 +1683,7 @@ func file_wicket_v1_peer_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wicket_v1_peer_proto_rawDesc), len(file_wicket_v1_peer_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

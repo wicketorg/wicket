@@ -87,6 +87,60 @@ const (
 	// ClientServiceSubscribeEventsProcedure is the fully-qualified name of the ClientService's
 	// SubscribeEvents RPC.
 	ClientServiceSubscribeEventsProcedure = "/wicket.v1.ClientService/SubscribeEvents"
+	// ClientServiceCreateGroupProcedure is the fully-qualified name of the ClientService's CreateGroup
+	// RPC.
+	ClientServiceCreateGroupProcedure = "/wicket.v1.ClientService/CreateGroup"
+	// ClientServiceListGroupMembersProcedure is the fully-qualified name of the ClientService's
+	// ListGroupMembers RPC.
+	ClientServiceListGroupMembersProcedure = "/wicket.v1.ClientService/ListGroupMembers"
+	// ClientServiceRenameGroupProcedure is the fully-qualified name of the ClientService's RenameGroup
+	// RPC.
+	ClientServiceRenameGroupProcedure = "/wicket.v1.ClientService/RenameGroup"
+	// ClientServiceInviteToGroupProcedure is the fully-qualified name of the ClientService's
+	// InviteToGroup RPC.
+	ClientServiceInviteToGroupProcedure = "/wicket.v1.ClientService/InviteToGroup"
+	// ClientServiceListGroupInvitesProcedure is the fully-qualified name of the ClientService's
+	// ListGroupInvites RPC.
+	ClientServiceListGroupInvitesProcedure = "/wicket.v1.ClientService/ListGroupInvites"
+	// ClientServiceRevokeGroupInviteProcedure is the fully-qualified name of the ClientService's
+	// RevokeGroupInvite RPC.
+	ClientServiceRevokeGroupInviteProcedure = "/wicket.v1.ClientService/RevokeGroupInvite"
+	// ClientServiceRespondGroupInviteProcedure is the fully-qualified name of the ClientService's
+	// RespondGroupInvite RPC.
+	ClientServiceRespondGroupInviteProcedure = "/wicket.v1.ClientService/RespondGroupInvite"
+	// ClientServicePromoteGroupMemberProcedure is the fully-qualified name of the ClientService's
+	// PromoteGroupMember RPC.
+	ClientServicePromoteGroupMemberProcedure = "/wicket.v1.ClientService/PromoteGroupMember"
+	// ClientServiceDemoteGroupAdminProcedure is the fully-qualified name of the ClientService's
+	// DemoteGroupAdmin RPC.
+	ClientServiceDemoteGroupAdminProcedure = "/wicket.v1.ClientService/DemoteGroupAdmin"
+	// ClientServiceStepDownGroupAdminProcedure is the fully-qualified name of the ClientService's
+	// StepDownGroupAdmin RPC.
+	ClientServiceStepDownGroupAdminProcedure = "/wicket.v1.ClientService/StepDownGroupAdmin"
+	// ClientServiceRemoveGroupMemberProcedure is the fully-qualified name of the ClientService's
+	// RemoveGroupMember RPC.
+	ClientServiceRemoveGroupMemberProcedure = "/wicket.v1.ClientService/RemoveGroupMember"
+	// ClientServiceLeaveGroupProcedure is the fully-qualified name of the ClientService's LeaveGroup
+	// RPC.
+	ClientServiceLeaveGroupProcedure = "/wicket.v1.ClientService/LeaveGroup"
+	// ClientServiceGetMessageDeliveriesProcedure is the fully-qualified name of the ClientService's
+	// GetMessageDeliveries RPC.
+	ClientServiceGetMessageDeliveriesProcedure = "/wicket.v1.ClientService/GetMessageDeliveries"
+	// ClientServiceSendDMRequestProcedure is the fully-qualified name of the ClientService's
+	// SendDMRequest RPC.
+	ClientServiceSendDMRequestProcedure = "/wicket.v1.ClientService/SendDMRequest"
+	// ClientServiceListDMRequestsProcedure is the fully-qualified name of the ClientService's
+	// ListDMRequests RPC.
+	ClientServiceListDMRequestsProcedure = "/wicket.v1.ClientService/ListDMRequests"
+	// ClientServiceRespondDMRequestProcedure is the fully-qualified name of the ClientService's
+	// RespondDMRequest RPC.
+	ClientServiceRespondDMRequestProcedure = "/wicket.v1.ClientService/RespondDMRequest"
+	// ClientServiceCancelDMRequestProcedure is the fully-qualified name of the ClientService's
+	// CancelDMRequest RPC.
+	ClientServiceCancelDMRequestProcedure = "/wicket.v1.ClientService/CancelDMRequest"
+	// ClientServiceSetPeerBlockedProcedure is the fully-qualified name of the ClientService's
+	// SetPeerBlocked RPC.
+	ClientServiceSetPeerBlockedProcedure = "/wicket.v1.ClientService/SetPeerBlocked"
 )
 
 // ClientServiceClient is a client for the wicket.v1.ClientService service.
@@ -110,6 +164,24 @@ type ClientServiceClient interface {
 	SendMessage(context.Context, *connect.Request[v1.SendMessageRequest]) (*connect.Response[v1.SendMessageResponse], error)
 	RetryMessage(context.Context, *connect.Request[v1.RetryMessageRequest]) (*connect.Response[v1.RetryMessageResponse], error)
 	SubscribeEvents(context.Context, *connect.Request[v1.SubscribeEventsRequest]) (*connect.ServerStreamForClient[v1.SubscribeEventsResponse], error)
+	CreateGroup(context.Context, *connect.Request[v1.CreateGroupRequest]) (*connect.Response[v1.CreateGroupResponse], error)
+	ListGroupMembers(context.Context, *connect.Request[v1.ListGroupMembersRequest]) (*connect.Response[v1.ListGroupMembersResponse], error)
+	RenameGroup(context.Context, *connect.Request[v1.RenameGroupRequest]) (*connect.Response[v1.RenameGroupResponse], error)
+	InviteToGroup(context.Context, *connect.Request[v1.InviteToGroupRequest]) (*connect.Response[v1.InviteToGroupResponse], error)
+	ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error)
+	RevokeGroupInvite(context.Context, *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error)
+	RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error)
+	PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error)
+	DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error)
+	StepDownGroupAdmin(context.Context, *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error)
+	RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.RemoveGroupMemberResponse], error)
+	LeaveGroup(context.Context, *connect.Request[v1.LeaveGroupRequest]) (*connect.Response[v1.LeaveGroupResponse], error)
+	GetMessageDeliveries(context.Context, *connect.Request[v1.GetMessageDeliveriesRequest]) (*connect.Response[v1.GetMessageDeliveriesResponse], error)
+	SendDMRequest(context.Context, *connect.Request[v1.SendDMRequestRequest]) (*connect.Response[v1.SendDMRequestResponse], error)
+	ListDMRequests(context.Context, *connect.Request[v1.ListDMRequestsRequest]) (*connect.Response[v1.ListDMRequestsResponse], error)
+	RespondDMRequest(context.Context, *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error)
+	CancelDMRequest(context.Context, *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error)
+	SetPeerBlocked(context.Context, *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error)
 }
 
 // NewClientServiceClient constructs a client for the wicket.v1.ClientService service. By default,
@@ -231,29 +303,155 @@ func NewClientServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(clientServiceMethods.ByName("SubscribeEvents")),
 			connect.WithClientOptions(opts...),
 		),
+		createGroup: connect.NewClient[v1.CreateGroupRequest, v1.CreateGroupResponse](
+			httpClient,
+			baseURL+ClientServiceCreateGroupProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("CreateGroup")),
+			connect.WithClientOptions(opts...),
+		),
+		listGroupMembers: connect.NewClient[v1.ListGroupMembersRequest, v1.ListGroupMembersResponse](
+			httpClient,
+			baseURL+ClientServiceListGroupMembersProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("ListGroupMembers")),
+			connect.WithClientOptions(opts...),
+		),
+		renameGroup: connect.NewClient[v1.RenameGroupRequest, v1.RenameGroupResponse](
+			httpClient,
+			baseURL+ClientServiceRenameGroupProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("RenameGroup")),
+			connect.WithClientOptions(opts...),
+		),
+		inviteToGroup: connect.NewClient[v1.InviteToGroupRequest, v1.InviteToGroupResponse](
+			httpClient,
+			baseURL+ClientServiceInviteToGroupProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("InviteToGroup")),
+			connect.WithClientOptions(opts...),
+		),
+		listGroupInvites: connect.NewClient[v1.ListGroupInvitesRequest, v1.ListGroupInvitesResponse](
+			httpClient,
+			baseURL+ClientServiceListGroupInvitesProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("ListGroupInvites")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeGroupInvite: connect.NewClient[v1.RevokeGroupInviteRequest, v1.RevokeGroupInviteResponse](
+			httpClient,
+			baseURL+ClientServiceRevokeGroupInviteProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("RevokeGroupInvite")),
+			connect.WithClientOptions(opts...),
+		),
+		respondGroupInvite: connect.NewClient[v1.RespondGroupInviteRequest, v1.RespondGroupInviteResponse](
+			httpClient,
+			baseURL+ClientServiceRespondGroupInviteProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("RespondGroupInvite")),
+			connect.WithClientOptions(opts...),
+		),
+		promoteGroupMember: connect.NewClient[v1.PromoteGroupMemberRequest, v1.PromoteGroupMemberResponse](
+			httpClient,
+			baseURL+ClientServicePromoteGroupMemberProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("PromoteGroupMember")),
+			connect.WithClientOptions(opts...),
+		),
+		demoteGroupAdmin: connect.NewClient[v1.DemoteGroupAdminRequest, v1.DemoteGroupAdminResponse](
+			httpClient,
+			baseURL+ClientServiceDemoteGroupAdminProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("DemoteGroupAdmin")),
+			connect.WithClientOptions(opts...),
+		),
+		stepDownGroupAdmin: connect.NewClient[v1.StepDownGroupAdminRequest, v1.StepDownGroupAdminResponse](
+			httpClient,
+			baseURL+ClientServiceStepDownGroupAdminProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("StepDownGroupAdmin")),
+			connect.WithClientOptions(opts...),
+		),
+		removeGroupMember: connect.NewClient[v1.RemoveGroupMemberRequest, v1.RemoveGroupMemberResponse](
+			httpClient,
+			baseURL+ClientServiceRemoveGroupMemberProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("RemoveGroupMember")),
+			connect.WithClientOptions(opts...),
+		),
+		leaveGroup: connect.NewClient[v1.LeaveGroupRequest, v1.LeaveGroupResponse](
+			httpClient,
+			baseURL+ClientServiceLeaveGroupProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("LeaveGroup")),
+			connect.WithClientOptions(opts...),
+		),
+		getMessageDeliveries: connect.NewClient[v1.GetMessageDeliveriesRequest, v1.GetMessageDeliveriesResponse](
+			httpClient,
+			baseURL+ClientServiceGetMessageDeliveriesProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("GetMessageDeliveries")),
+			connect.WithClientOptions(opts...),
+		),
+		sendDMRequest: connect.NewClient[v1.SendDMRequestRequest, v1.SendDMRequestResponse](
+			httpClient,
+			baseURL+ClientServiceSendDMRequestProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("SendDMRequest")),
+			connect.WithClientOptions(opts...),
+		),
+		listDMRequests: connect.NewClient[v1.ListDMRequestsRequest, v1.ListDMRequestsResponse](
+			httpClient,
+			baseURL+ClientServiceListDMRequestsProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("ListDMRequests")),
+			connect.WithClientOptions(opts...),
+		),
+		respondDMRequest: connect.NewClient[v1.RespondDMRequestRequest, v1.RespondDMRequestResponse](
+			httpClient,
+			baseURL+ClientServiceRespondDMRequestProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("RespondDMRequest")),
+			connect.WithClientOptions(opts...),
+		),
+		cancelDMRequest: connect.NewClient[v1.CancelDMRequestRequest, v1.CancelDMRequestResponse](
+			httpClient,
+			baseURL+ClientServiceCancelDMRequestProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("CancelDMRequest")),
+			connect.WithClientOptions(opts...),
+		),
+		setPeerBlocked: connect.NewClient[v1.SetPeerBlockedRequest, v1.SetPeerBlockedResponse](
+			httpClient,
+			baseURL+ClientServiceSetPeerBlockedProcedure,
+			connect.WithSchema(clientServiceMethods.ByName("SetPeerBlocked")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // clientServiceClient implements ClientServiceClient.
 type clientServiceClient struct {
-	getProfile        *connect.Client[v1.GetProfileRequest, v1.GetProfileResponse]
-	updateDisplayName *connect.Client[v1.UpdateDisplayNameRequest, v1.UpdateDisplayNameResponse]
-	listPasskeys      *connect.Client[v1.ListPasskeysRequest, v1.ListPasskeysResponse]
-	beginAddPasskey   *connect.Client[v1.BeginAddPasskeyRequest, v1.BeginAddPasskeyResponse]
-	finishAddPasskey  *connect.Client[v1.FinishAddPasskeyRequest, v1.FinishAddPasskeyResponse]
-	deletePasskey     *connect.Client[v1.DeletePasskeyRequest, v1.DeletePasskeyResponse]
-	signOutEverywhere *connect.Client[v1.SignOutEverywhereRequest, v1.SignOutEverywhereResponse]
-	createInvite      *connect.Client[v1.CreateInviteRequest, v1.CreateInviteResponse]
-	listInvites       *connect.Client[v1.ListInvitesRequest, v1.ListInvitesResponse]
-	revokeInvite      *connect.Client[v1.RevokeInviteRequest, v1.RevokeInviteResponse]
-	redeemInvite      *connect.Client[v1.RedeemInviteRequest, v1.RedeemInviteResponse]
-	listContacts      *connect.Client[v1.ListContactsRequest, v1.ListContactsResponse]
-	removeContact     *connect.Client[v1.RemoveContactRequest, v1.RemoveContactResponse]
-	listConversations *connect.Client[v1.ListConversationsRequest, v1.ListConversationsResponse]
-	listMessages      *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
-	sendMessage       *connect.Client[v1.SendMessageRequest, v1.SendMessageResponse]
-	retryMessage      *connect.Client[v1.RetryMessageRequest, v1.RetryMessageResponse]
-	subscribeEvents   *connect.Client[v1.SubscribeEventsRequest, v1.SubscribeEventsResponse]
+	getProfile           *connect.Client[v1.GetProfileRequest, v1.GetProfileResponse]
+	updateDisplayName    *connect.Client[v1.UpdateDisplayNameRequest, v1.UpdateDisplayNameResponse]
+	listPasskeys         *connect.Client[v1.ListPasskeysRequest, v1.ListPasskeysResponse]
+	beginAddPasskey      *connect.Client[v1.BeginAddPasskeyRequest, v1.BeginAddPasskeyResponse]
+	finishAddPasskey     *connect.Client[v1.FinishAddPasskeyRequest, v1.FinishAddPasskeyResponse]
+	deletePasskey        *connect.Client[v1.DeletePasskeyRequest, v1.DeletePasskeyResponse]
+	signOutEverywhere    *connect.Client[v1.SignOutEverywhereRequest, v1.SignOutEverywhereResponse]
+	createInvite         *connect.Client[v1.CreateInviteRequest, v1.CreateInviteResponse]
+	listInvites          *connect.Client[v1.ListInvitesRequest, v1.ListInvitesResponse]
+	revokeInvite         *connect.Client[v1.RevokeInviteRequest, v1.RevokeInviteResponse]
+	redeemInvite         *connect.Client[v1.RedeemInviteRequest, v1.RedeemInviteResponse]
+	listContacts         *connect.Client[v1.ListContactsRequest, v1.ListContactsResponse]
+	removeContact        *connect.Client[v1.RemoveContactRequest, v1.RemoveContactResponse]
+	listConversations    *connect.Client[v1.ListConversationsRequest, v1.ListConversationsResponse]
+	listMessages         *connect.Client[v1.ListMessagesRequest, v1.ListMessagesResponse]
+	sendMessage          *connect.Client[v1.SendMessageRequest, v1.SendMessageResponse]
+	retryMessage         *connect.Client[v1.RetryMessageRequest, v1.RetryMessageResponse]
+	subscribeEvents      *connect.Client[v1.SubscribeEventsRequest, v1.SubscribeEventsResponse]
+	createGroup          *connect.Client[v1.CreateGroupRequest, v1.CreateGroupResponse]
+	listGroupMembers     *connect.Client[v1.ListGroupMembersRequest, v1.ListGroupMembersResponse]
+	renameGroup          *connect.Client[v1.RenameGroupRequest, v1.RenameGroupResponse]
+	inviteToGroup        *connect.Client[v1.InviteToGroupRequest, v1.InviteToGroupResponse]
+	listGroupInvites     *connect.Client[v1.ListGroupInvitesRequest, v1.ListGroupInvitesResponse]
+	revokeGroupInvite    *connect.Client[v1.RevokeGroupInviteRequest, v1.RevokeGroupInviteResponse]
+	respondGroupInvite   *connect.Client[v1.RespondGroupInviteRequest, v1.RespondGroupInviteResponse]
+	promoteGroupMember   *connect.Client[v1.PromoteGroupMemberRequest, v1.PromoteGroupMemberResponse]
+	demoteGroupAdmin     *connect.Client[v1.DemoteGroupAdminRequest, v1.DemoteGroupAdminResponse]
+	stepDownGroupAdmin   *connect.Client[v1.StepDownGroupAdminRequest, v1.StepDownGroupAdminResponse]
+	removeGroupMember    *connect.Client[v1.RemoveGroupMemberRequest, v1.RemoveGroupMemberResponse]
+	leaveGroup           *connect.Client[v1.LeaveGroupRequest, v1.LeaveGroupResponse]
+	getMessageDeliveries *connect.Client[v1.GetMessageDeliveriesRequest, v1.GetMessageDeliveriesResponse]
+	sendDMRequest        *connect.Client[v1.SendDMRequestRequest, v1.SendDMRequestResponse]
+	listDMRequests       *connect.Client[v1.ListDMRequestsRequest, v1.ListDMRequestsResponse]
+	respondDMRequest     *connect.Client[v1.RespondDMRequestRequest, v1.RespondDMRequestResponse]
+	cancelDMRequest      *connect.Client[v1.CancelDMRequestRequest, v1.CancelDMRequestResponse]
+	setPeerBlocked       *connect.Client[v1.SetPeerBlockedRequest, v1.SetPeerBlockedResponse]
 }
 
 // GetProfile calls wicket.v1.ClientService.GetProfile.
@@ -346,6 +544,96 @@ func (c *clientServiceClient) SubscribeEvents(ctx context.Context, req *connect.
 	return c.subscribeEvents.CallServerStream(ctx, req)
 }
 
+// CreateGroup calls wicket.v1.ClientService.CreateGroup.
+func (c *clientServiceClient) CreateGroup(ctx context.Context, req *connect.Request[v1.CreateGroupRequest]) (*connect.Response[v1.CreateGroupResponse], error) {
+	return c.createGroup.CallUnary(ctx, req)
+}
+
+// ListGroupMembers calls wicket.v1.ClientService.ListGroupMembers.
+func (c *clientServiceClient) ListGroupMembers(ctx context.Context, req *connect.Request[v1.ListGroupMembersRequest]) (*connect.Response[v1.ListGroupMembersResponse], error) {
+	return c.listGroupMembers.CallUnary(ctx, req)
+}
+
+// RenameGroup calls wicket.v1.ClientService.RenameGroup.
+func (c *clientServiceClient) RenameGroup(ctx context.Context, req *connect.Request[v1.RenameGroupRequest]) (*connect.Response[v1.RenameGroupResponse], error) {
+	return c.renameGroup.CallUnary(ctx, req)
+}
+
+// InviteToGroup calls wicket.v1.ClientService.InviteToGroup.
+func (c *clientServiceClient) InviteToGroup(ctx context.Context, req *connect.Request[v1.InviteToGroupRequest]) (*connect.Response[v1.InviteToGroupResponse], error) {
+	return c.inviteToGroup.CallUnary(ctx, req)
+}
+
+// ListGroupInvites calls wicket.v1.ClientService.ListGroupInvites.
+func (c *clientServiceClient) ListGroupInvites(ctx context.Context, req *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error) {
+	return c.listGroupInvites.CallUnary(ctx, req)
+}
+
+// RevokeGroupInvite calls wicket.v1.ClientService.RevokeGroupInvite.
+func (c *clientServiceClient) RevokeGroupInvite(ctx context.Context, req *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error) {
+	return c.revokeGroupInvite.CallUnary(ctx, req)
+}
+
+// RespondGroupInvite calls wicket.v1.ClientService.RespondGroupInvite.
+func (c *clientServiceClient) RespondGroupInvite(ctx context.Context, req *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error) {
+	return c.respondGroupInvite.CallUnary(ctx, req)
+}
+
+// PromoteGroupMember calls wicket.v1.ClientService.PromoteGroupMember.
+func (c *clientServiceClient) PromoteGroupMember(ctx context.Context, req *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error) {
+	return c.promoteGroupMember.CallUnary(ctx, req)
+}
+
+// DemoteGroupAdmin calls wicket.v1.ClientService.DemoteGroupAdmin.
+func (c *clientServiceClient) DemoteGroupAdmin(ctx context.Context, req *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error) {
+	return c.demoteGroupAdmin.CallUnary(ctx, req)
+}
+
+// StepDownGroupAdmin calls wicket.v1.ClientService.StepDownGroupAdmin.
+func (c *clientServiceClient) StepDownGroupAdmin(ctx context.Context, req *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error) {
+	return c.stepDownGroupAdmin.CallUnary(ctx, req)
+}
+
+// RemoveGroupMember calls wicket.v1.ClientService.RemoveGroupMember.
+func (c *clientServiceClient) RemoveGroupMember(ctx context.Context, req *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.RemoveGroupMemberResponse], error) {
+	return c.removeGroupMember.CallUnary(ctx, req)
+}
+
+// LeaveGroup calls wicket.v1.ClientService.LeaveGroup.
+func (c *clientServiceClient) LeaveGroup(ctx context.Context, req *connect.Request[v1.LeaveGroupRequest]) (*connect.Response[v1.LeaveGroupResponse], error) {
+	return c.leaveGroup.CallUnary(ctx, req)
+}
+
+// GetMessageDeliveries calls wicket.v1.ClientService.GetMessageDeliveries.
+func (c *clientServiceClient) GetMessageDeliveries(ctx context.Context, req *connect.Request[v1.GetMessageDeliveriesRequest]) (*connect.Response[v1.GetMessageDeliveriesResponse], error) {
+	return c.getMessageDeliveries.CallUnary(ctx, req)
+}
+
+// SendDMRequest calls wicket.v1.ClientService.SendDMRequest.
+func (c *clientServiceClient) SendDMRequest(ctx context.Context, req *connect.Request[v1.SendDMRequestRequest]) (*connect.Response[v1.SendDMRequestResponse], error) {
+	return c.sendDMRequest.CallUnary(ctx, req)
+}
+
+// ListDMRequests calls wicket.v1.ClientService.ListDMRequests.
+func (c *clientServiceClient) ListDMRequests(ctx context.Context, req *connect.Request[v1.ListDMRequestsRequest]) (*connect.Response[v1.ListDMRequestsResponse], error) {
+	return c.listDMRequests.CallUnary(ctx, req)
+}
+
+// RespondDMRequest calls wicket.v1.ClientService.RespondDMRequest.
+func (c *clientServiceClient) RespondDMRequest(ctx context.Context, req *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error) {
+	return c.respondDMRequest.CallUnary(ctx, req)
+}
+
+// CancelDMRequest calls wicket.v1.ClientService.CancelDMRequest.
+func (c *clientServiceClient) CancelDMRequest(ctx context.Context, req *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error) {
+	return c.cancelDMRequest.CallUnary(ctx, req)
+}
+
+// SetPeerBlocked calls wicket.v1.ClientService.SetPeerBlocked.
+func (c *clientServiceClient) SetPeerBlocked(ctx context.Context, req *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error) {
+	return c.setPeerBlocked.CallUnary(ctx, req)
+}
+
 // ClientServiceHandler is an implementation of the wicket.v1.ClientService service.
 type ClientServiceHandler interface {
 	GetProfile(context.Context, *connect.Request[v1.GetProfileRequest]) (*connect.Response[v1.GetProfileResponse], error)
@@ -367,6 +655,24 @@ type ClientServiceHandler interface {
 	SendMessage(context.Context, *connect.Request[v1.SendMessageRequest]) (*connect.Response[v1.SendMessageResponse], error)
 	RetryMessage(context.Context, *connect.Request[v1.RetryMessageRequest]) (*connect.Response[v1.RetryMessageResponse], error)
 	SubscribeEvents(context.Context, *connect.Request[v1.SubscribeEventsRequest], *connect.ServerStream[v1.SubscribeEventsResponse]) error
+	CreateGroup(context.Context, *connect.Request[v1.CreateGroupRequest]) (*connect.Response[v1.CreateGroupResponse], error)
+	ListGroupMembers(context.Context, *connect.Request[v1.ListGroupMembersRequest]) (*connect.Response[v1.ListGroupMembersResponse], error)
+	RenameGroup(context.Context, *connect.Request[v1.RenameGroupRequest]) (*connect.Response[v1.RenameGroupResponse], error)
+	InviteToGroup(context.Context, *connect.Request[v1.InviteToGroupRequest]) (*connect.Response[v1.InviteToGroupResponse], error)
+	ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error)
+	RevokeGroupInvite(context.Context, *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error)
+	RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error)
+	PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error)
+	DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error)
+	StepDownGroupAdmin(context.Context, *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error)
+	RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.RemoveGroupMemberResponse], error)
+	LeaveGroup(context.Context, *connect.Request[v1.LeaveGroupRequest]) (*connect.Response[v1.LeaveGroupResponse], error)
+	GetMessageDeliveries(context.Context, *connect.Request[v1.GetMessageDeliveriesRequest]) (*connect.Response[v1.GetMessageDeliveriesResponse], error)
+	SendDMRequest(context.Context, *connect.Request[v1.SendDMRequestRequest]) (*connect.Response[v1.SendDMRequestResponse], error)
+	ListDMRequests(context.Context, *connect.Request[v1.ListDMRequestsRequest]) (*connect.Response[v1.ListDMRequestsResponse], error)
+	RespondDMRequest(context.Context, *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error)
+	CancelDMRequest(context.Context, *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error)
+	SetPeerBlocked(context.Context, *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error)
 }
 
 // NewClientServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -484,6 +790,114 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(clientServiceMethods.ByName("SubscribeEvents")),
 		connect.WithHandlerOptions(opts...),
 	)
+	clientServiceCreateGroupHandler := connect.NewUnaryHandler(
+		ClientServiceCreateGroupProcedure,
+		svc.CreateGroup,
+		connect.WithSchema(clientServiceMethods.ByName("CreateGroup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceListGroupMembersHandler := connect.NewUnaryHandler(
+		ClientServiceListGroupMembersProcedure,
+		svc.ListGroupMembers,
+		connect.WithSchema(clientServiceMethods.ByName("ListGroupMembers")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceRenameGroupHandler := connect.NewUnaryHandler(
+		ClientServiceRenameGroupProcedure,
+		svc.RenameGroup,
+		connect.WithSchema(clientServiceMethods.ByName("RenameGroup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceInviteToGroupHandler := connect.NewUnaryHandler(
+		ClientServiceInviteToGroupProcedure,
+		svc.InviteToGroup,
+		connect.WithSchema(clientServiceMethods.ByName("InviteToGroup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceListGroupInvitesHandler := connect.NewUnaryHandler(
+		ClientServiceListGroupInvitesProcedure,
+		svc.ListGroupInvites,
+		connect.WithSchema(clientServiceMethods.ByName("ListGroupInvites")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceRevokeGroupInviteHandler := connect.NewUnaryHandler(
+		ClientServiceRevokeGroupInviteProcedure,
+		svc.RevokeGroupInvite,
+		connect.WithSchema(clientServiceMethods.ByName("RevokeGroupInvite")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceRespondGroupInviteHandler := connect.NewUnaryHandler(
+		ClientServiceRespondGroupInviteProcedure,
+		svc.RespondGroupInvite,
+		connect.WithSchema(clientServiceMethods.ByName("RespondGroupInvite")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServicePromoteGroupMemberHandler := connect.NewUnaryHandler(
+		ClientServicePromoteGroupMemberProcedure,
+		svc.PromoteGroupMember,
+		connect.WithSchema(clientServiceMethods.ByName("PromoteGroupMember")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceDemoteGroupAdminHandler := connect.NewUnaryHandler(
+		ClientServiceDemoteGroupAdminProcedure,
+		svc.DemoteGroupAdmin,
+		connect.WithSchema(clientServiceMethods.ByName("DemoteGroupAdmin")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceStepDownGroupAdminHandler := connect.NewUnaryHandler(
+		ClientServiceStepDownGroupAdminProcedure,
+		svc.StepDownGroupAdmin,
+		connect.WithSchema(clientServiceMethods.ByName("StepDownGroupAdmin")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceRemoveGroupMemberHandler := connect.NewUnaryHandler(
+		ClientServiceRemoveGroupMemberProcedure,
+		svc.RemoveGroupMember,
+		connect.WithSchema(clientServiceMethods.ByName("RemoveGroupMember")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceLeaveGroupHandler := connect.NewUnaryHandler(
+		ClientServiceLeaveGroupProcedure,
+		svc.LeaveGroup,
+		connect.WithSchema(clientServiceMethods.ByName("LeaveGroup")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceGetMessageDeliveriesHandler := connect.NewUnaryHandler(
+		ClientServiceGetMessageDeliveriesProcedure,
+		svc.GetMessageDeliveries,
+		connect.WithSchema(clientServiceMethods.ByName("GetMessageDeliveries")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceSendDMRequestHandler := connect.NewUnaryHandler(
+		ClientServiceSendDMRequestProcedure,
+		svc.SendDMRequest,
+		connect.WithSchema(clientServiceMethods.ByName("SendDMRequest")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceListDMRequestsHandler := connect.NewUnaryHandler(
+		ClientServiceListDMRequestsProcedure,
+		svc.ListDMRequests,
+		connect.WithSchema(clientServiceMethods.ByName("ListDMRequests")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceRespondDMRequestHandler := connect.NewUnaryHandler(
+		ClientServiceRespondDMRequestProcedure,
+		svc.RespondDMRequest,
+		connect.WithSchema(clientServiceMethods.ByName("RespondDMRequest")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceCancelDMRequestHandler := connect.NewUnaryHandler(
+		ClientServiceCancelDMRequestProcedure,
+		svc.CancelDMRequest,
+		connect.WithSchema(clientServiceMethods.ByName("CancelDMRequest")),
+		connect.WithHandlerOptions(opts...),
+	)
+	clientServiceSetPeerBlockedHandler := connect.NewUnaryHandler(
+		ClientServiceSetPeerBlockedProcedure,
+		svc.SetPeerBlocked,
+		connect.WithSchema(clientServiceMethods.ByName("SetPeerBlocked")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/wicket.v1.ClientService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ClientServiceGetProfileProcedure:
@@ -522,6 +936,42 @@ func NewClientServiceHandler(svc ClientServiceHandler, opts ...connect.HandlerOp
 			clientServiceRetryMessageHandler.ServeHTTP(w, r)
 		case ClientServiceSubscribeEventsProcedure:
 			clientServiceSubscribeEventsHandler.ServeHTTP(w, r)
+		case ClientServiceCreateGroupProcedure:
+			clientServiceCreateGroupHandler.ServeHTTP(w, r)
+		case ClientServiceListGroupMembersProcedure:
+			clientServiceListGroupMembersHandler.ServeHTTP(w, r)
+		case ClientServiceRenameGroupProcedure:
+			clientServiceRenameGroupHandler.ServeHTTP(w, r)
+		case ClientServiceInviteToGroupProcedure:
+			clientServiceInviteToGroupHandler.ServeHTTP(w, r)
+		case ClientServiceListGroupInvitesProcedure:
+			clientServiceListGroupInvitesHandler.ServeHTTP(w, r)
+		case ClientServiceRevokeGroupInviteProcedure:
+			clientServiceRevokeGroupInviteHandler.ServeHTTP(w, r)
+		case ClientServiceRespondGroupInviteProcedure:
+			clientServiceRespondGroupInviteHandler.ServeHTTP(w, r)
+		case ClientServicePromoteGroupMemberProcedure:
+			clientServicePromoteGroupMemberHandler.ServeHTTP(w, r)
+		case ClientServiceDemoteGroupAdminProcedure:
+			clientServiceDemoteGroupAdminHandler.ServeHTTP(w, r)
+		case ClientServiceStepDownGroupAdminProcedure:
+			clientServiceStepDownGroupAdminHandler.ServeHTTP(w, r)
+		case ClientServiceRemoveGroupMemberProcedure:
+			clientServiceRemoveGroupMemberHandler.ServeHTTP(w, r)
+		case ClientServiceLeaveGroupProcedure:
+			clientServiceLeaveGroupHandler.ServeHTTP(w, r)
+		case ClientServiceGetMessageDeliveriesProcedure:
+			clientServiceGetMessageDeliveriesHandler.ServeHTTP(w, r)
+		case ClientServiceSendDMRequestProcedure:
+			clientServiceSendDMRequestHandler.ServeHTTP(w, r)
+		case ClientServiceListDMRequestsProcedure:
+			clientServiceListDMRequestsHandler.ServeHTTP(w, r)
+		case ClientServiceRespondDMRequestProcedure:
+			clientServiceRespondDMRequestHandler.ServeHTTP(w, r)
+		case ClientServiceCancelDMRequestProcedure:
+			clientServiceCancelDMRequestHandler.ServeHTTP(w, r)
+		case ClientServiceSetPeerBlockedProcedure:
+			clientServiceSetPeerBlockedHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -601,4 +1051,76 @@ func (UnimplementedClientServiceHandler) RetryMessage(context.Context, *connect.
 
 func (UnimplementedClientServiceHandler) SubscribeEvents(context.Context, *connect.Request[v1.SubscribeEventsRequest], *connect.ServerStream[v1.SubscribeEventsResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.SubscribeEvents is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) CreateGroup(context.Context, *connect.Request[v1.CreateGroupRequest]) (*connect.Response[v1.CreateGroupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.CreateGroup is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) ListGroupMembers(context.Context, *connect.Request[v1.ListGroupMembersRequest]) (*connect.Response[v1.ListGroupMembersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.ListGroupMembers is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) RenameGroup(context.Context, *connect.Request[v1.RenameGroupRequest]) (*connect.Response[v1.RenameGroupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RenameGroup is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) InviteToGroup(context.Context, *connect.Request[v1.InviteToGroupRequest]) (*connect.Response[v1.InviteToGroupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.InviteToGroup is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) ListGroupInvites(context.Context, *connect.Request[v1.ListGroupInvitesRequest]) (*connect.Response[v1.ListGroupInvitesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.ListGroupInvites is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) RevokeGroupInvite(context.Context, *connect.Request[v1.RevokeGroupInviteRequest]) (*connect.Response[v1.RevokeGroupInviteResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RevokeGroupInvite is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) RespondGroupInvite(context.Context, *connect.Request[v1.RespondGroupInviteRequest]) (*connect.Response[v1.RespondGroupInviteResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RespondGroupInvite is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) PromoteGroupMember(context.Context, *connect.Request[v1.PromoteGroupMemberRequest]) (*connect.Response[v1.PromoteGroupMemberResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.PromoteGroupMember is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) DemoteGroupAdmin(context.Context, *connect.Request[v1.DemoteGroupAdminRequest]) (*connect.Response[v1.DemoteGroupAdminResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.DemoteGroupAdmin is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) StepDownGroupAdmin(context.Context, *connect.Request[v1.StepDownGroupAdminRequest]) (*connect.Response[v1.StepDownGroupAdminResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.StepDownGroupAdmin is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) RemoveGroupMember(context.Context, *connect.Request[v1.RemoveGroupMemberRequest]) (*connect.Response[v1.RemoveGroupMemberResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RemoveGroupMember is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) LeaveGroup(context.Context, *connect.Request[v1.LeaveGroupRequest]) (*connect.Response[v1.LeaveGroupResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.LeaveGroup is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) GetMessageDeliveries(context.Context, *connect.Request[v1.GetMessageDeliveriesRequest]) (*connect.Response[v1.GetMessageDeliveriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.GetMessageDeliveries is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) SendDMRequest(context.Context, *connect.Request[v1.SendDMRequestRequest]) (*connect.Response[v1.SendDMRequestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.SendDMRequest is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) ListDMRequests(context.Context, *connect.Request[v1.ListDMRequestsRequest]) (*connect.Response[v1.ListDMRequestsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.ListDMRequests is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) RespondDMRequest(context.Context, *connect.Request[v1.RespondDMRequestRequest]) (*connect.Response[v1.RespondDMRequestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.RespondDMRequest is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) CancelDMRequest(context.Context, *connect.Request[v1.CancelDMRequestRequest]) (*connect.Response[v1.CancelDMRequestResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.CancelDMRequest is not implemented"))
+}
+
+func (UnimplementedClientServiceHandler) SetPeerBlocked(context.Context, *connect.Request[v1.SetPeerBlockedRequest]) (*connect.Response[v1.SetPeerBlockedResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("wicket.v1.ClientService.SetPeerBlocked is not implemented"))
 }

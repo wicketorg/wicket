@@ -44,4 +44,15 @@ describe("Avatar", () => {
     );
     expect(lgContainer.firstElementChild).toHaveClass("h-11", "w-11");
   });
+
+  it("defaults to circle shape and supports group rounded-square shape", () => {
+    const { container: circleContainer } = render(<Avatar name="Bob" />);
+    expect(circleContainer.firstElementChild).toHaveClass("rounded-full");
+
+    const { container: groupContainer } = render(
+      <Avatar name="Weekend Crew" shape="group" />,
+    );
+    expect(groupContainer.firstElementChild).toHaveClass("rounded-[12px]");
+    expect(groupContainer.firstElementChild).not.toHaveClass("rounded-full");
+  });
 });

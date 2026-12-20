@@ -14,6 +14,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -48,9 +49,9 @@ func (s *Service) UpdateDisplayName(
 	ctx context.Context,
 	req *connect.Request[wicketv1.UpdateDisplayNameRequest],
 ) (*connect.Response[wicketv1.UpdateDisplayNameResponse], error) {
-	displayName := strings.TrimSpace(req.Msg.GetDisplayName())
-	if displayName == "" {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("display name is required"))
+	displayName, err := nameutil.ValidateRequired(req.Msg.GetDisplayName(), "display name")
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 
 	updated, err := s.store.Writer().UpdateDisplayName(ctx, sqlcgen.UpdateDisplayNameParams{

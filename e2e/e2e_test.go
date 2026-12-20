@@ -28,6 +28,7 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/messaging"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/server"
@@ -251,6 +252,10 @@ type e2eNode struct {
 }
 
 func (m *testMesh) addNode(t *testing.T, host string) *e2eNode {
+	return m.addNodeWithOutbox(t, host, nil)
+}
+
+func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messaging.OutboxConfig) *e2eNode {
 	t.Helper()
 
 	dataDir := t.TempDir()
@@ -259,6 +264,17 @@ func (m *testMesh) addNode(t *testing.T, host string) *e2eNode {
 	peerTransport := &meshPeerTransport{
 		mesh: m,
 		base: peerBaseTransport,
+	}
+
+	if outboxCfg == nil {
+		outboxCfg = &messaging.OutboxConfig{
+			BaseBackoff:  30 * time.Millisecond,
+			MaxBackoff:   60 * time.Millisecond,
+			PollInterval: 50 * time.Millisecond,
+			Backoff: func(int64) time.Duration {
+				return 30 * time.Millisecond
+			},
+		}
 	}
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
@@ -270,7 +286,8 @@ func (m *testMesh) addNode(t *testing.T, host string) *e2eNode {
 			Transport:         peerTransport,
 			Timeout:           5 * time.Second,
 		},
-		OutboxConfig: &messaging.OutboxConfig{
+		OutboxConfig: outboxCfg,
+		ControlOutboxConfig: &controloutbox.Config{
 			BaseBackoff:  30 * time.Millisecond,
 			MaxBackoff:   60 * time.Millisecond,
 			PollInterval: 50 * time.Millisecond,
@@ -439,7 +456,7 @@ func startEventCollector(t *testing.T, node *e2eNode) *eventCollector {
 		<-ec.done
 	})
 
-	waitUntil(t, 5*time.Second, fmt.Sprintf("%s SubscribeEvents attached", node.host), func() bool {
+	waitUntil(t, fmt.Sprintf("%s SubscribeEvents attached", node.host), func() bool {
 		return node.app.Broker.SubscriberCount() > beforeCount
 	})
 
@@ -475,10 +492,10 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 	}
 }
 
-func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
+func waitUntil(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -910,7 +927,7 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	}
 	offlineMsgID := offlineSend.Msg.GetMessage().GetId()
 
-	waitUntil(t, 5*time.Second, "at least one offline delivery attempt", func() bool {
+	waitUntil(t, "at least one offline delivery attempt", func() bool {
 		return mesh.OfflineAttempts(bob.host) >= 1
 	})
 

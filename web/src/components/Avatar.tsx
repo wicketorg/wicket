@@ -1,6 +1,7 @@
 export interface AvatarProps {
   name: string;
   size?: "sm" | "md" | "lg";
+  shape?: "circle" | "group";
   className?: string;
 }
 
@@ -8,6 +9,11 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps["size"]>, string> = {
   sm: "h-8 w-8 text-xs",
   md: "h-10 w-10 text-sm",
   lg: "h-11 w-11 text-base",
+};
+
+const SHAPE_CLASSES: Record<NonNullable<AvatarProps["shape"]>, string> = {
+  circle: "rounded-full",
+  group: "rounded-[12px]",
 };
 
 export function getInitials(name: string): string {
@@ -28,9 +34,15 @@ export function getInitials(name: string): string {
   return `${firstChar}${lastChar}`.toUpperCase();
 }
 
-export function Avatar({ name, size = "md", className }: AvatarProps) {
+export function Avatar({
+  name,
+  size = "md",
+  shape = "circle",
+  className,
+}: AvatarProps) {
   const classes = [
-    "inline-flex shrink-0 select-none items-center justify-center rounded-full bg-wk-soft font-semibold text-wk-soft-text",
+    "inline-flex shrink-0 select-none items-center justify-center bg-wk-soft font-semibold text-wk-soft-text",
+    SHAPE_CLASSES[shape],
     SIZE_CLASSES[size],
     className,
   ]

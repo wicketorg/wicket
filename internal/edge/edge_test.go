@@ -46,9 +46,9 @@ func TestLimiterPrunesIdleClients(t *testing.T) {
 
 	l := NewLimiter(20, 10)
 	start := time.Now()
-	l.allow("a", start)
-	l.allow("b", start.Add(limiterIdle/2))
-	l.allow("b", start.Add(limiterIdle))
+	l.Allow("a", start)
+	l.Allow("b", start.Add(limiterIdle/2))
+	l.Allow("b", start.Add(limiterIdle))
 
 	if _, ok := l.clients["a"]; ok {
 		t.Fatal("idle client a was not pruned")

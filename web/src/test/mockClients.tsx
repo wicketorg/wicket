@@ -17,21 +17,39 @@ import {
 } from "../gen/wicket/v1/auth_pb";
 import {
   BeginAddPasskeyResponseSchema,
+  CancelDMRequestResponseSchema,
+  CreateGroupResponseSchema,
   CreateInviteResponseSchema,
   DeletePasskeyResponseSchema,
+  DemoteGroupAdminResponseSchema,
   FinishAddPasskeyResponseSchema,
+  GetMessageDeliveriesResponseSchema,
   GetProfileResponseSchema,
+  InviteToGroupResponseSchema,
+  LeaveGroupResponseSchema,
   ListContactsResponseSchema,
   ListConversationsResponseSchema,
+  ListDMRequestsResponseSchema,
+  ListGroupInvitesResponseSchema,
+  ListGroupMembersResponseSchema,
   ListInvitesResponseSchema,
   ListMessagesResponseSchema,
   ListPasskeysResponseSchema,
+  PromoteGroupMemberResponseSchema,
   RedeemInviteResponseSchema,
   RemoveContactResponseSchema,
+  RemoveGroupMemberResponseSchema,
+  RenameGroupResponseSchema,
+  RespondDMRequestResponseSchema,
+  RespondGroupInviteResponseSchema,
   RetryMessageResponseSchema,
+  RevokeGroupInviteResponseSchema,
   RevokeInviteResponseSchema,
+  SendDMRequestResponseSchema,
   SendMessageResponseSchema,
+  SetPeerBlockedResponseSchema,
   SignOutEverywhereResponseSchema,
+  StepDownGroupAdminResponseSchema,
   type SubscribeEventsResponse,
   UpdateDisplayNameResponseSchema,
 } from "../gen/wicket/v1/client_pb";
@@ -198,6 +216,70 @@ export function createMockClients() {
     ),
     retryMessage: vi.fn(async (_req: { messageId?: string }) =>
       create(RetryMessageResponseSchema, {}),
+    ),
+    createGroup: vi.fn(async (_req: { name?: string; contactIds?: string[] }) =>
+      create(CreateGroupResponseSchema, {}),
+    ),
+    listGroupMembers: vi.fn(async (_req: { conversationId?: string }) =>
+      create(ListGroupMembersResponseSchema, { members: [] }),
+    ),
+    renameGroup: vi.fn(
+      async (_req: { conversationId?: string; name?: string }) =>
+        create(RenameGroupResponseSchema, {}),
+    ),
+    inviteToGroup: vi.fn(
+      async (_req: { conversationId?: string; contactId?: string }) =>
+        create(InviteToGroupResponseSchema, {}),
+    ),
+    listGroupInvites: vi.fn(async () =>
+      create(ListGroupInvitesResponseSchema, { invites: [] }),
+    ),
+    revokeGroupInvite: vi.fn(async (_req: { inviteId?: string }) =>
+      create(RevokeGroupInviteResponseSchema, {}),
+    ),
+    respondGroupInvite: vi.fn(
+      async (_req: { inviteId?: string; accept?: boolean }) =>
+        create(RespondGroupInviteResponseSchema, {}),
+    ),
+    promoteGroupMember: vi.fn(
+      async (_req: { conversationId?: string; peerId?: string }) =>
+        create(PromoteGroupMemberResponseSchema, {}),
+    ),
+    demoteGroupAdmin: vi.fn(
+      async (_req: { conversationId?: string; peerId?: string }) =>
+        create(DemoteGroupAdminResponseSchema, {}),
+    ),
+    stepDownGroupAdmin: vi.fn(async (_req: { conversationId?: string }) =>
+      create(StepDownGroupAdminResponseSchema, {}),
+    ),
+    removeGroupMember: vi.fn(
+      async (_req: { conversationId?: string; peerId?: string }) =>
+        create(RemoveGroupMemberResponseSchema, {}),
+    ),
+    leaveGroup: vi.fn(
+      async (_req: { conversationId?: string; successorPeerId?: string }) =>
+        create(LeaveGroupResponseSchema, {}),
+    ),
+    getMessageDeliveries: vi.fn(async (_req: { messageId?: string }) =>
+      create(GetMessageDeliveriesResponseSchema, { deliveries: [] }),
+    ),
+    sendDMRequest: vi.fn(
+      async (_req: { peerId?: string; sharedGroupId?: string }) =>
+        create(SendDMRequestResponseSchema, {}),
+    ),
+    listDMRequests: vi.fn(async () =>
+      create(ListDMRequestsResponseSchema, { requests: [] }),
+    ),
+    respondDMRequest: vi.fn(
+      async (_req: { requestId?: string; accept?: boolean }) =>
+        create(RespondDMRequestResponseSchema, {}),
+    ),
+    cancelDMRequest: vi.fn(async (_req: { requestId?: string }) =>
+      create(CancelDMRequestResponseSchema, {}),
+    ),
+    setPeerBlocked: vi.fn(
+      async (_req: { peerId?: string; blocked?: boolean }) =>
+        create(SetPeerBlockedResponseSchema, {}),
     ),
     subscribeEvents: vi.fn(
       (

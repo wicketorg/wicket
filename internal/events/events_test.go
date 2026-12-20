@@ -51,6 +51,18 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 			),
 		},
 		{
+			name:     "message_delivery_changed",
+			wantType: events.TypeMessageDeliveryChanged,
+			ev: events.MessageDeliveryChanged(
+				"msg-1",
+				"grp-1",
+				wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+				2,
+				1,
+				1,
+			),
+		},
+		{
 			name:     "contact_added",
 			wantType: events.TypeContactAdded,
 			ev: events.ContactAdded(&wicketv1.Contact{
@@ -66,6 +78,68 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 			name:     "contact_removed",
 			wantType: events.TypeContactRemoved,
 			ev:       events.ContactRemoved("peer-1", "conv-1"),
+		},
+		{
+			name:     "group_updated",
+			wantType: events.TypeGroupUpdated,
+			ev: events.GroupUpdated(&wicketv1.Conversation{
+				Id:              "grp-1",
+				Kind:            "group",
+				Name:            "Team",
+				OwnRole:         "admin",
+				MemberCount:     3,
+				UpdatedAtUnixMs: 1700000000000,
+			}),
+		},
+		{
+			name:     "group_invite_received",
+			wantType: events.TypeGroupInviteReceived,
+			ev: events.GroupInviteReceived(&wicketv1.GroupInvite{
+				InviteId:  "inv-1",
+				GroupId:   "grp-1",
+				GroupName: "Team",
+				Direction: "incoming",
+				Status:    "pending",
+			}),
+		},
+		{
+			name:     "group_invite_updated",
+			wantType: events.TypeGroupInviteUpdated,
+			ev: events.GroupInviteUpdated(&wicketv1.GroupInvite{
+				InviteId:  "inv-1",
+				GroupId:   "grp-1",
+				GroupName: "Team",
+				Direction: "incoming",
+				Status:    "accepted",
+			}),
+		},
+		{
+			name:     "dm_request_received",
+			wantType: events.TypeDMRequestReceived,
+			ev: events.DMRequestReceived(&wicketv1.DMRequest{
+				RequestId:        "dmr-1",
+				PeerId:           "peer-1",
+				PeerDisplayName:  "Bob",
+				PeerBaseUrl:      "https://bob.example.com",
+				SharedGroupId:    "grp-1",
+				SharedGroupNames: []string{"Team"},
+				Direction:        "incoming",
+				Status:           "pending",
+			}),
+		},
+		{
+			name:     "dm_request_updated",
+			wantType: events.TypeDMRequestUpdated,
+			ev: events.DMRequestUpdated(&wicketv1.DMRequest{
+				RequestId:        "dmr-1",
+				PeerId:           "peer-1",
+				PeerDisplayName:  "Bob",
+				PeerBaseUrl:      "https://bob.example.com",
+				SharedGroupId:    "grp-1",
+				SharedGroupNames: []string{"Team"},
+				Direction:        "incoming",
+				Status:           "accepted",
+			}),
 		},
 	}
 

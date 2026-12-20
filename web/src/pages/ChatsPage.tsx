@@ -1,14 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link } from "react-router";
 import { extractHost, useIsDesktop } from "../components/AppShell";
 import { ConversationList } from "../components/ConversationList";
-import { ContactsIcon, SettingsIcon } from "../components/Icons";
+import { ContactsIcon, PlusIcon, SettingsIcon } from "../components/Icons";
+import { NewGroupDialog } from "../components/NewGroupDialog";
 import { WicketMark } from "../components/WicketMark";
 import { queryKeys, useWicketClients } from "../lib/api";
 
 export function ChatsPage() {
   const { client } = useWicketClients();
   const isDesktop = useIsDesktop();
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
 
   const profileQuery = useQuery({
     queryKey: queryKeys.profile,
@@ -57,6 +60,15 @@ export function ChatsPage() {
           </h1>
         </div>
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="New group"
+            title="New group"
+            onClick={() => setNewGroupOpen(true)}
+            className="inline-flex h-11 w-11 min-h-11 min-w-11 items-center justify-center rounded-xl text-wk-muted transition-colors hover:bg-wk-raised hover:text-wk-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
+          >
+            <PlusIcon />
+          </button>
           <Link
             to="/settings"
             aria-label="Settings"
@@ -94,6 +106,11 @@ export function ChatsPage() {
           </span>
         </div>
       </footer>
+
+      <NewGroupDialog
+        open={newGroupOpen}
+        onClose={() => setNewGroupOpen(false)}
+      />
     </div>
   );
 }

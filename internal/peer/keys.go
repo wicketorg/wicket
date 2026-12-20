@@ -53,7 +53,7 @@ func EnsureServerKeys(
 
 		inserted, insertErr := q.InsertServerKey(ctx, sqlcgen.InsertServerKeyParams{
 			SuiteID:    suite.ID(),
-			KeyID:      peercrypto.KeyID(pub),
+			KeyID:      peercrypto.KeyID(suite.ID(), pub),
 			PublicKey:  pub,
 			PrivateKey: priv,
 			IsActive:   1,

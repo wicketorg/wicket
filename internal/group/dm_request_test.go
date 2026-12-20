@@ -1,0 +1,1070 @@
+package group_test
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
+
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/group"
+	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+)
+
+// setupThreePeerSharedGroup creates a 3-node mesh (Alice, Bob, Charlie) where
+// Alice<->Bob and Bob<->Charlie are 1-on-1 contacts, Alice and Charlie are NOT
+// contacts, and all three are active verified members of the returned groupID.
+func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName string) (*testNode, *testNode, *testNode, string) {
+	t.Helper()
+
+	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
+	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
+	charlie := newTestNode(t, router, "https://charlie.example.com", "Charlie")
+
+	aliceBobID := linkContacts(t, alice, bob)
+	bobCharlieID := linkContacts(t, bob, charlie)
+
+	createResp, err := alice.groupSvc.CreateGroup(t.Context(), connect.NewRequest(&wicketv1.CreateGroupRequest{
+		Name:       groupName,
+		ContactIds: []string{aliceBobID},
+	}))
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	groupID := createResp.Msg.GetConversation().GetId()
+
+	// Bob accepts Alice's invite.
+	var bobInviteID string
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
+		if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+			return false
+		}
+		bobInviteID = resp.Msg.GetInvites()[0].GetInviteId()
+		return true
+	}, "Bob to receive group invite")
+
+	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+		InviteId: bobInviteID,
+		Accept:   true,
+	})); err != nil {
+		t.Fatalf("Bob RespondGroupInvite: %v", err)
+	}
+
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		}))
+		return listErr == nil && len(resp.Msg.GetMembers()) == 2
+	}, "Alice to see Bob in group")
+
+	// Alice promotes Bob to admin so Bob can invite Charlie.
+	if _, err = alice.groupSvc.PromoteGroupMember(t.Context(), connect.NewRequest(&wicketv1.PromoteGroupMemberRequest{
+		ConversationId: groupID,
+		PeerId:         aliceBobID,
+	})); err != nil {
+		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
+	}
+
+	waitFor(t, 5*time.Second, func() bool {
+		conv, convErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
+		return convErr == nil && conv.OwnRole == group.RoleAdmin
+	}, "Bob to become group admin")
+
+	// Bob invites Charlie.
+	if _, err = bob.groupSvc.InviteToGroup(t.Context(), connect.NewRequest(&wicketv1.InviteToGroupRequest{
+		ConversationId: groupID,
+		ContactId:      bobCharlieID,
+	})); err != nil {
+		t.Fatalf("Bob InviteToGroup(Charlie): %v", err)
+	}
+
+	var charlieInviteID string
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := charlie.groupSvc.ListGroupInvites(t.Context(), connect.NewRequest(&wicketv1.ListGroupInvitesRequest{}))
+		if listErr != nil || len(resp.Msg.GetInvites()) == 0 {
+			return false
+		}
+		charlieInviteID = resp.Msg.GetInvites()[0].GetInviteId()
+		return true
+	}, "Charlie to receive group invite")
+
+	if _, err = charlie.groupSvc.RespondGroupInvite(t.Context(), connect.NewRequest(&wicketv1.RespondGroupInviteRequest{
+		InviteId: charlieInviteID,
+		Accept:   true,
+	})); err != nil {
+		t.Fatalf("Charlie RespondGroupInvite: %v", err)
+	}
+
+	// Wait for Alice and Charlie to see all 3 members and verify each other's keys.
+	waitFor(t, 5*time.Second, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+		if pErr != nil {
+			return false
+		}
+		k1, k1Err := alice.store.Reader().ListPeerKeysByPeerID(t.Context(), p.ID)
+		if k1Err != nil || len(k1) == 0 {
+			return false
+		}
+		p2, p2Err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+		if p2Err != nil {
+			return false
+		}
+		k2, k2Err := charlie.store.Reader().ListPeerKeysByPeerID(t.Context(), p2.ID)
+		return k2Err == nil && len(k2) > 0
+	}, "Alice and Charlie to verify each other's keys via group membership")
+
+	return alice, bob, charlie, groupID
+}
+
+func TestDMRequestEndToEndAccept(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Design")
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie peer: %v", err)
+	}
+	if aliceCharliePeer.IsContact != 0 {
+		t.Fatalf("expected Charlie to start as group-only peer on Alice")
+	}
+
+	// Alice sends a DM request to group-only peer Charlie.
+	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice SendDMRequest: %v", err)
+	}
+	reqID := sendResp.Msg.GetRequest().GetRequestId()
+	if reqID == "" {
+		t.Fatalf("expected non-empty request_id")
+	}
+	if sendResp.Msg.GetRequest().GetDirection() != "outgoing" || sendResp.Msg.GetRequest().GetStatus() != group.DMRequestStatusPending {
+		t.Fatalf("unexpected outgoing request state: %+v", sendResp.Msg.GetRequest())
+	}
+
+	// Sending again while pending is idempotent.
+	dupResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice duplicate SendDMRequest: %v", err)
+	}
+	if dupResp.Msg.GetRequest().GetRequestId() != reqID {
+		t.Fatalf("duplicate SendDMRequest returned %q, want %q", dupResp.Msg.GetRequest().GetRequestId(), reqID)
+	}
+
+	// Charlie receives RequestDirectMessage and sees it in ListDMRequests.
+	var incoming *wicketv1.DMRequest
+	waitFor(t, 5*time.Second, func() bool {
+		listResp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+		if listErr != nil || len(listResp.Msg.GetRequests()) == 0 {
+			return false
+		}
+		incoming = listResp.Msg.GetRequests()[0]
+		return true
+	}, "Charlie to receive DM request")
+
+	if incoming.GetRequestId() != reqID {
+		t.Fatalf("incoming request_id = %q, want %q", incoming.GetRequestId(), reqID)
+	}
+	if incoming.GetDirection() != "incoming" || incoming.GetStatus() != group.DMRequestStatusPending {
+		t.Fatalf("unexpected incoming request: %+v", incoming)
+	}
+	if len(incoming.GetSharedGroupNames()) != 1 || incoming.GetSharedGroupNames()[0] != "Design" {
+		t.Fatalf("shared_group_names = %v, want [Design]", incoming.GetSharedGroupNames())
+	}
+	if !hasEventType(t, charlie.store, events.TypeDMRequestReceived) {
+		t.Fatalf("expected dm_request_received event on Charlie")
+	}
+
+	// Charlie accepts the DM request.
+	respAccept, err := charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+		RequestId: reqID,
+		Accept:    true,
+	}))
+	if err != nil {
+		t.Fatalf("Charlie RespondDMRequest(accept=true): %v", err)
+	}
+	if respAccept.Msg.GetRequest().GetStatus() != group.DMRequestStatusAccepted {
+		t.Fatalf("Charlie request status = %q, want accepted", respAccept.Msg.GetRequest().GetStatus())
+	}
+	if respAccept.Msg.GetContact() == nil || respAccept.Msg.GetConversationId() == "" {
+		t.Fatalf("expected contact and conversation_id on Charlie accept")
+	}
+	if !hasEventType(t, charlie.store, events.TypeDMRequestUpdated) || !hasEventType(t, charlie.store, events.TypeContactAdded) {
+		t.Fatalf("expected dm_request_updated and contact_added events on Charlie")
+	}
+
+	// Alice receives RespondDirectMessage and promotes Charlie to contact + DM conversation.
+	waitFor(t, 5*time.Second, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+		return pErr == nil && p.IsContact == 1
+	}, "Alice to promote Charlie to contact")
+
+	aliceDM, err := alice.store.Reader().GetDMConversationByPeerID(t.Context(), aliceCharliePeer.ID)
+	if err != nil || aliceDM.Kind != "dm" {
+		t.Fatalf("expected DM conversation on Alice for Charlie, err=%v", err)
+	}
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	if err != nil || charlieAlicePeer.IsContact != 1 {
+		t.Fatalf("expected Alice to be contact on Charlie, err=%v", err)
+	}
+	if _, err = charlie.store.Reader().GetDMConversationByPeerID(t.Context(), charlieAlicePeer.ID); err != nil {
+		t.Fatalf("expected DM conversation on Charlie for Alice: %v", err)
+	}
+
+	if !hasEventType(t, alice.store, events.TypeDMRequestUpdated) || !hasEventType(t, alice.store, events.TypeContactAdded) {
+		t.Fatalf("expected dm_request_updated and contact_added events on Alice")
+	}
+}
+
+func TestDMRequestSharedGroupEnforcement(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Engineering")
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie: %v", err)
+	}
+
+	// ClientService.SendDMRequest rejects a non-shared group_id.
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: "non-existent-group",
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("SendDMRequest non-shared group: got %v, want FailedPrecondition", err)
+	}
+
+	// Direct PeerService.RequestDirectMessage with a non-shared group_id is rejected with PermissionDenied.
+	signDMReq := func(sender, receiver *testNode, reqID, grpID string) *wicketv1.SignedEnvelope {
+		env, signErr := sender.coder.SignMessage(
+			wicketv1connect.PeerServiceRequestDirectMessageProcedure,
+			peercrypto.DirectionRequest,
+			sender.key.SuiteID,
+			sender.key.KeyID,
+			sender.key.PrivateKey,
+			receiver.baseURL,
+			nil,
+			&wicketv1.RequestDirectMessageRequest{
+				RequestId:            reqID,
+				SharedGroupId:        grpID,
+				RequesterBaseUrl:     sender.baseURL,
+				RequesterDisplayName: sender.displayName,
+			},
+		)
+		if signErr != nil {
+			t.Fatalf("SignMessage: %v", signErr)
+		}
+		return env
+	}
+
+	if _, err = charlie.groupSvc.RequestDirectMessage(
+		t.Context(),
+		connect.NewRequest(signDMReq(alice, charlie, "req-bad-group", "non-existent-group")),
+	); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("RequestDirectMessage non-shared group: got %v, want PermissionDenied", err)
+	}
+
+	// Charlie leaves the group; neither side can now initiate a DM request using groupID.
+	if _, err = charlie.groupSvc.LeaveGroup(t.Context(), connect.NewRequest(&wicketv1.LeaveGroupRequest{
+		ConversationId: groupID,
+	})); err != nil {
+		t.Fatalf("Charlie LeaveGroup: %v", err)
+	}
+
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), connect.NewRequest(&wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		}))
+		return listErr == nil && len(resp.Msg.GetMembers()) == 2
+	}, "Alice to process Charlie leaving the group")
+
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("SendDMRequest after leave: got %v, want FailedPrecondition", err)
+	}
+
+	if _, err = charlie.groupSvc.RequestDirectMessage(
+		t.Context(),
+		connect.NewRequest(signDMReq(alice, charlie, "req-after-leave", groupID)),
+	); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("RequestDirectMessage after leave: got %v, want PermissionDenied", err)
+	}
+}
+
+func TestDMRequestSimultaneousMutualAutoAccept(t *testing.T) {
+	t.Parallel()
+
+	inner := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, inner, "Product")
+
+	var mu sync.Mutex
+	hold := true
+	wrapHandler := func(orig http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, wicketv1connect.PeerServiceRequestDirectMessageProcedure) ||
+				strings.HasSuffix(r.URL.Path, wicketv1connect.PeerServiceRespondDirectMessageProcedure) {
+				mu.Lock()
+				blocked := hold
+				mu.Unlock()
+				if blocked {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+			}
+			orig.ServeHTTP(w, r)
+		})
+	}
+
+	inner.mu.Lock()
+	inner.handlers[alice.baseURL] = wrapHandler(inner.handlers[alice.baseURL])
+	inner.handlers[charlie.baseURL] = wrapHandler(inner.handlers[charlie.baseURL])
+	inner.mu.Unlock()
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie: %v", err)
+	}
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	if err != nil {
+		t.Fatalf("Charlie lookup Alice: %v", err)
+	}
+
+	// Both Alice and Charlie initiate DM requests simultaneously before either arrives.
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	})); err != nil {
+		t.Fatalf("Alice SendDMRequest: %v", err)
+	}
+	if _, err = charlie.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        charlieAlicePeer.PublicID,
+		SharedGroupId: groupID,
+	})); err != nil {
+		t.Fatalf("Charlie SendDMRequest: %v", err)
+	}
+
+	// Release delivery and let control_outbox retry and converge both sides.
+	mu.Lock()
+	hold = false
+	mu.Unlock()
+	alice.controlOutbox.Wake()
+	charlie.controlOutbox.Wake()
+
+	waitFor(t, 5*time.Second, func() bool {
+		pA, errA := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+		pC, errC := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+		if errA != nil || errC != nil {
+			return false
+		}
+		if pA.IsContact != 1 || pC.IsContact != 1 {
+			return false
+		}
+		reqsA, rErrA := alice.store.Reader().ListDMRequests(t.Context())
+		reqsC, rErrC := charlie.store.Reader().ListDMRequests(t.Context())
+		if rErrA != nil || rErrC != nil || len(reqsA) != 1 || len(reqsC) != 1 {
+			return false
+		}
+		return reqsA[0].Status == group.DMRequestStatusAccepted && reqsC[0].Status == group.DMRequestStatusAccepted
+	}, "simultaneous mutual DM requests to auto-accept on both sides")
+
+	if _, err = alice.store.Reader().GetDMConversationByPeerID(t.Context(), aliceCharliePeer.ID); err != nil {
+		t.Fatalf("expected DM conversation on Alice: %v", err)
+	}
+	if _, err = charlie.store.Reader().GetDMConversationByPeerID(t.Context(), charlieAlicePeer.ID); err != nil {
+		t.Fatalf("expected DM conversation on Charlie: %v", err)
+	}
+}
+
+func TestDMRequestSilentDeclineBlocksRepeat(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Security")
+
+	// Track any RespondDirectMessage RPCs hitting Alice.
+	var respondCalls atomic.Int64
+	router.mu.Lock()
+	origAliceHandler := router.handlers[alice.baseURL]
+	router.handlers[alice.baseURL] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, wicketv1connect.PeerServiceRespondDirectMessageProcedure) {
+			respondCalls.Add(1)
+		}
+		origAliceHandler.ServeHTTP(w, r)
+	})
+	router.mu.Unlock()
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie: %v", err)
+	}
+
+	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice SendDMRequest: %v", err)
+	}
+	reqID := sendResp.Msg.GetRequest().GetRequestId()
+
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+		return listErr == nil && len(resp.Msg.GetRequests()) == 1
+	}, "Charlie to receive DM request")
+
+	// Charlie declines silently.
+	decResp, err := charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+		RequestId: reqID,
+		Accept:    false,
+	}))
+	if err != nil {
+		t.Fatalf("Charlie RespondDMRequest(accept=false): %v", err)
+	}
+	if decResp.Msg.GetRequest().GetStatus() != group.DMRequestStatusDeclined {
+		t.Fatalf("Charlie request status = %q, want declined", decResp.Msg.GetRequest().GetStatus())
+	}
+
+	// Verify no control_outbox task was enqueued on Charlie and zero RespondDirectMessage RPCs hit Alice.
+	outboxRows, err := charlie.store.Reader().ListDueControlOutbox(t.Context(), sqlcgen.ListDueControlOutboxParams{
+		NextAttemptAt: time.Now().Add(24 * time.Hour).UnixMilli(),
+		Limit:         50,
+	})
+	if err != nil {
+		t.Fatalf("ListDueControlOutbox: %v", err)
+	}
+	for _, row := range outboxRows {
+		if row.RpcType == "respond_direct_message" {
+			t.Fatalf("silent decline must not enqueue respond_direct_message")
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if respondCalls.Load() != 0 {
+		t.Fatalf("silent decline sent %d RespondDirectMessage RPCs, want 0", respondCalls.Load())
+	}
+
+	// Alice's outgoing request remains pending (silent decline).
+	aliceReqs, err := alice.store.Reader().ListDMRequests(t.Context())
+	if err != nil || len(aliceReqs) != 1 || aliceReqs[0].Status != group.DMRequestStatusPending {
+		t.Fatalf("expected Alice's outgoing request to remain pending, got %+v (err=%v)", aliceReqs, err)
+	}
+
+	// Count events on Charlie before a repeat RequestDirectMessage arrives.
+	eventsBefore, err := charlie.store.Reader().ListEventsAfter(t.Context(), sqlcgen.ListEventsAfterParams{
+		ID:    0,
+		Limit: 200,
+	})
+	if err != nil {
+		t.Fatalf("ListEventsAfter: %v", err)
+	}
+
+	// Alice sends a fresh signed RequestDirectMessage directly to Charlie.
+	repeatEnv, err := alice.coder.SignMessage(
+		wicketv1connect.PeerServiceRequestDirectMessageProcedure,
+		peercrypto.DirectionRequest,
+		alice.key.SuiteID,
+		alice.key.KeyID,
+		alice.key.PrivateKey,
+		charlie.baseURL,
+		nil,
+		&wicketv1.RequestDirectMessageRequest{
+			RequestId:            "repeat-req-after-decline",
+			SharedGroupId:        groupID,
+			RequesterBaseUrl:     alice.baseURL,
+			RequesterDisplayName: alice.displayName,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage repeat request: %v", err)
+	}
+	if _, err = charlie.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(repeatEnv)); err != nil {
+		t.Fatalf("repeat RequestDirectMessage should succeed silently, got: %v", err)
+	}
+
+	// Charlie still has only the 1 declined row and no new events.
+	charlieReqs, err := charlie.store.Reader().ListDMRequests(t.Context())
+	if err != nil || len(charlieReqs) != 1 || charlieReqs[0].Status != group.DMRequestStatusDeclined {
+		t.Fatalf("expected only original declined row on Charlie, got %+v (err=%v)", charlieReqs, err)
+	}
+	eventsAfter, err := charlie.store.Reader().ListEventsAfter(t.Context(), sqlcgen.ListEventsAfterParams{
+		ID:    0,
+		Limit: 200,
+	})
+	if err != nil {
+		t.Fatalf("ListEventsAfter: %v", err)
+	}
+	if len(eventsAfter) != len(eventsBefore) {
+		t.Fatalf("repeat RequestDirectMessage emitted %d new events, want 0", len(eventsAfter)-len(eventsBefore))
+	}
+}
+
+func TestLocalContactDisplayNameNeverOverwritten(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, bob, _, groupID := setupThreePeerSharedGroup(t, router, "Ops")
+
+	// Override Bob's local contact display_name on Alice.
+	const customName = "Bob (Local Custom Name)"
+	if _, err := alice.store.Writer().UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
+		PublicID:        "contact-Bob",
+		BaseUrl:         bob.baseURL,
+		DisplayName:     customName,
+		SupportedSuites: bob.key.SuiteID,
+		CreatedAt:       time.Now().UnixMilli(),
+		UpdatedAt:       time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("set custom local contact name: %v", err)
+	}
+
+	// Bob sends a RequestDirectMessage with a different requester_display_name.
+	env, err := bob.coder.SignMessage(
+		wicketv1connect.PeerServiceRequestDirectMessageProcedure,
+		peercrypto.DirectionRequest,
+		bob.key.SuiteID,
+		bob.key.KeyID,
+		bob.key.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.RequestDirectMessageRequest{
+			RequestId:            "req-spoof-name",
+			SharedGroupId:        groupID,
+			RequesterBaseUrl:     bob.baseURL,
+			RequesterDisplayName: "Spoofed Bob",
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage: %v", err)
+	}
+	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(env)); err != nil {
+		t.Fatalf("RequestDirectMessage: %v", err)
+	}
+
+	// Also verify a group event/rename fold does not overwrite Bob's contact display_name.
+	if _, err = bob.groupSvc.RenameGroup(t.Context(), connect.NewRequest(&wicketv1.RenameGroupRequest{
+		ConversationId: groupID,
+		Name:           "Ops Renamed",
+	})); err != nil {
+		t.Fatalf("Bob RenameGroup: %v", err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		c, cErr := alice.store.Reader().GetConversationByPublicID(t.Context(), groupID)
+		return cErr == nil && c.Name == "Ops Renamed"
+	}, "Alice to fold group rename")
+
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Bob: %v", err)
+	}
+	if bobPeer.DisplayName != customName {
+		t.Fatalf("local contact display_name = %q, want %q", bobPeer.DisplayName, customName)
+	}
+}
+
+func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Core")
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie: %v", err)
+	}
+
+	sendResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice SendDMRequest: %v", err)
+	}
+	reqID := sendResp.Msg.GetRequest().GetRequestId()
+
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+		return listErr == nil && len(resp.Msg.GetRequests()) == 1
+	}, "Charlie to receive DM request")
+
+	if _, err = charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+		RequestId: reqID,
+		Accept:    true,
+	})); err != nil {
+		t.Fatalf("Charlie RespondDMRequest: %v", err)
+	}
+
+	waitFor(t, 5*time.Second, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+		return pErr == nil && p.IsContact == 1
+	}, "Alice to promote Charlie to contact")
+
+	// Alice removes Charlie as a 1-on-1 contact (downgrading to group-only since they share a group).
+	if _, err = alice.peerSvc.RemoveContact(t.Context(), connect.NewRequest(&wicketv1.RemoveContactRequest{
+		Id: aliceCharliePeer.PublicID,
+	})); err != nil {
+		t.Fatalf("Alice RemoveContact(Charlie): %v", err)
+	}
+	downgraded, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil || downgraded.IsContact != 0 {
+		t.Fatalf("expected Charlie to be downgraded to is_contact=0 on Alice, got %+v (err=%v)", downgraded, err)
+	}
+
+	// Replaying RespondDirectMessage(accepted=true) for the already-accepted request_id
+	// must be an idempotent no-op and must NOT re-promote Charlie or re-create a DM conversation.
+	replayEnv, err := charlie.coder.SignMessage(
+		wicketv1connect.PeerServiceRespondDirectMessageProcedure,
+		peercrypto.DirectionRequest,
+		charlie.key.SuiteID,
+		charlie.key.KeyID,
+		charlie.key.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.RespondDirectMessageRequest{
+			RequestId: reqID,
+			Accepted:  true,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage replay: %v", err)
+	}
+	if _, err = alice.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(replayEnv)); err != nil {
+		t.Fatalf("RespondDirectMessage replay should return OK no-op, got: %v", err)
+	}
+
+	afterReplay, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice reload Charlie: %v", err)
+	}
+	if afterReplay.IsContact != 0 {
+		t.Fatalf("replay re-promoted downgraded peer: is_contact = %d, want 0", afterReplay.IsContact)
+	}
+	if _, dmErr := alice.store.Reader().GetDMConversationByPeerID(t.Context(), afterReplay.ID); dmErr == nil {
+		t.Fatalf("replay re-created DM conversation for downgraded peer")
+	}
+}
+
+func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
+	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
+	stranger := newTestNode(t, router, "https://stranger.example.com", "Stranger")
+
+	// Unknown key_id must be rejected with Unauthenticated before VerifyAndUnmarshal.
+	unknownReqEnv := &wicketv1.SignedEnvelope{
+		SuiteId:       stranger.key.SuiteID,
+		KeyId:         stranger.key.KeyID,
+		TimestampUnix: time.Now().Unix(),
+		Audience:      alice.baseURL,
+		Payload:       []byte("corrupt-unparsed-payload"),
+		Signature:     []byte("fake-sig"),
+	}
+	if _, err := alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(unknownReqEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("RequestDirectMessage unknown key: got %v, want Unauthenticated", err)
+	}
+	if _, err := alice.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(unknownReqEnv)); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("RespondDirectMessage unknown key: got %v, want Unauthenticated", err)
+	}
+
+	// Seed Bob on Alice as a pending group peer (in group_pending_peers, NOT peers)
+	// with a signed base_snapshot containing Alice and Bob, and send RequestDirectMessage from Bob -> Alice.
+	nowMs := time.Now().UnixMilli()
+	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
+		GroupId:          "grp-stage1",
+		GroupName:        "Stage1 Group",
+		SnapshotAtUnixMs: nowMs,
+		SuiteId:          alice.key.SuiteID,
+		SignerKeyId:      alice.key.KeyID,
+		Roster: []*wicketv1.GroupMemberRef{
+			{BaseUrl: alice.baseURL, DisplayName: alice.displayName, KeyId: alice.key.KeyID, Role: group.RoleAdmin},
+			{BaseUrl: bob.baseURL, DisplayName: bob.displayName, KeyId: bob.key.KeyID, Role: group.RoleMember},
+		},
+	}, alice.key.PrivateKey)
+	if err != nil {
+		t.Fatalf("SignGroupSnapshot: %v", err)
+	}
+	snapBytes, err := proto.Marshal(snap)
+	if err != nil {
+		t.Fatalf("proto.Marshal(snap): %v", err)
+	}
+	conv, err := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:     "grp-stage1",
+		Name:         "Stage1 Group",
+		OwnRole:      group.RoleAdmin,
+		BaseSnapshot: snapBytes,
+		CreatedAt:    nowMs,
+		UpdatedAt:    nowMs,
+	})
+	if err != nil {
+		t.Fatalf("InsertGroupConversation: %v", err)
+	}
+	if _, err = alice.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  bob.key.KeyID,
+		BaseUrl:        bob.baseURL,
+		DisplayName:    bob.displayName,
+		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:      nowMs,
+	}); err != nil {
+		t.Fatalf("UpsertGroupPendingPeer(Bob): %v", err)
+	}
+
+	reqEnv, err := bob.coder.SignMessage(
+		wicketv1connect.PeerServiceRequestDirectMessageProcedure,
+		peercrypto.DirectionRequest,
+		bob.key.SuiteID,
+		bob.key.KeyID,
+		bob.key.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.RequestDirectMessageRequest{
+			RequestId:            "req-from-stage1-bob",
+			SharedGroupId:        conv.PublicID,
+			RequesterBaseUrl:     bob.baseURL,
+			RequesterDisplayName: bob.displayName,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage RequestDirectMessage: %v", err)
+	}
+	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(reqEnv)); err != nil {
+		t.Fatalf("RequestDirectMessage from pending peer should promote on demand, got: %v", err)
+	}
+	if _, err = alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.baseURL); err != nil {
+		t.Fatalf("expected Bob to be promoted into peers on Alice, err=%v", err)
+	}
+	if _, err = alice.store.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  bob.key.KeyID,
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected Bob removed from group_pending_peers, err=%v", err)
+	}
+
+	// Now test RespondDirectMessage on-demand promotion: insert Alice on Bob as a
+	// pending group peer; RespondDirectMessage must promote Alice on-demand before
+	// checking the DM request (returning NotFound rather than Unauthenticated).
+	bobConv, err := bob.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:     "grp-stage1",
+		Name:         "Stage1 Group",
+		OwnRole:      group.RoleMember,
+		BaseSnapshot: snapBytes,
+		CreatedAt:    nowMs,
+		UpdatedAt:    nowMs,
+	})
+	if err != nil {
+		t.Fatalf("InsertGroupConversation(Bob): %v", err)
+	}
+	if _, err = bob.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: bobConv.ID,
+		ExpectedKeyID:  alice.key.KeyID,
+		BaseUrl:        alice.baseURL,
+		DisplayName:    alice.displayName,
+		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:      nowMs,
+	}); err != nil {
+		t.Fatalf("UpsertGroupPendingPeer(Alice): %v", err)
+	}
+
+	respEnv, err := alice.coder.SignMessage(
+		wicketv1connect.PeerServiceRespondDirectMessageProcedure,
+		peercrypto.DirectionRequest,
+		alice.key.SuiteID,
+		alice.key.KeyID,
+		alice.key.PrivateKey,
+		bob.baseURL,
+		nil,
+		&wicketv1.RespondDirectMessageRequest{
+			RequestId: "missing-out-req",
+			Accepted:  true,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage RespondDirectMessage: %v", err)
+	}
+	if _, err = bob.groupSvc.RespondDirectMessage(t.Context(), connect.NewRequest(respEnv)); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("RespondDirectMessage from pending peer code = %v, want NotFound (err=%v)", connect.CodeOf(err), err)
+	}
+	if _, err = bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL); err != nil {
+		t.Fatalf("expected Alice to be promoted into peers on Bob, err=%v", err)
+	}
+}
+
+func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
+	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
+
+	nowMs := time.Now().UnixMilli()
+	bobPeer, err := alice.store.Writer().InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
+		PublicID:        "peer-bob",
+		BaseUrl:         bob.baseURL,
+		DisplayName:     bob.displayName,
+		SupportedSuites: bob.key.SuiteID,
+		CreatedAt:       nowMs,
+		UpdatedAt:       nowMs,
+	})
+	if err != nil {
+		t.Fatalf("InsertVerifiedGroupPeer: %v", err)
+	}
+
+	groups := []struct {
+		id   string
+		name string
+		left bool
+	}{
+		{id: "grp-zeta", name: "Zeta", left: false},
+		{id: "grp-alpha", name: "Alpha", left: false},
+		{id: "grp-left", name: "Middle Left", left: true},
+	}
+	for _, g := range groups {
+		var leftAt sql.NullInt64
+		if g.left {
+			leftAt = sql.NullInt64{Int64: nowMs, Valid: true}
+		}
+		conv, insErr := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+			PublicID:  g.id,
+			Name:      g.name,
+			OwnRole:   group.RoleMember,
+			LeftAt:    leftAt,
+			CreatedAt: nowMs,
+			UpdatedAt: nowMs,
+		})
+		if insErr != nil {
+			t.Fatalf("InsertGroupConversation(%s): %v", g.name, insErr)
+		}
+		if memErr := alice.store.Writer().UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
+			ConversationID: conv.ID,
+			PeerID:         bobPeer.ID,
+			Role:           group.RoleMember,
+			CreatedAt:      nowMs,
+		}); memErr != nil {
+			t.Fatalf("UpsertConversationMemberRole(%s): %v", g.name, memErr)
+		}
+	}
+
+	if _, err = alice.store.Writer().InsertDMRequest(t.Context(), sqlcgen.InsertDMRequestParams{
+		RequestID:     "dmr-multi-group",
+		PeerID:        bobPeer.ID,
+		SharedGroupID: "grp-zeta",
+		Direction:     "incoming",
+		Status:        group.DMRequestStatusPending,
+		CreatedAt:     nowMs,
+		UpdatedAt:     nowMs,
+	}); err != nil {
+		t.Fatalf("InsertDMRequest: %v", err)
+	}
+
+	listResp, err := alice.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+	if err != nil {
+		t.Fatalf("ListDMRequests: %v", err)
+	}
+	if len(listResp.Msg.GetRequests()) != 1 {
+		t.Fatalf("got %d requests, want 1", len(listResp.Msg.GetRequests()))
+	}
+	wantNames := []string{"Alpha", "Zeta"}
+	gotNames := listResp.Msg.GetRequests()[0].GetSharedGroupNames()
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("shared_group_names = %v, want %v", gotNames, wantNames)
+	}
+}
+
+func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Support")
+
+	// Simulate an older remote server returning Unimplemented (permanent error) on RequestDirectMessage.
+	router.mu.Lock()
+	origCharlieHandler := router.handlers[charlie.baseURL]
+	router.handlers[charlie.baseURL] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, wicketv1connect.PeerServiceRequestDirectMessageProcedure) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"unimplemented","message":"older server"}`))
+			return
+		}
+		origCharlieHandler.ServeHTTP(w, r)
+	})
+	router.mu.Unlock()
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie: %v", err)
+	}
+
+	firstResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice SendDMRequest: %v", err)
+	}
+	firstReqID := firstResp.Msg.GetRequest().GetRequestId()
+
+	// Wait for control_outbox permanent failure callback to transition the outgoing request to declined.
+	waitFor(t, 5*time.Second, func() bool {
+		row, getErr := alice.store.Reader().GetDMRequestByRequestID(t.Context(), firstReqID)
+		return getErr == nil && row.Status == group.DMRequestStatusDeclined
+	}, "permanent failure to transition outgoing DM request to declined")
+
+	// Restore Charlie's handler and verify Alice is not stuck and can send a fresh request.
+	router.mu.Lock()
+	router.handlers[charlie.baseURL] = origCharlieHandler
+	router.mu.Unlock()
+
+	secondResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice retry SendDMRequest after permanent failure: %v", err)
+	}
+	secondReqID := secondResp.Msg.GetRequest().GetRequestId()
+	if secondReqID == firstReqID {
+		t.Fatalf("expected new request_id after permanent failure, got same %q", secondReqID)
+	}
+
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+		return listErr == nil && len(resp.Msg.GetRequests()) == 1 && resp.Msg.GetRequests()[0].GetRequestId() == secondReqID
+	}, "Charlie to receive retried DM request")
+}
+
+func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "MutualAfterDecline")
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	if err != nil {
+		t.Fatalf("Alice lookup Charlie: %v", err)
+	}
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	if err != nil {
+		t.Fatalf("Charlie lookup Alice: %v", err)
+	}
+
+	// Step 1: Alice sends a DM request to Charlie; Charlie silently declines it.
+	firstResp, err := alice.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Alice SendDMRequest: %v", err)
+	}
+	firstReqID := firstResp.Msg.GetRequest().GetRequestId()
+
+	waitFor(t, 5*time.Second, func() bool {
+		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), connect.NewRequest(&wicketv1.ListDMRequestsRequest{}))
+		return listErr == nil && len(resp.Msg.GetRequests()) == 1
+	}, "Charlie to receive Alice's first DM request")
+
+	if _, err = charlie.groupSvc.RespondDMRequest(t.Context(), connect.NewRequest(&wicketv1.RespondDMRequestRequest{
+		RequestId: firstReqID,
+		Accept:    false,
+	})); err != nil {
+		t.Fatalf("Charlie RespondDMRequest(accept=false): %v", err)
+	}
+
+	// Step 2: Later, Charlie changes their mind and initiates SendDMRequest to Alice.
+	// Hold Charlie's outbound delivery briefly so Charlie has an outgoing pending request
+	// when a simultaneous RequestDirectMessage from Alice arrives.
+	var mu sync.Mutex
+	hold := true
+	router.mu.Lock()
+	origAliceHandler := router.handlers[alice.baseURL]
+	router.handlers[alice.baseURL] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, wicketv1connect.PeerServiceRequestDirectMessageProcedure) {
+			mu.Lock()
+			blocked := hold
+			mu.Unlock()
+			if blocked {
+				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		origAliceHandler.ServeHTTP(w, r)
+	})
+	router.mu.Unlock()
+
+	outResp, err := charlie.groupSvc.SendDMRequest(t.Context(), connect.NewRequest(&wicketv1.SendDMRequestRequest{
+		PeerId:        charlieAlicePeer.PublicID,
+		SharedGroupId: groupID,
+	}))
+	if err != nil {
+		t.Fatalf("Charlie SendDMRequest: %v", err)
+	}
+	charlieOutReqID := outResp.Msg.GetRequest().GetRequestId()
+
+	// Step 3: Simultaneous RequestDirectMessage from Alice arrives at Charlie.
+	// Charlie must auto-accept rather than silently ignoring it due to the older decline.
+	simultaneousEnv, err := alice.coder.SignMessage(
+		wicketv1connect.PeerServiceRequestDirectMessageProcedure,
+		peercrypto.DirectionRequest,
+		alice.key.SuiteID,
+		alice.key.KeyID,
+		alice.key.PrivateKey,
+		charlie.baseURL,
+		nil,
+		&wicketv1.RequestDirectMessageRequest{
+			RequestId:            firstReqID,
+			SharedGroupId:        groupID,
+			RequesterBaseUrl:     alice.baseURL,
+			RequesterDisplayName: alice.displayName,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage simultaneous RequestDirectMessage: %v", err)
+	}
+	if _, err = charlie.groupSvc.RequestDirectMessage(t.Context(), connect.NewRequest(simultaneousEnv)); err != nil {
+		t.Fatalf("Charlie RequestDirectMessage: %v", err)
+	}
+
+	// Release Alice's handler so RespondDirectMessage can complete.
+	mu.Lock()
+	hold = false
+	mu.Unlock()
+	charlie.controlOutbox.Wake()
+
+	// Assert Charlie auto-accepted: Alice is promoted to contact and Charlie's outgoing request is accepted.
+	charlieAliceAfter, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	if err != nil || charlieAliceAfter.IsContact != 1 {
+		t.Fatalf("expected Charlie to auto-accept and promote Alice to is_contact=1, got %+v (err=%v)", charlieAliceAfter, err)
+	}
+	outRow, err := charlie.store.Reader().GetDMRequestByRequestID(t.Context(), charlieOutReqID)
+	if err != nil || outRow.Status != group.DMRequestStatusAccepted {
+		t.Fatalf("expected Charlie's outgoing DM request to be accepted, got %+v (err=%v)", outRow, err)
+	}
+
+	// And Alice receives the RespondDirectMessage(firstReqID, accepted=true) and promotes Charlie.
+	waitFor(t, 5*time.Second, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+		return pErr == nil && p.IsContact == 1
+	}, "Alice to promote Charlie after mutual auto-accept")
+}

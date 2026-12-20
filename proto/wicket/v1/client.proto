@@ -22,6 +22,24 @@ service ClientService {
   rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
   rpc RetryMessage(RetryMessageRequest) returns (RetryMessageResponse);
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream SubscribeEventsResponse);
+  rpc CreateGroup(CreateGroupRequest) returns (CreateGroupResponse);
+  rpc ListGroupMembers(ListGroupMembersRequest) returns (ListGroupMembersResponse);
+  rpc RenameGroup(RenameGroupRequest) returns (RenameGroupResponse);
+  rpc InviteToGroup(InviteToGroupRequest) returns (InviteToGroupResponse);
+  rpc ListGroupInvites(ListGroupInvitesRequest) returns (ListGroupInvitesResponse);
+  rpc RevokeGroupInvite(RevokeGroupInviteRequest) returns (RevokeGroupInviteResponse);
+  rpc RespondGroupInvite(RespondGroupInviteRequest) returns (RespondGroupInviteResponse);
+  rpc PromoteGroupMember(PromoteGroupMemberRequest) returns (PromoteGroupMemberResponse);
+  rpc DemoteGroupAdmin(DemoteGroupAdminRequest) returns (DemoteGroupAdminResponse);
+  rpc StepDownGroupAdmin(StepDownGroupAdminRequest) returns (StepDownGroupAdminResponse);
+  rpc RemoveGroupMember(RemoveGroupMemberRequest) returns (RemoveGroupMemberResponse);
+  rpc LeaveGroup(LeaveGroupRequest) returns (LeaveGroupResponse);
+  rpc GetMessageDeliveries(GetMessageDeliveriesRequest) returns (GetMessageDeliveriesResponse);
+  rpc SendDMRequest(SendDMRequestRequest) returns (SendDMRequestResponse);
+  rpc ListDMRequests(ListDMRequestsRequest) returns (ListDMRequestsResponse);
+  rpc RespondDMRequest(RespondDMRequestRequest) returns (RespondDMRequestResponse);
+  rpc CancelDMRequest(CancelDMRequestRequest) returns (CancelDMRequestResponse);
+  rpc SetPeerBlocked(SetPeerBlockedRequest) returns (SetPeerBlockedResponse);
 }
 
 message Passkey {
@@ -61,6 +79,15 @@ enum MessageStatus {
   MESSAGE_STATUS_RECEIVED = 4;
 }
 
+message SystemEvent {
+  string type = 1;
+  string actor_peer_id = 2;
+  bool actor_is_self = 3;
+  string target_peer_id = 4;
+  bool target_is_self = 5;
+  string new_name = 6;
+}
+
 message Message {
   string id = 1;
   string conversation_id = 2;
@@ -70,6 +97,14 @@ message Message {
   MessageStatus status = 6;
   string error_message = 7;
   int64 created_at_unix_ms = 8;
+  string sender_peer_id = 9;
+  string sender_display_name = 10;
+  string sender_base_url = 11;
+  bool is_system = 12;
+  int32 delivered_count = 13;
+  int32 pending_count = 14;
+  int32 failed_count = 15;
+  SystemEvent system_event = 16;
 }
 
 message Conversation {
@@ -78,6 +113,63 @@ message Conversation {
   Contact peer = 3;
   Message last_message = 4;
   int64 updated_at_unix_ms = 5;
+  string name = 6;
+  string own_role = 7;
+  int32 member_count = 8;
+  int64 left_at_unix_ms = 9;
+}
+
+message GroupMember {
+  string peer_id = 1;
+  string display_name = 2;
+  string base_url = 3;
+  string key_id = 4;
+  string role = 5;
+  bool is_self = 6;
+  bool is_contact = 7;
+  bool key_verified = 8;
+  int32 consecutive_failures = 9;
+  int64 joined_at_unix_ms = 10;
+  bool is_blocked = 11;
+}
+
+message GroupInvite {
+  string invite_id = 1;
+  string group_id = 2;
+  string group_name = 3;
+  string direction = 4;
+  string inviter_display_name = 5;
+  string inviter_base_url = 6;
+  string invitee_display_name = 7;
+  string invitee_base_url = 8;
+  string status = 9;
+  int32 member_count = 10;
+  repeated GroupMember roster = 11;
+  int64 created_at_unix_ms = 12;
+  int64 expires_at_unix_ms = 13;
+}
+
+message MessageDelivery {
+  string peer_id = 1;
+  string display_name = 2;
+  string base_url = 3;
+  MessageStatus status = 4;
+  string error_message = 5;
+  int64 updated_at_unix_ms = 6;
+}
+
+message DMRequest {
+  string request_id = 1;
+  string peer_id = 2;
+  string peer_display_name = 3;
+  string peer_base_url = 4;
+  string shared_group_id = 5;
+  repeated string shared_group_names = 6;
+  string direction = 7;
+  string status = 8;
+  int64 created_at_unix_ms = 9;
+  int64 updated_at_unix_ms = 10;
+  int64 expires_at_unix_ms = 11;
 }
 
 message GetProfileRequest {}
@@ -218,6 +310,12 @@ message SubscribeEventsResponse {
     MessageStatusChanged message_status_changed = 3;
     ContactAdded contact_added = 4;
     ContactRemoved contact_removed = 5;
+    GroupUpdated group_updated = 6;
+    GroupInviteReceived group_invite_received = 7;
+    GroupInviteUpdated group_invite_updated = 8;
+    DMRequestReceived dm_request_received = 9;
+    DMRequestUpdated dm_request_updated = 10;
+    MessageDeliveryChanged message_delivery_changed = 11;
   }
 }
 
@@ -240,3 +338,176 @@ message ContactRemoved {
   string contact_id = 1;
   string conversation_id = 2;
 }
+
+message GroupUpdated {
+  Conversation conversation = 1;
+}
+
+message GroupInviteReceived {
+  GroupInvite invite = 1;
+}
+
+message GroupInviteUpdated {
+  GroupInvite invite = 1;
+}
+
+message DMRequestReceived {
+  DMRequest request = 1;
+}
+
+message DMRequestUpdated {
+  DMRequest request = 1;
+}
+
+message MessageDeliveryChanged {
+  string message_id = 1;
+  string conversation_id = 2;
+  MessageStatus status = 3;
+  int32 delivered_count = 4;
+  int32 pending_count = 5;
+  int32 failed_count = 6;
+}
+
+message CreateGroupRequest {
+  string name = 1;
+  repeated string contact_ids = 2;
+}
+
+message CreateGroupResponse {
+  Conversation conversation = 1;
+}
+
+message ListGroupMembersRequest {
+  string conversation_id = 1;
+}
+
+message ListGroupMembersResponse {
+  repeated GroupMember members = 1;
+}
+
+message RenameGroupRequest {
+  string conversation_id = 1;
+  string name = 2;
+}
+
+message RenameGroupResponse {
+  Conversation conversation = 1;
+}
+
+message InviteToGroupRequest {
+  string conversation_id = 1;
+  string contact_id = 2;
+}
+
+message InviteToGroupResponse {
+  GroupInvite invite = 1;
+}
+
+message ListGroupInvitesRequest {}
+
+message ListGroupInvitesResponse {
+  repeated GroupInvite invites = 1;
+}
+
+message RevokeGroupInviteRequest {
+  string invite_id = 1;
+}
+
+message RevokeGroupInviteResponse {
+  GroupInvite invite = 1;
+}
+
+message RespondGroupInviteRequest {
+  string invite_id = 1;
+  bool accept = 2;
+}
+
+message RespondGroupInviteResponse {
+  GroupInvite invite = 1;
+  Conversation conversation = 2;
+}
+
+message PromoteGroupMemberRequest {
+  string conversation_id = 1;
+  string peer_id = 2;
+}
+
+message PromoteGroupMemberResponse {}
+
+message DemoteGroupAdminRequest {
+  string conversation_id = 1;
+  string peer_id = 2;
+}
+
+message DemoteGroupAdminResponse {}
+
+message StepDownGroupAdminRequest {
+  string conversation_id = 1;
+}
+
+message StepDownGroupAdminResponse {}
+
+message RemoveGroupMemberRequest {
+  string conversation_id = 1;
+  string peer_id = 2;
+}
+
+message RemoveGroupMemberResponse {}
+
+message LeaveGroupRequest {
+  string conversation_id = 1;
+  string successor_peer_id = 2;
+}
+
+message LeaveGroupResponse {}
+
+message GetMessageDeliveriesRequest {
+  string message_id = 1;
+}
+
+message GetMessageDeliveriesResponse {
+  repeated MessageDelivery deliveries = 1;
+}
+
+message SendDMRequestRequest {
+  string peer_id = 1;
+  string shared_group_id = 2;
+}
+
+message SendDMRequestResponse {
+  DMRequest request = 1;
+  Contact contact = 2;
+  string conversation_id = 3;
+}
+
+message ListDMRequestsRequest {}
+
+message ListDMRequestsResponse {
+  repeated DMRequest requests = 1;
+}
+
+message RespondDMRequestRequest {
+  string request_id = 1;
+  bool accept = 2;
+}
+
+message RespondDMRequestResponse {
+  DMRequest request = 1;
+  Contact contact = 2;
+  string conversation_id = 3;
+}
+
+message CancelDMRequestRequest {
+  string request_id = 1;
+}
+
+message CancelDMRequestResponse {
+  DMRequest request = 1;
+}
+
+message SetPeerBlockedRequest {
+  string peer_id = 1;
+  bool blocked = 2;
+}
+
+message SetPeerBlockedResponse {}
