@@ -44,7 +44,7 @@ Use this option when a reverse proxy (for example, Caddy or nginx) terminates TL
    ```
 
 3. Configure the proxy to send `https://chat.example.com` to `localhost:8080`.
-4. To apply rate limits per client, set `--client-ip-header` to a header that your proxy always overwrites (for example, `X-Real-IP`). Read the warning for this flag in the [configuration reference](../reference/configuration.md) first.
+4. To apply rate limits per client, set `--client-ip-header` to a header that your proxy always overwrites (for example, `X-Real-IP`), and set `--trusted-proxies` to your proxy IP or CIDR (for example, `127.0.0.1`). If `--trusted-proxies` is unset, Wicket trusts the header from any address and logs a startup warning. Read the warning for these flags in the [configuration reference](../reference/configuration.md) first.
 5. [Finish the first-run setup](#finish-the-first-run-setup).
 
 To serve TLS from Wicket with your own certificate, add `--tls-cert` and `--tls-key`.

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,10 @@ type AppConfig struct {
 	// ClientIPHeader names the proxy header that holds the client IP
 	// (WICKET_CLIENT_IP_HEADER). Empty means use the connection's remote address.
 	ClientIPHeader string
+
+	// TrustedProxies lists proxy IPs or CIDRs allowed to supply ClientIPHeader
+	// (WICKET_TRUSTED_PROXIES). When empty, ClientIPHeader is trusted from any remote address.
+	TrustedProxies []netip.Prefix
 
 	// PeerClientConfig optionally overrides the outbound peer client configuration
 	// (for injecting test transports or custom CAs).
@@ -119,6 +124,13 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	if cfg.ClientIPHeader != "" && len(cfg.TrustedProxies) == 0 {
+		logger.Warn("client IP header is configured without trusted proxies; trusting header from any remote address",
+			"header", cfg.ClientIPHeader,
+			"hint", "set --trusted-proxies or WICKET_TRUSTED_PROXIES",
+		)
 	}
 
 	nowFn := cfg.Now
@@ -312,7 +324,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		pruneCfg:                pruneCfg,
 		logger:                  logger,
 	}
-	a.handler = buildHTTPHandler(a, staticFS, cfg.ClientIPHeader)
+	a.handler = buildHTTPHandler(a, staticFS, cfg.ClientIPHeader, cfg.TrustedProxies)
 	a.closeOnce = sync.OnceValue(func() error {
 		a.StopBackground()
 		return a.Store.Close()
@@ -396,8 +408,8 @@ const (
 	readDeadline    = 30 * time.Second
 )
 
-func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Handler {
-	withClientKey := edge.WithClientKey(clientIPHeader)
+func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string, trustedProxies []netip.Prefix) http.Handler {
+	withClientKey := edge.WithClientKey(clientIPHeader, trustedProxies...)
 	withReadDeadline := edge.ReadDeadline(readDeadline)
 	mux := http.NewServeMux()
 	// Body limits are per route; never one global MaxBytesReader on the mux.

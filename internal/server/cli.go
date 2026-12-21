@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +48,7 @@ type ServeConfig struct {
 	SetupToken        string
 	RecoveryToken     string
 	ClientIPHeader    string
+	TrustedProxies    []netip.Prefix
 }
 
 // CLIOptions configures I/O and test hooks for RunCLI.
@@ -133,6 +135,8 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 		ClientIPHeader:    strings.TrimSpace(getenv("WICKET_CLIENT_IP_HEADER")),
 	}
 
+	rawTrustedProxies := strings.TrimSpace(getenv("WICKET_TRUSTED_PROXIES"))
+
 	fs := flag.NewFlagSet("wicket serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for wicket.db and certs/ (env: WICKET_DATA_DIR)")
@@ -142,6 +146,7 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	fs.StringVar(&cfg.TLSCert, "tls-cert", cfg.TLSCert, "path to TLS certificate PEM (env: WICKET_TLS_CERT)")
 	fs.StringVar(&cfg.TLSKey, "tls-key", cfg.TLSKey, "path to TLS private key PEM (env: WICKET_TLS_KEY)")
 	fs.StringVar(&cfg.ClientIPHeader, "client-ip-header", cfg.ClientIPHeader, "proxy header that holds the client IP; set only if the proxy always overwrites it (env: WICKET_CLIENT_IP_HEADER)")
+	fs.StringVar(&rawTrustedProxies, "trusted-proxies", rawTrustedProxies, "comma-separated proxy IPs or CIDRs trusted to send --client-ip-header (env: WICKET_TRUSTED_PROXIES)")
 	fs.BoolVar(&cfg.AllowPrivatePeers, "allow-private-peers", cfg.AllowPrivatePeers, "allow loopback and private network HTTPS peers (env: WICKET_ALLOW_PRIVATE_PEERS)")
 
 	if err := fs.Parse(args); err != nil {
@@ -158,6 +163,12 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	cfg.TLSCert = strings.TrimSpace(cfg.TLSCert)
 	cfg.TLSKey = strings.TrimSpace(cfg.TLSKey)
 	cfg.ClientIPHeader = strings.TrimSpace(cfg.ClientIPHeader)
+
+	trustedProxies, err := parseTrustedProxies(rawTrustedProxies)
+	if err != nil {
+		return ServeConfig{}, err
+	}
+	cfg.TrustedProxies = trustedProxies
 
 	if cfg.DataDir == "" {
 		return ServeConfig{}, errors.New("--data-dir must not be empty")
@@ -204,6 +215,39 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	return cfg, nil
 }
 
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for part := range strings.SplitSeq(raw, ",") {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			return nil, fmt.Errorf("invalid --trusted-proxies entry %q: must be an IP address or CIDR", entry)
+		}
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("invalid --trusted-proxies entry %q: %w", entry, err)
+			}
+			prefix = prefix.Masked()
+			if prefix.Addr().Is4In6() {
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+			}
+			prefixes = append(prefixes, prefix)
+			continue
+		}
+		addr, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --trusted-proxies entry %q: %w", entry, err)
+		}
+		addr = addr.Unmap().WithZone("")
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
+
 func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 	cfg, err := ParseServeConfig(args, opts.Getenv, opts.Stderr)
 	if err != nil {
@@ -217,6 +261,7 @@ func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 		SetupToken:        cfg.SetupToken,
 		RecoveryToken:     cfg.RecoveryToken,
 		ClientIPHeader:    cfg.ClientIPHeader,
+		TrustedProxies:    cfg.TrustedProxies,
 		Logger:            opts.Logger,
 	})
 	if err != nil {

@@ -25,6 +25,7 @@ You can set each flag with a `WICKET_*` environment variable. A flag overrides i
 | `--tls-cert` | `WICKET_TLS_CERT` | | Path to a TLS certificate PEM file. |
 | `--tls-key` | `WICKET_TLS_KEY` | | Path to a TLS private key PEM file. |
 | `--client-ip-header` | `WICKET_CLIENT_IP_HEADER` | | Request header that holds the client IP for rate limits. See [Client IP header](#client-ip-header). Empty means use the connection address. |
+| `--trusted-proxies` | `WICKET_TRUSTED_PROXIES` | | Comma-separated proxy IP addresses or CIDRs (for example, `127.0.0.1,10.0.0.0/8,fd00::/8`) allowed to supply `--client-ip-header`. |
 | `--allow-private-peers` | `WICKET_ALLOW_PRIVATE_PEERS` | `false` | Allow peers on loopback and private network addresses. For local tests only. |
 | | `WICKET_SETUP_TOKEN` | | One-time first-run setup token. Ignored after setup. |
 | | `WICKET_RECOVERY_TOKEN` | | One-time recovery token. Ignored after use. |
@@ -34,6 +35,9 @@ You can set each flag with a `WICKET_*` environment variable. A flag overrides i
 - The header must hold exactly one IP, for example `Fly-Client-IP`, `X-Real-IP`, or `CF-Connecting-IP`.
 - Do not use `X-Forwarded-For`.
 - Set this flag only if your proxy always overwrites the header. If it does not, clients can set their own IP and avoid rate limits.
+- Set `--trusted-proxies` (or `WICKET_TRUSTED_PROXIES`) to the IP addresses or CIDRs of your reverse proxy. When set, Wicket trusts `--client-ip-header` only from matching remote addresses and falls back to the connection address for other peers.
+- Wicket accepts single IPv4 or IPv6 addresses (treated as `/32` or `/128`) and CIDR prefixes. Invalid entries fail startup and name the invalid entry.
+- If `--client-ip-header` is set without `--trusted-proxies`, Wicket keeps trusting the header and logs a startup warning recommending `--trusted-proxies`.
 
 ### Setup and recovery tokens
 

@@ -111,7 +111,7 @@ Not relevant: uses existing Go stdlib (`net/netip`, `context`, `sync`, `containe
 - Repo rules (`AGENTS.md`): "Strict linting", "Commit-per-step workflow" (each step is delivered as one independent commit on the feature branch rather than a separate MR/PR; `(MR)` tags are kept for delta-plan format compatibility), and "Documentation" (update affected Diataxis docs in `docs/reference/configuration.md` and `docs/how-to/deploy.md` in the same commit).
 
 ## Steps
-- [ ] 1. Bound `edge.Limiter` at 10,000 entries with O(1) LRU eviction, add optional `--trusted-proxies` / `WICKET_TRUSTED_PROXIES` with startup validation and warning, and update docs (MR)
+- [x] 1. Bound `edge.Limiter` at 10,000 entries with O(1) LRU eviction, add optional `--trusted-proxies` / `WICKET_TRUSTED_PROXIES` with startup validation and warning, and update docs (MR)
   - Done when: unit and integration tests cover the 10,000-entry cap and LRU eviction under flood, trusted-proxy allow/reject/fallback, invalid CIDR startup errors, startup warning when `--client-ip-header` is set without `--trusted-proxies`, and Diataxis configuration/deployment docs are updated (stories 1, 2, 4).
   - Checks: `make lint && make test && make build`
 - [ ] 2. Make graceful shutdown close `Broker` and cancel workers immediately, run HTTP drain and bounded worker wait concurrently under `ShutdownTimeout`, keep `App.Close()` bounded with idle peer connection cleanup, update `docs/deltas/roadmap.md`, and delete this plan (MR)
