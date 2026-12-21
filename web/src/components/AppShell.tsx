@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { Link, NavLink, useMatch } from "react-router";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { type EventStreamStatus, useEventStreamStatus } from "../lib/events";
 import { Avatar } from "./Avatar";
 import { ConversationList } from "./ConversationList";
 import { BackIcon, ContactsIcon, PlusIcon, SettingsIcon } from "./Icons";
@@ -59,8 +60,53 @@ export function extractHost(publicUrl?: string): string {
   return "localhost";
 }
 
+const CONNECTION_DOT_CLASS: Record<EventStreamStatus, string> = {
+  connected: "bg-wk-ok",
+  connecting: "bg-amber-600 dark:bg-amber-400",
+  reconnecting: "bg-amber-600 dark:bg-amber-400",
+  offline: "bg-wk-muted",
+};
+
+export function ConnectionStatus({
+  status,
+  host,
+}: {
+  status: EventStreamStatus;
+  host: string;
+}) {
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 text-xs text-wk-muted"
+    >
+      <span
+        aria-hidden="true"
+        className={`h-2 w-2 shrink-0 rounded-full ${CONNECTION_DOT_CLASS[status]}`}
+      />
+      <span className="min-w-0 truncate">
+        {status === "offline" ? (
+          "Offline"
+        ) : (
+          <>
+            {status === "connected"
+              ? "Connected to "
+              : status === "connecting"
+                ? "Connecting to "
+                : "Reconnecting to "}
+            <span translate="no" className="font-mono text-wk-text">
+              {host}
+            </span>
+            {status === "connected" ? null : "…"}
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const { client } = useWicketClients();
+  const eventStreamStatus = useEventStreamStatus();
   const isChatRoute = useMatch("/chat/:conversationId") !== null;
   const isChatsRoute = useMatch("/chats") !== null;
   const isDesktop = useIsDesktop();
@@ -140,17 +186,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               <p className="truncate text-sm font-semibold text-wk-text">
                 {displayName}
               </p>
-              <div className="mt-0.5 flex items-center gap-2 text-xs text-wk-muted">
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 shrink-0 rounded-full bg-wk-ok"
-                />
-                <span className="min-w-0 truncate">
-                  Connected to{" "}
-                  <span translate="no" className="font-mono text-wk-text">
-                    {host}
-                  </span>
-                </span>
+              <div className="mt-0.5">
+                <ConnectionStatus status={eventStreamStatus} host={host} />
               </div>
             </div>
             <NavLink

@@ -1,7 +1,16 @@
-import { render, screen } from "@testing-library/react";
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { RouteErrorBoundary } from "./App";
+import { GetAuthStatusResponseSchema } from "./gen/wicket/v1/auth_pb";
+import {
+  ContactSchema,
+  ConversationSchema,
+  ListConversationsResponseSchema,
+  type SubscribeEventsResponse,
+} from "./gen/wicket/v1/client_pb";
 import { createMockClients, renderApp } from "./test/mockClients";
 
 function BrokenRoute(): never {
@@ -55,5 +64,170 @@ describe("WicketApp loading status", () => {
     renderApp(clients, "/");
 
     expect(screen.getByRole("status")).toHaveTextContent("Loading Wicket…");
+  });
+});
+
+describe("WicketApp handleUnauthenticated", () => {
+  function setupControlledStreams() {
+    const mock = createMockClients();
+    const failStream: Array<(err: unknown) => void> = [];
+    let streamCount = 0;
+
+    mock.client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "conv-1",
+            kind: "dm",
+            peer: create(ContactSchema, {
+              id: "peer-bob",
+              displayName: "Bob",
+              baseUrl: "https://bob.example.com",
+              conversationId: "conv-1",
+            }),
+            updatedAtUnixMs: 1700000000000n,
+          }),
+        ],
+      }),
+    );
+
+    mock.client.subscribeEvents.mockImplementation(
+      (_req, opts): AsyncIterable<SubscribeEventsResponse> => {
+        streamCount += 1;
+        let rejectNext: ((err: unknown) => void) | null = null;
+        failStream.push((err) => rejectNext?.(err));
+        return {
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((_resolve, reject) => {
+              rejectNext = reject;
+              opts?.signal?.addEventListener(
+                "abort",
+                () => reject(new Error("aborted")),
+                {
+                  once: true,
+                },
+              );
+            });
+          },
+        };
+      },
+    );
+
+    return {
+      ...mock,
+      failStream,
+      getStreamCount: () => streamCount,
+    };
+  }
+
+  it("preserves AuthenticatedApp and cached queries on transient network errors", async () => {
+    const { clients, auth, failStream, getStreamCount } =
+      setupControlledStreams();
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 0,
+      wait: async () => undefined,
+    });
+
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getStreamCount()).toBe(1);
+    });
+
+    auth.getAuthStatus.mockRejectedValueOnce(
+      new ConnectError("network down", Code.Unavailable),
+    );
+
+    act(() => {
+      failStream[0]?.(new ConnectError("stream reset", Code.Unauthenticated));
+    });
+
+    await waitFor(() => {
+      expect(getStreamCount()).toBe(2);
+    });
+    expect(screen.getByText("Bob")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/could not reach wicket/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Sign in to Wicket" }),
+    ).not.toBeInTheDocument();
+
+    // Generic network TypeError should also preserve AuthenticatedApp
+    auth.getAuthStatus.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    act(() => {
+      failStream[1]?.(new ConnectError("stream reset", Code.Unauthenticated));
+    });
+
+    await waitFor(() => {
+      expect(getStreamCount()).toBe(3);
+    });
+    expect(screen.getByText("Bob")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/could not reach wicket/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("logs out and clears cached queries when getAuthStatus returns Code.Unauthenticated", async () => {
+    const { clients, auth, failStream, getStreamCount } =
+      setupControlledStreams();
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 0,
+      wait: async () => undefined,
+    });
+
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getStreamCount()).toBe(1);
+    });
+
+    auth.getAuthStatus.mockRejectedValueOnce(
+      new ConnectError("session revoked", Code.Unauthenticated),
+    );
+
+    act(() => {
+      failStream[0]?.(new ConnectError("stream revoked", Code.Unauthenticated));
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to Wicket" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Bob")).not.toBeInTheDocument();
+    expect(getStreamCount()).toBe(1);
+  });
+
+  it("logs out and clears cached queries when getAuthStatus returns authenticated: false", async () => {
+    const { clients, auth, failStream, getStreamCount } =
+      setupControlledStreams();
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 0,
+      wait: async () => undefined,
+    });
+
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getStreamCount()).toBe(1);
+    });
+
+    auth.getAuthStatus.mockResolvedValueOnce(
+      create(GetAuthStatusResponseSchema, {
+        needsSetup: false,
+        recoveryAvailable: false,
+        authenticated: false,
+      }),
+    );
+
+    act(() => {
+      failStream[0]?.(new ConnectError("stream revoked", Code.Unauthenticated));
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to Wicket" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Bob")).not.toBeInTheDocument();
+    expect(getStreamCount()).toBe(1);
   });
 });

@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -105,9 +105,9 @@ describe("ContactsPage", () => {
     expect(writeTextMock).toHaveBeenCalledWith(
       "https://alice.example.com/invite#tok123:fp456",
     );
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      /link copied to clipboard/i,
-    );
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent(/link copied to clipboard/i);
 
     const revokeButtons = screen.getAllByRole("button", { name: /^revoke$/i });
     const firstRevoke = revokeButtons[0];
@@ -207,9 +207,9 @@ describe("ContactsPage", () => {
     await user.type(input, "bob.example.com:8443#tok999:fp999");
     await user.click(screen.getByRole("button", { name: /^add contact$/i }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Connecting to bob.example.com:8443…",
-    );
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent("Connecting to bob.example.com:8443…");
 
     const contact = create(ContactSchema, {
       id: "peer-bob",

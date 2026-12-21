@@ -1,15 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
-import { extractHost, useIsDesktop } from "../components/AppShell";
+import {
+  ConnectionStatus,
+  extractHost,
+  useIsDesktop,
+} from "../components/AppShell";
 import { ConversationList } from "../components/ConversationList";
 import { ContactsIcon, PlusIcon, SettingsIcon } from "../components/Icons";
 import { NewGroupDialog } from "../components/NewGroupDialog";
 import { WicketMark } from "../components/WicketMark";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useEventStreamStatus } from "../lib/events";
 
 export function ChatsPage() {
   const { client } = useWicketClients();
+  const eventStreamStatus = useEventStreamStatus();
   const isDesktop = useIsDesktop();
   const [newGroupOpen, setNewGroupOpen] = useState(false);
 
@@ -93,18 +99,7 @@ export function ChatsPage() {
       </div>
 
       <footer className="shrink-0 border-t border-wk-line px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))]">
-        <div className="flex items-center gap-2 text-xs text-wk-muted">
-          <span
-            aria-hidden="true"
-            className="h-2 w-2 shrink-0 rounded-full bg-wk-ok"
-          />
-          <span className="min-w-0 truncate">
-            Connected to{" "}
-            <span translate="no" className="font-mono text-wk-text">
-              {host}
-            </span>
-          </span>
-        </div>
+        <ConnectionStatus status={eventStreamStatus} host={host} />
       </footer>
 
       <NewGroupDialog

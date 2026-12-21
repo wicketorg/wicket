@@ -29,8 +29,12 @@ import {
   useWicketClients,
   type WicketClients,
 } from "./lib/api";
-import { formatConnectError } from "./lib/errors";
-import { type EventStreamOptions, useEventStream } from "./lib/events";
+import { formatConnectError, isUnauthenticatedError } from "./lib/errors";
+import {
+  type EventStreamOptions,
+  EventStreamStatusContext,
+  useEventStream,
+} from "./lib/events";
 
 const ChatPage = lazy(() =>
   import("./pages/ChatPage").then((m) => ({ default: m.ChatPage })),
@@ -119,11 +123,11 @@ function LoadingScreen() {
 
 type AppEventStreamOptions = Pick<
   EventStreamOptions,
-  "initialRetryDelayMs" | "maxRetryDelayMs" | "wait"
+  "initialRetryDelayMs" | "maxRetryDelayMs" | "wait" | "random"
 >;
 
-// Returns true when the server still accepts the session cookie, for example
-// after a step-up login replaced the session that an open stream used.
+// Returns true when the session may still be valid (server returned
+// authenticated: true, or the check failed with a transient network error).
 async function handleUnauthenticated(
   qc: QueryClient,
   auth: AuthClient,
@@ -133,15 +137,15 @@ async function handleUnauthenticated(
     return false;
   }
   try {
-    const status = await qc.fetchQuery({
-      queryKey: queryKeys.authStatus,
-      queryFn: () => auth.getAuthStatus({}),
-      staleTime: 0,
-    });
+    const status = await auth.getAuthStatus({});
+    qc.setQueryData(queryKeys.authStatus, status);
     if (status.authenticated) {
       return true;
     }
-  } catch {
+  } catch (err) {
+    if (!isUnauthenticatedError(err)) {
+      return true;
+    }
     qc.setQueryData(
       queryKeys.authStatus,
       create(GetAuthStatusResponseSchema, {
@@ -169,22 +173,24 @@ function AuthenticatedApp({
     [queryClient, auth],
   );
 
-  useEventStream({
+  const eventStreamStatus = useEventStream({
     enabled: true,
     onUnauthenticated,
     ...eventStreamOptions,
   });
 
   return (
-    <AppShell>
-      <Routes>
-        <Route path="/chats" element={<ChatsPage />} />
-        <Route path="/chat/:conversationId" element={<ChatPage />} />
-        <Route path="/contacts" element={<ContactsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to="/chats" replace />} />
-      </Routes>
-    </AppShell>
+    <EventStreamStatusContext value={eventStreamStatus}>
+      <AppShell>
+        <Routes>
+          <Route path="/chats" element={<ChatsPage />} />
+          <Route path="/chat/:conversationId" element={<ChatPage />} />
+          <Route path="/contacts" element={<ContactsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Navigate to="/chats" replace />} />
+        </Routes>
+      </AppShell>
+    </EventStreamStatusContext>
   );
 }
 

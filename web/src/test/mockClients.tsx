@@ -50,7 +50,9 @@ import {
   SetPeerBlockedResponseSchema,
   SignOutEverywhereResponseSchema,
   StepDownGroupAdminResponseSchema,
+  StreamReadySchema,
   type SubscribeEventsResponse,
+  SubscribeEventsResponseSchema,
   UpdateDisplayNameResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import type { AuthClient, ClientApiClient, WicketClients } from "../lib/api";
@@ -283,7 +285,7 @@ export function createMockClients() {
     ),
     subscribeEvents: vi.fn(
       (
-        _req: { afterEventId?: bigint },
+        req: { afterEventId?: bigint },
         options?: { signal?: AbortSignal },
       ): AsyncIterable<SubscribeEventsResponse> => ({
         async *[Symbol.asyncIterator]() {
@@ -291,6 +293,15 @@ export function createMockClients() {
           if (!signal || signal.aborted) {
             return;
           }
+          yield create(SubscribeEventsResponseSchema, {
+            eventId: 0n,
+            event: {
+              case: "streamReady",
+              value: create(StreamReadySchema, {
+                cursor: req.afterEventId ?? 0n,
+              }),
+            },
+          });
           await new Promise<void>((resolve) => {
             signal.addEventListener("abort", () => resolve(), { once: true });
           });
@@ -318,7 +329,7 @@ export function renderApp(
   initialRoute = "/",
   eventStreamOptions?: Pick<
     EventStreamOptions,
-    "initialRetryDelayMs" | "maxRetryDelayMs" | "wait"
+    "initialRetryDelayMs" | "maxRetryDelayMs" | "wait" | "random"
   >,
 ) {
   return render(

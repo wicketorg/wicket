@@ -6,7 +6,6 @@ Ordered sequence of architectural delta plans derived from [ARCHITECTURE.md](../
 
 | Order | Plan | Status | Focus | Depends on / Notes |
 | --- | --- | --- | --- | --- |
-| 3 | [event-stream-resilience.md](event-stream-resilience.md) | active | Stream connection state and `StreamReady` frame, backoff jitter + `online`/`visibilitychange` reconnect, immediate logout stream drop, transient-error resilience. | Independent of #2; can run in parallel. |
 | 4 | [group-sync.md](group-sync.md) | draft (existing) | Fold in non-admin snapshot compaction, `group_consumed_invites` expiry/pruning, and moving PQ signing/pruning out of `WithTx` alongside `SyncGroupEvents`. | Benefits from #2 (`peer-transport-boundary.md`). |
 | 5 | [file-attachments.md](file-attachments.md) | draft (existing) | Fold in per-procedure `ReadDeadline`/body-size policies and message content-type registry alongside attachment transfer and storage. | Benefits from #2 and #3. |
 
