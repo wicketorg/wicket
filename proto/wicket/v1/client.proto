@@ -316,7 +316,12 @@ message SubscribeEventsResponse {
     DMRequestReceived dm_request_received = 9;
     DMRequestUpdated dm_request_updated = 10;
     MessageDeliveryChanged message_delivery_changed = 11;
+    StreamReady stream_ready = 12;
   }
+}
+
+message StreamReady {
+  int64 cursor = 1;
 }
 
 message MessageCreated {

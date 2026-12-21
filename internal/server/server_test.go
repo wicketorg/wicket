@@ -364,14 +364,17 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 
-	gotCh := make(chan *wicketv1.SubscribeEventsResponse, 1)
+	gotCh := make(chan *wicketv1.SubscribeEventsResponse, 2)
 	errCh := make(chan error, 1)
 	go func() {
-		msg, recvErr := stream.Receive()
-		if recvErr == nil {
+		for {
+			msg, recvErr := stream.Receive()
+			if recvErr != nil {
+				errCh <- recvErr
+				return
+			}
 			gotCh <- msg
 		}
-		errCh <- recvErr
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -380,6 +383,15 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	}
 	if app.Broker.SubscriberCount() != 1 {
 		t.Fatalf("SubscriberCount = %d, want 1", app.Broker.SubscriberCount())
+	}
+
+	select {
+	case ready := <-gotCh:
+		if ready.GetEventId() != 0 || ready.GetStreamReady() == nil || ready.GetStreamReady().GetCursor() != 0 {
+			t.Fatalf("expected StreamReady{cursor:0}, got %v", ready)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for h2c StreamReady")
 	}
 
 	ev, err := events.Append(t.Context(), app.Store, events.ContactRemoved("peer-h2c", "conv-h2c"), time.Now().UnixMilli())
@@ -398,6 +410,72 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 
 	cancel()
 	<-errCh
+}
+
+func TestSubscribeEventsRevokedImmediatelyOnLogout(t *testing.T) {
+	t.Parallel()
+
+	app, err := server.NewApp(t.Context(), server.AppConfig{
+		DataDir:   t.TempDir(),
+		PublicURL: "https://alice.example.com",
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	pl, _ := newPipeHTTPServer(t, app.Handler())
+	h2cClient := newH2CClient(pl.DialContext)
+	transport := connecthttp.NewTransport(h2cClient, "http://wicket.local")
+	clientAPI := wicketv1connect.NewClientServiceClient(connect.NewClient(transport))
+	authAPI := wicketv1connect.NewAuthServiceClient(connect.NewClient(transport))
+
+	const sessionToken = "logout-stream-token"
+	insertTestSession(t, app.Store, sessionToken)
+
+	streamCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	callCtx, callInfo := connect.NewClientContext(streamCtx)
+	callInfo.RequestHeader().Set("Cookie", "wicket_session="+sessionToken)
+	stream, err := clientAPI.SubscribeEvents(callCtx, &wicketv1.SubscribeEventsRequest{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	ready, err := stream.Receive()
+	if err != nil {
+		t.Fatalf("expected StreamReady, got err: %v", err)
+	}
+	if ready.GetStreamReady() == nil {
+		t.Fatalf("expected StreamReady frame, got %v", ready)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			if _, recvErr := stream.Receive(); recvErr != nil {
+				errCh <- recvErr
+				return
+			}
+		}
+	}()
+
+	logoutCtx, logoutInfo := connect.NewClientContext(t.Context())
+	logoutInfo.RequestHeader().Set("Cookie", "wicket_session="+sessionToken)
+	if _, err := authAPI.Logout(logoutCtx, &wicketv1.LogoutRequest{}); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("expected Unauthenticated after Logout, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not terminate immediately after Logout")
+	}
 }
 
 func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {

@@ -135,7 +135,7 @@ Not relevant: uses existing Go stdlib, Connect, Protobuf, React 19, and TanStack
 - Repo rules (`AGENTS.md`): "Strict linting", "Codegen", and "Commit-per-step workflow" (independent commits on the feature branch rather than separate MRs/PRs; `(MR)` tags kept for delta-plan format compatibility).
 
 ## Steps
-- [ ] 1. Add `StreamReady` to `SubscribeEventsResponse` (`make gen`), emit it immediately after `SendHeaders()`, add `NotifySessionChange()` on `events.Broker` wired into all 6 session-deletion paths in `auth.Service`, and update/add Go tests (MR)
+- [x] 1. Add `StreamReady` to `SubscribeEventsResponse` (`make gen`), emit it immediately after `SendHeaders()`, add `NotifySessionChange()` on `events.Broker` wired into all 6 session-deletion paths in `auth.Service`, and update/add Go tests (MR)
   - Done when: Go unit and integration tests (including existing stream tests in `internal/events/broker_test.go` and `internal/server/server_test.go`) verify `StreamReady` emits immediately with the resolved cursor and `SubscribeEvents` terminates immediately on session revocation without waiting 30 seconds (story 3).
   - Checks: `make gen && make lint && make test && make test-e2e`
 - [ ] 2. Update `useEventStream` to return `EventStreamStatus` (initializing to `"offline"` if `navigator.onLine === false`), advance `afterEventId` and run deferred resync on `StreamReady`, add equal-jitter backoff with per-sleep `AbortSignal` for `online`/`visibilitychange`, wire status into `AppShell` and `ChatsPage` (updating `createMockClients()` as needed), call `auth.getAuthStatus({})` directly in `handleUnauthenticated` to keep `<AuthenticatedApp>` mounted on transient errors, update `docs/deltas/roadmap.md`, and delete this plan (MR)

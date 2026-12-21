@@ -21,9 +21,9 @@ const (
 type sessionCheckKey struct{}
 
 // WithSessionCheck returns a context that carries check. SubscribeEvents calls
-// check every 30 s and ends the stream with the error that check returns.
-// This polling keeps session IDs out of the Broker; the cost is up to 30 s
-// before a deleted session's stream ends.
+// check immediately when Broker.NotifySessionChange wakes it and every 30 s as
+// a safety net for idle or absolute session expiry, ending the stream with the
+// error that check returns.
 func WithSessionCheck(ctx context.Context, check func(context.Context) error) context.Context {
 	return context.WithValue(ctx, sessionCheckKey{}, check)
 }
@@ -70,6 +70,17 @@ func (s *Service) SubscribeEvents(
 	notifyCh, unsubscribe := s.broker.Subscribe()
 	defer unsubscribe()
 
+	// Subscribe to session changes before SendHeaders so a revocation right
+	// after open is never missed.
+	var recheck <-chan time.Time
+	var sessionChangeCh <-chan struct{}
+	check, hasCheck := ctx.Value(sessionCheckKey{}).(func(context.Context) error)
+	if hasCheck {
+		var unsubSession func()
+		sessionChangeCh, unsubSession = s.broker.SubscribeSessionChange()
+		defer unsubSession()
+	}
+
 	bounds, err := s.store.Reader().GetEventBounds(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -91,14 +102,26 @@ func (s *Service) SubscribeEvents(
 		cursor = afterID
 	}
 
-	// Flush HTTP response headers so clients and reverse proxies do not block
-	// waiting for the first live event.
+	if hasCheck {
+		if err := check(ctx); err != nil {
+			return nilIfCanceled(ctx, err)
+		}
+	}
+
+	// Flush HTTP response headers and announce StreamReady so clients and
+	// reverse proxies do not block waiting for the first live event.
 	if err := stream.SendHeaders(); err != nil {
 		return err
 	}
+	if err := stream.Send(&wicketv1.SubscribeEventsResponse{
+		EventId: 0,
+		Event: &wicketv1.SubscribeEventsResponse_StreamReady{
+			StreamReady: &wicketv1.StreamReady{Cursor: cursor},
+		},
+	}); err != nil {
+		return err
+	}
 
-	var recheck <-chan time.Time
-	check, hasCheck := ctx.Value(sessionCheckKey{}).(func(context.Context) error)
 	if hasCheck {
 		ticker := time.NewTicker(s.recheckTick)
 		defer ticker.Stop()
@@ -106,6 +129,16 @@ func (s *Service) SubscribeEvents(
 	}
 
 	for {
+		if sessionChangeCh != nil {
+			select {
+			case <-sessionChangeCh:
+				if err := check(ctx); err != nil {
+					return nilIfCanceled(ctx, err)
+				}
+			default:
+			}
+		}
+
 		var drainErr error
 		cursor, drainErr = s.drainEvents(ctx, cursor, stream)
 		if drainErr != nil {
@@ -124,12 +157,13 @@ func (s *Service) SubscribeEvents(
 				return nil
 			case <-notifyCh:
 				break wait
+			case <-sessionChangeCh:
+				if err := check(ctx); err != nil {
+					return nilIfCanceled(ctx, err)
+				}
 			case <-recheck:
 				if err := check(ctx); err != nil {
-					if ctx.Err() != nil {
-						return nil
-					}
-					return err
+					return nilIfCanceled(ctx, err)
 				}
 			}
 		}
@@ -191,6 +225,13 @@ func (s *Service) drainEvents(
 			return cursor, nil
 		}
 	}
+}
+
+func nilIfCanceled(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	return nil
 }
 
 func isCursorPrunedOrStale(afterID int64, bounds sqlcgen.GetEventBoundsRow) bool {

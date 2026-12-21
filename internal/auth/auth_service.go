@@ -273,6 +273,9 @@ func (s *Service) FinishSetup(
 		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
+	if entry.isRecovery {
+		s.notifySessionChange()
+	}
 	s.setSessionCookie(responseHeader(ctx), sessionToken, expiresAt)
 	return &wicketv1.FinishSetupResponse{
 		DisplayName: finalDisplayName,
@@ -369,9 +372,11 @@ func (s *Service) FinishLogin(
 	expiresAt := now.Add(s.cfg.SessionTTL)
 	expiresAtMs := expiresAt.UnixMilli()
 
+	oldToken, hasOldSession := s.extractSessionToken(requestHeader(ctx))
+
 	var displayName string
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		if oldToken, ok := s.extractSessionToken(requestHeader(ctx)); ok {
+		if hasOldSession {
 			if delErr := q.DeleteSessionByTokenHash(ctx, hashToken(oldToken)); delErr != nil {
 				return fmt.Errorf("delete old session: %w", delErr)
 			}
@@ -416,6 +421,9 @@ func (s *Service) FinishLogin(
 		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
+	if hasOldSession {
+		s.notifySessionChange()
+	}
 	s.setSessionCookie(responseHeader(ctx), sessionToken, expiresAt)
 	return &wicketv1.FinishLoginResponse{
 		DisplayName: displayName,
@@ -432,6 +440,7 @@ func (s *Service) Logout(
 		if err := s.store.Writer().DeleteSessionByTokenHash(ctx, hashToken(token)); err != nil {
 			return nil, connect.Errorf(connect.CodeInternal, "delete session: %v", err).WithCause(err)
 		}
+		s.notifySessionChange()
 	}
 
 	s.clearSessionCookie(responseHeader(ctx))

@@ -161,9 +161,10 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	}
 
 	authSvc, err := auth.NewService(st, auth.Config{
-		PublicURL: publicURL,
-		Now:       nowFn,
-		Logger:    logger,
+		PublicURL:             publicURL,
+		SessionChangeNotifier: broker.NotifySessionChange,
+		Now:                   nowFn,
+		Logger:                logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize auth service: %w", err)

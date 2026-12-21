@@ -212,6 +212,7 @@ func (s *Service) FinishAddPasskey(
 		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
+	s.notifySessionChange()
 	return &wicketv1.FinishAddPasskeyResponse{
 		Passkey: passkeyToProto(row),
 	}, nil
@@ -268,6 +269,7 @@ func (s *Service) DeletePasskey(
 		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
+	s.notifySessionChange()
 	return &wicketv1.DeletePasskeyResponse{}, nil
 }
 
@@ -283,6 +285,7 @@ func (s *Service) SignOutEverywhere(
 	if err = s.store.Writer().DeleteOtherSessions(ctx, sessionID); err != nil {
 		return nil, connect.Errorf(connect.CodeInternal, "delete other sessions: %v", err).WithCause(err)
 	}
+	s.notifySessionChange()
 	return &wicketv1.SignOutEverywhereResponse{}, nil
 }
 
