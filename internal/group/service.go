@@ -22,6 +22,7 @@ import (
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -61,6 +62,11 @@ type Config struct {
 	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
 	PeerKeyLimiter *edge.Limiter
 
+	// PeerAuth optionally overrides the inbound peer authentication boundary.
+	// When nil, NewService constructs one from Coder, ControlOutbox,
+	// PeerKeyLimiter, IsOwnAudience, and Now.
+	PeerAuth *peertransport.Authenticator
+
 	// GroupEventLimiter optionally rate-limits group events by (group_id, actor_key_id).
 	GroupEventLimiter *edge.Limiter
 
@@ -83,7 +89,7 @@ type Service struct {
 	coder             *peercrypto.EnvelopeCoder
 	peerClient        *peerclient.Client
 	controlOutbox     *controloutbox.Worker
-	peerKeyLimiter    *edge.Limiter
+	peerAuth          *peertransport.Authenticator
 	groupEventLimiter *edge.Limiter
 	isOwnAudience     func(string) bool
 	now               func() time.Time
@@ -132,6 +138,28 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		pc = peerclient.New(peerclient.Config{})
 	}
 
+	peerAuth := cfg.PeerAuth
+	if peerAuth == nil {
+		var promoter peertransport.PendingPeerPromoter
+		if cfg.ControlOutbox != nil {
+			promoter = cfg.ControlOutbox
+		}
+		peerAuth, err = peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+			Store:          st,
+			Coder:          coder,
+			PeerKeyLimiter: cfg.PeerKeyLimiter,
+			Promoter:       promoter,
+			IsOwnAudience:  cfg.IsOwnAudience,
+			Now:            nowFn,
+			IsPermanentPromotionError: func(err error) bool {
+				return errors.Is(err, controloutbox.ErrPermanent)
+			},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialize peer authenticator: %w", err)
+		}
+	}
+
 	s := &Service{
 		store:             st,
 		publicURL:         publicURL,
@@ -140,7 +168,7 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		coder:             coder,
 		peerClient:        pc,
 		controlOutbox:     cfg.ControlOutbox,
-		peerKeyLimiter:    cfg.PeerKeyLimiter,
+		peerAuth:          peerAuth,
 		groupEventLimiter: cfg.GroupEventLimiter,
 		isOwnAudience:     cfg.IsOwnAudience,
 		now:               nowFn,
@@ -257,14 +285,14 @@ func (s *Service) CreateGroup(
 			if p.IsContact == 0 {
 				return connect.Errorf(connect.CodeFailedPrecondition, "peer %q is not a verified 1-on-1 contact", contactID)
 			}
-			keys, keysErr := q.ListPeerKeysByPeerID(ctx, p.ID)
+			key, keysErr := peertransport.ResolveActivePeerKey(ctx, q, p.ID)
 			if keysErr != nil {
-				return fmt.Errorf("list keys for contact %q: %w", contactID, keysErr)
+				if errors.Is(keysErr, sql.ErrNoRows) {
+					return connect.Errorf(connect.CodeFailedPrecondition, "contact %q has no verified signing key", contactID)
+				}
+				return fmt.Errorf("resolve active key for contact %q: %w", contactID, keysErr)
 			}
-			if len(keys) == 0 {
-				return connect.Errorf(connect.CodeFailedPrecondition, "contact %q has no verified signing key", contactID)
-			}
-			targets = append(targets, contactTarget{peer: p, key: keys[len(keys)-1]})
+			targets = append(targets, contactTarget{peer: p, key: key})
 		}
 
 		conv, insErr := q.InsertGroupConversation(ctx, sqlcgen.InsertGroupConversationParams{
@@ -543,14 +571,13 @@ func (s *Service) InviteToGroup(
 		if targetPeer.IsContact == 0 {
 			return connect.NewError(connect.CodeFailedPrecondition, "only verified 1-on-1 contacts can be invited")
 		}
-		keys, keysErr := q.ListPeerKeysByPeerID(ctx, targetPeer.ID)
+		targetKey, keysErr := peertransport.ResolveActivePeerKey(ctx, q, targetPeer.ID)
 		if keysErr != nil {
-			return fmt.Errorf("list contact keys: %w", keysErr)
+			if errors.Is(keysErr, sql.ErrNoRows) {
+				return connect.NewError(connect.CodeFailedPrecondition, "contact has no verified signing key")
+			}
+			return fmt.Errorf("resolve active contact key: %w", keysErr)
 		}
-		if len(keys) == 0 {
-			return connect.NewError(connect.CodeFailedPrecondition, "contact has no verified signing key")
-		}
-		targetKey := keys[len(keys)-1]
 
 		members, memErr := q.ListGroupMembersWithDetails(ctx, conv.ID)
 		if memErr != nil {

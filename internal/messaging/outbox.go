@@ -20,6 +20,7 @@ import (
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -409,17 +410,16 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
 	defer cancel()
 
-	peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, row.PeerID)
+	peerKey, keysErr := peertransport.ResolveActivePeerKey(parentCtx, w.store.Reader(), row.PeerID)
 	if keysErr != nil {
+		if errors.Is(keysErr, sql.ErrNoRows) {
+			return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
+		}
 		if parentCtx.Err() == nil {
-			w.logger.Error("outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", row.PeerID, "error", keysErr)
+			w.logger.Error("outbox: resolve active peer key failed", "outbox_id", row.ID, "peer_id", row.PeerID, "error", keysErr)
 		}
 		return false
 	}
-	if len(peerKeys) == 0 {
-		return w.markFailed(parentCtx, row, msg, conv, "contact has no pinned signing key")
-	}
-	peerKey := peerKeys[len(peerKeys)-1]
 
 	localKey, err := w.store.Reader().GetActiveServerKey(parentCtx)
 	if err != nil {

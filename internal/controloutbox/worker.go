@@ -23,6 +23,7 @@ import (
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -1082,17 +1083,17 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 	}
 
 	if handler.RequiresPeerKey {
-		peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, peerRow.ID)
+		peerKey, keysErr := peertransport.ResolveActivePeerKey(parentCtx, w.store.Reader(), peerRow.ID)
 		if keysErr != nil {
+			if errors.Is(keysErr, sql.ErrNoRows) {
+				return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("peer has no verified signing key")))
+			}
 			if parentCtx.Err() == nil {
-				w.logger.Error("control_outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", peerRow.ID, "error", keysErr)
+				w.logger.Error("control_outbox: resolve active peer key failed", "outbox_id", row.ID, "peer_id", peerRow.ID, "error", keysErr)
 			}
 			return false
 		}
-		if len(peerKeys) == 0 {
-			return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("peer has no verified signing key")))
-		}
-		dc.PeerKey = peerKeys[len(peerKeys)-1]
+		dc.PeerKey = peerKey
 
 		localKey, keyErr := w.store.Reader().GetActiveServerKey(parentCtx)
 		if keyErr != nil {

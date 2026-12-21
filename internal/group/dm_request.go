@@ -17,7 +17,7 @@ import (
 	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/nameutil"
-	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -575,37 +575,16 @@ func (s *Service) RequestDirectMessage(
 	req *wicketv1.SignedEnvelope,
 ) (*wicketv1.SignedEnvelope, error) {
 	env := req
-	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
-	}
-	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, "DM request is for another server")
-	}
-
-	sender, err := s.resolveVerifiedPeerSender(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-
 	var dmReq wicketv1.RequestDirectMessageRequest
-	if verifyErr := s.coder.VerifyAndUnmarshal(
+	sender, err := s.peerAuth.Verify(
+		ctx,
 		env,
 		wicketv1connect.PeerServiceRequestDirectMessageProcedure,
-		peercrypto.DirectionRequest,
-		sender.publicKey,
+		peertransport.VerifyOptions{AllowPendingPromotion: true},
 		&dmReq,
-	); verifyErr != nil {
-		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed DM request payload")
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid DM request signature")
-	}
-
-	if sender.blocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	requestID := strings.TrimSpace(dmReq.GetRequestId())
@@ -828,7 +807,7 @@ func (s *Service) RequestDirectMessage(
 		RequestId:        requestID,
 		ReceivedAtUnixMs: receivedAtMs,
 	}
-	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceRequestDirectMessageProcedure, localKey, sender.baseURL, respMsg)
+	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceRequestDirectMessageProcedure, localKey, sender.BaseURL, respMsg)
 	if err != nil {
 		return nil, err
 	}
@@ -841,37 +820,16 @@ func (s *Service) RespondDirectMessage(
 	req *wicketv1.SignedEnvelope,
 ) (*wicketv1.SignedEnvelope, error) {
 	env := req
-	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
-	}
-	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, "DM response is for another server")
-	}
-
-	sender, err := s.resolveVerifiedPeerSender(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-
 	var respReq wicketv1.RespondDirectMessageRequest
-	if verifyErr := s.coder.VerifyAndUnmarshal(
+	sender, err := s.peerAuth.Verify(
+		ctx,
 		env,
 		wicketv1connect.PeerServiceRespondDirectMessageProcedure,
-		peercrypto.DirectionRequest,
-		sender.publicKey,
+		peertransport.VerifyOptions{AllowPendingPromotion: true},
 		&respReq,
-	); verifyErr != nil {
-		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed DM response payload")
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid DM response signature")
-	}
-
-	if sender.blocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	requestID := strings.TrimSpace(respReq.GetRequestId())
@@ -1014,76 +972,11 @@ func (s *Service) RespondDirectMessage(
 		RequestId:        requestID,
 		ReceivedAtUnixMs: nowMs,
 	}
-	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceRespondDirectMessageProcedure, localKey, sender.baseURL, respMsg)
+	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceRespondDirectMessageProcedure, localKey, sender.BaseURL, respMsg)
 	if err != nil {
 		return nil, err
 	}
 	return signedResp, nil
-}
-
-type verifiedPeerSender struct {
-	suiteID   string
-	publicKey []byte
-	baseURL   string
-	blocked   bool
-}
-
-func (s *Service) resolveVerifiedPeerSender(ctx context.Context, env *wicketv1.SignedEnvelope) (verifiedPeerSender, error) {
-	var sender verifiedPeerSender
-
-	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-	switch {
-	case err == nil:
-		sender = verifiedPeerSender{
-			suiteID:   peerKey.SuiteID,
-			publicKey: peerKey.PublicKey,
-			baseURL:   peerKey.BaseUrl,
-			blocked:   peerKey.IsBlocked != 0,
-		}
-
-	case errors.Is(err, sql.ErrNoRows):
-		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
-		switch {
-		case pendErr == nil:
-			promotedPeer, promotedKey, promErr := s.promotePendingPeerOnDemand(ctx, env.GetKeyId())
-			if promErr != nil {
-				return verifiedPeerSender{}, promErr
-			}
-			sender = verifiedPeerSender{
-				suiteID:   promotedKey.SuiteID,
-				publicKey: promotedKey.PublicKey,
-				baseURL:   promotedPeer.BaseUrl,
-				blocked:   promotedPeer.IsBlocked != 0,
-			}
-		case errors.Is(pendErr, sql.ErrNoRows):
-			// Re-check peer_keys once in case a concurrent promotion completed
-			// between the two reader queries.
-			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-			switch {
-			case recheckErr == nil:
-				sender = verifiedPeerSender{
-					suiteID:   recheckKey.SuiteID,
-					publicKey: recheckKey.PublicKey,
-					baseURL:   recheckKey.BaseUrl,
-					blocked:   recheckKey.IsBlocked != 0,
-				}
-			case errors.Is(recheckErr, sql.ErrNoRows):
-				return verifiedPeerSender{}, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
-			default:
-				return verifiedPeerSender{}, connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr)
-			}
-		default:
-			return verifiedPeerSender{}, connect.Errorf(connect.CodeInternal, "lookup pending sender peer: %v", pendErr).WithCause(pendErr)
-		}
-
-	default:
-		return verifiedPeerSender{}, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
-	}
-
-	if sender.suiteID != env.GetSuiteId() {
-		return verifiedPeerSender{}, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-	}
-	return sender, nil
 }
 
 func (s *Service) deliverRequestDirectMessageTask(ctx context.Context, dc controloutbox.DeliveryContext) error {
@@ -1228,12 +1121,12 @@ func promotePeerAndEnsureDMTx(
 	peerRow sqlcgen.Peer,
 	nowMs int64,
 ) (*wicketv1.Contact, string, error) {
-	keys, err := q.ListPeerKeysByPeerID(ctx, peerRow.ID)
+	activeKey, err := peertransport.ResolveActivePeerKey(ctx, q, peerRow.ID)
 	if err != nil {
-		return nil, "", fmt.Errorf("list peer keys: %w", err)
-	}
-	if len(keys) == 0 {
-		return nil, "", connect.NewError(connect.CodeFailedPrecondition, "peer has no verified signing key")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, "", connect.NewError(connect.CodeFailedPrecondition, "peer has no verified signing key")
+		}
+		return nil, "", fmt.Errorf("resolve active peer key: %w", err)
 	}
 
 	if peerRow.IsContact == 0 {
@@ -1272,7 +1165,7 @@ func promotePeerAndEnsureDMTx(
 		Id:              peerRow.PublicID,
 		DisplayName:     peerRow.DisplayName,
 		BaseUrl:         peerRow.BaseUrl,
-		KeyId:           keys[len(keys)-1].KeyID,
+		KeyId:           activeKey.KeyID,
 		ConversationId:  conv.PublicID,
 		CreatedAtUnixMs: peerRow.CreatedAt,
 	}

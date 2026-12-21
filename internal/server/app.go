@@ -29,6 +29,7 @@ import (
 	"github.com/wicketorg/wicket/internal/peer"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/web"
 )
@@ -192,6 +193,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	)
 
 	peerKeyLimiter := edge.NewLimiter(peerKeyRate, peerKeyBurst)
+	preDialLimiter := edge.NewLimiter(preDialRate, preDialBurst)
 	groupEventLimiter := edge.NewLimiter(groupEventRate, groupEventBurst)
 
 	peerSvc, err := peer.NewService(st, peer.Config{
@@ -262,14 +264,28 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		return nil, fmt.Errorf("initialize outbox worker: %w", err)
 	}
 
+	peerAuth, err := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		PeerKeyLimiter: peerKeyLimiter,
+		PreDialLimiter: preDialLimiter,
+		Promoter:       controlOutboxWorker,
+		IsOwnAudience:  peerSvc.IsOwnAudience,
+		Now:            nowFn,
+		IsPermanentPromotionError: func(err error) bool {
+			return errors.Is(err, controloutbox.ErrPermanent)
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize peer authenticator: %w", err)
+	}
+
 	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Registry:        registry,
-		Coder:           coder,
-		Waker:           outboxWorker,
-		PeerKeyVerifier: controlOutboxWorker,
-		PeerKeyLimiter:  peerKeyLimiter,
-		IsOwnAudience:   peerSvc.IsOwnAudience,
-		Now:             nowFn,
+		Registry: registry,
+		Coder:    coder,
+		Waker:    outboxWorker,
+		PeerAuth: peerAuth,
+		Now:      nowFn,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize messaging service: %w", err)
@@ -281,7 +297,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		Coder:             coder,
 		PeerClient:        pc,
 		ControlOutbox:     controlOutboxWorker,
-		PeerKeyLimiter:    peerKeyLimiter,
+		PeerAuth:          peerAuth,
 		GroupEventLimiter: groupEventLimiter,
 		IsOwnAudience:     peerSvc.IsOwnAudience,
 		Now:               nowFn,
@@ -463,6 +479,8 @@ const (
 	peerBurst       = 30
 	peerKeyRate     = 30 // per minute per verified sender key_id
 	peerKeyBurst    = 15
+	preDialRate     = 10 // per minute per unverified key_id before outbound GetServerKey
+	preDialBurst    = 5
 	groupEventRate  = 10 // per minute per (group_id, actor_key_id)
 	groupEventBurst = 5
 	authMaxBody     = 64 << 10
