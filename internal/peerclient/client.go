@@ -161,6 +161,11 @@ func (c *Client) HTTPClient() *http.Client {
 	return c.httpClient
 }
 
+// CloseIdleConnections closes any idle connections held by the underlying transport.
+func (c *Client) CloseIdleConnections() {
+	c.httpClient.CloseIdleConnections()
+}
+
 // PeerServiceClient creates a Connect PeerServiceClient targeting baseURL.
 // baseURL must be a valid https:// origin without path, query, fragment, or userinfo.
 func (c *Client) PeerServiceClient(baseURL string, opts ...connecthttp.Option) (wicketv1connect.PeerServiceClient, error) {
@@ -334,6 +339,12 @@ func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 		remaining: rt.maxResponseBytes,
 	}
 	return resp, nil
+}
+
+func (rt *peerRoundTripper) CloseIdleConnections() {
+	if tr, ok := rt.base.(interface{ CloseIdleConnections() }); ok {
+		tr.CloseIdleConnections()
+	}
 }
 
 type cappedReadCloser struct {

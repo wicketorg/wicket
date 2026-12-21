@@ -98,15 +98,18 @@ type App struct {
 	BootstrapToken          string
 	BootstrapTokenGenerated bool
 
-	handler   http.Handler
-	pruneCfg  store.PruneConfig
-	logger    *slog.Logger
-	bgMu      sync.Mutex
-	bgCancel  context.CancelFunc
-	bgWG      sync.WaitGroup
-	bgStarted bool
-	bgStopped bool
-	closeOnce func() error
+	handler    http.Handler
+	peerClient *peerclient.Client
+	pruneCfg   store.PruneConfig
+	logger     *slog.Logger
+	bgMu       sync.Mutex
+	bgCancel   context.CancelFunc
+	bgWG       sync.WaitGroup
+	bgStarted  bool
+	bgStopped  bool
+	bgTimedOut bool
+	bgWaitDone chan struct{}
+	closeOnce  func() error
 }
 
 // NewApp initializes the SQLite store, server signing keys, bootstrap/recovery
@@ -321,14 +324,12 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		PublicURL:               publicURL,
 		BootstrapToken:          bootstrapToken,
 		BootstrapTokenGenerated: generated,
+		peerClient:              pc,
 		pruneCfg:                pruneCfg,
 		logger:                  logger,
 	}
 	a.handler = buildHTTPHandler(a, staticFS, cfg.ClientIPHeader, cfg.TrustedProxies)
-	a.closeOnce = sync.OnceValue(func() error {
-		a.StopBackground()
-		return a.Store.Close()
-	})
+	a.closeOnce = sync.OnceValue(a.close)
 
 	return a, nil
 }
@@ -363,9 +364,9 @@ func (a *App) StartBackground(ctx context.Context) {
 	})
 }
 
-// StopBackground cancels background workers and signals active event streams to
-// exit without closing the SQLite store yet (used during graceful HTTP drain).
-func (a *App) StopBackground() {
+// SignalBackgroundStop immediately cancels background workers and closes the
+// event broker so active event streams exit. SignalBackgroundStop is idempotent.
+func (a *App) SignalBackgroundStop() {
 	a.bgMu.Lock()
 	a.bgStopped = true
 	cancel := a.bgCancel
@@ -375,13 +376,74 @@ func (a *App) StopBackground() {
 		cancel()
 	}
 	a.Broker.Close()
-	a.bgWG.Wait()
 }
 
-// Close stops background workers, terminates active event streams, and closes
-// the SQLite store. Close is idempotent.
+// WaitBackground waits for background workers to exit or returns ctx.Err() if
+// ctx expires first. If WaitBackground times out, Close skips waiting again.
+func (a *App) WaitBackground(ctx context.Context) error {
+	a.bgMu.Lock()
+	if !a.bgStarted {
+		a.bgMu.Unlock()
+		return nil
+	}
+	if a.bgWaitDone == nil {
+		done := make(chan struct{})
+		a.bgWaitDone = done
+		go func() {
+			a.bgWG.Wait()
+			close(done)
+		}()
+	}
+	done := a.bgWaitDone
+	a.bgMu.Unlock()
+
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		a.bgMu.Lock()
+		a.bgTimedOut = true
+		a.bgMu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// StopBackground signals background workers and active event streams to stop
+// and waits up to defaultShutdownTimeout for workers to exit without closing
+// the SQLite store.
+func (a *App) StopBackground() {
+	a.SignalBackgroundStop()
+	ctx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	defer cancel()
+	_ = a.WaitBackground(ctx)
+}
+
+// Close stops background workers, terminates active event streams, closes idle
+// peer connections, and closes the SQLite store. Close is idempotent.
 func (a *App) Close() error {
 	return a.closeOnce()
+}
+
+func (a *App) close() error {
+	a.SignalBackgroundStop()
+	a.bgMu.Lock()
+	timedOut := a.bgTimedOut
+	a.bgMu.Unlock()
+	if !timedOut {
+		waitCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+		_ = a.WaitBackground(waitCtx)
+		cancel()
+	}
+	if a.peerClient != nil {
+		a.peerClient.CloseIdleConnections()
+	}
+	return a.Store.Close()
 }
 
 func resolveStaticFS(override fs.FS) fs.FS {

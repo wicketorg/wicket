@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -319,23 +320,26 @@ func serveSingleListener(ctx context.Context, app *App, cfg ServeConfig, opts CL
 	}()
 
 	var serveErr error
+	serverExited := false
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:
+		serverExited = true
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr = fmt.Errorf("http server error: %w", err)
 		}
-		return serveErr
 	}
 
-	app.StopBackground()
+	var shutdownHTTP func(context.Context) error
+	if !serverExited {
+		shutdownHTTP = srv.Shutdown
+	}
+	shutdownErr := shutdownGracefully(ctx, app, opts, shutdownHTTP)
 
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opts.ShutdownTimeout)
-	defer cancel()
-	shutdownErr := srv.Shutdown(shutdownCtx)
-
-	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
-		serveErr = fmt.Errorf("http server error: %w", err)
+	if !serverExited {
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr = fmt.Errorf("http server error: %w", err)
+		}
 	}
 	return errors.Join(serveErr, shutdownErr)
 }
@@ -397,14 +401,18 @@ func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) 
 		}
 	}
 
-	app.StopBackground()
-
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opts.ShutdownTimeout)
-	defer cancel()
-	shutdownErr := errors.Join(
-		httpSrv.Shutdown(shutdownCtx),
-		httpsSrv.Shutdown(shutdownCtx),
-	)
+	shutdownErr := shutdownGracefully(ctx, app, opts, func(shutdownCtx context.Context) error {
+		var httpShutdownErr, httpsShutdownErr error
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			httpShutdownErr = httpSrv.Shutdown(shutdownCtx)
+		})
+		wg.Go(func() {
+			httpsShutdownErr = httpsSrv.Shutdown(shutdownCtx)
+		})
+		wg.Wait()
+		return errors.Join(httpShutdownErr, httpsShutdownErr)
+	})
 
 	var serveErr error
 	if firstErr != nil {
@@ -416,6 +424,36 @@ func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) 
 		}
 	}
 	return errors.Join(serveErr, shutdownErr)
+}
+
+func shutdownGracefully(ctx context.Context, app *App, opts CLIOptions, shutdownHTTP func(context.Context) error) error {
+	app.SignalBackgroundStop()
+
+	timeout := opts.ShutdownTimeout
+	if timeout <= 0 {
+		timeout = defaultShutdownTimeout
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+
+	var httpErr, bgErr error
+	var wg sync.WaitGroup
+	if shutdownHTTP != nil {
+		wg.Go(func() {
+			httpErr = shutdownHTTP(shutdownCtx)
+		})
+	}
+	wg.Go(func() {
+		bgErr = app.WaitBackground(shutdownCtx)
+	})
+	wg.Wait()
+
+	if bgErr != nil {
+		logger := cmp.Or(opts.Logger, slog.Default())
+		logger.Error("background workers did not exit before shutdown timeout", "err", bgErr)
+		bgErr = fmt.Errorf("wait background workers: %w", bgErr)
+	}
+	return errors.Join(httpErr, bgErr)
 }
 
 func newHTTPServer(addr string, handler http.Handler, enableH2C bool) *http.Server {

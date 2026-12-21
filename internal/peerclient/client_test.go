@@ -610,3 +610,52 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+type closeIdleTrackingTransport struct {
+	closed atomic.Int32
+}
+
+func (t *closeIdleTrackingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("ok")),
+	}, nil
+}
+
+func (t *closeIdleTrackingTransport) CloseIdleConnections() {
+	t.closed.Add(1)
+}
+
+func TestCloseIdleConnections(t *testing.T) {
+	t.Parallel()
+
+	t.Run("forwards_to_transport_implementing_CloseIdleConnections", func(t *testing.T) {
+		t.Parallel()
+		tr := &closeIdleTrackingTransport{}
+		client := peerclient.New(peerclient.Config{Transport: tr})
+		client.CloseIdleConnections()
+		if got := tr.closed.Load(); got != 1 {
+			t.Fatalf("CloseIdleConnections called %d times via Client, want 1", got)
+		}
+		client.HTTPClient().CloseIdleConnections()
+		if got := tr.closed.Load(); got != 2 {
+			t.Fatalf("CloseIdleConnections called %d times via HTTPClient, want 2", got)
+		}
+	})
+
+	t.Run("custom_transport_without_CloseIdleConnections_is_safe", func(t *testing.T) {
+		t.Parallel()
+		client := peerclient.New(peerclient.Config{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+			}),
+		})
+		client.CloseIdleConnections()
+	})
+
+	t.Run("default_transport_is_safe", func(t *testing.T) {
+		t.Parallel()
+		client := peerclient.New(peerclient.Config{})
+		client.CloseIdleConnections()
+	})
+}
