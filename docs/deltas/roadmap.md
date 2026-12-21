@@ -8,7 +8,7 @@ Ordered sequence of architectural delta plans derived from [ARCHITECTURE.md](../
 | --- | --- | --- | --- | --- |
 | 1 | [edge-hardening-and-shutdown.md](edge-hardening-and-shutdown.md) | active | Bound `edge.Limiter` memory, optional trusted-proxy CIDR for `ClientIPHeader`, bounded `StopBackground` and HTTP drain ordering. | None. Zero protocol changes. |
 | 2 | [peer-transport-boundary.md](peer-transport-boundary.md) | active | Consolidate inbound peer auth (`PeerAuthenticator`), peer key selection, and shared outbox delivery engine; remove `peer`/`controloutbox` circular wiring. | None. Prerequisite for `key-rotation.md`, `domain-migration.md`, and `file-attachments.md`. |
-| 3 | `event-stream-resilience.md` | planned (grilling) | Stream connection state and ready/heartbeat frame, backoff jitter + `online`/`visibilitychange` reconnect, immediate logout stream drop, event-consumer hook for push. | Independent of #2; can run in parallel. |
+| 3 | [event-stream-resilience.md](event-stream-resilience.md) | active | Stream connection state and `StreamReady` frame, backoff jitter + `online`/`visibilitychange` reconnect, immediate logout stream drop, transient-error resilience. | Independent of #2; can run in parallel. |
 | 4 | [group-sync.md](group-sync.md) | draft (existing) | Fold in non-admin snapshot compaction, `group_consumed_invites` expiry/pruning, and moving PQ signing/pruning out of `WithTx` alongside `SyncGroupEvents`. | Benefits from #2 (`peer-transport-boundary.md`). |
 | 5 | [file-attachments.md](file-attachments.md) | draft (existing) | Fold in per-procedure `ReadDeadline`/body-size policies and message content-type registry alongside attachment transfer and storage. | Benefits from #2 and #3. |
 
