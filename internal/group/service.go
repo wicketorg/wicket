@@ -151,9 +151,6 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 			Promoter:       promoter,
 			IsOwnAudience:  cfg.IsOwnAudience,
 			Now:            nowFn,
-			IsPermanentPromotionError: func(err error) bool {
-				return errors.Is(err, controloutbox.ErrPermanent)
-			},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("initialize peer authenticator: %w", err)

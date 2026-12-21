@@ -3,17 +3,11 @@ package messaging
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
-	"sync"
 	"time"
-
-	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
@@ -27,27 +21,26 @@ import (
 
 const (
 	// DefaultMaxWorkers bounds concurrent outbound message deliveries.
-	DefaultMaxWorkers = 8
+	DefaultMaxWorkers = peertransport.DefaultMaxWorkers
 
 	// DefaultDeliveryTimeout bounds each individual PeerService.DeliverMessage RPC.
 	DefaultDeliveryTimeout = 10 * time.Second
 
 	// DefaultBaseBackoff is the initial retry delay after a transient failure.
-	DefaultBaseBackoff = 2 * time.Second
+	DefaultBaseBackoff = peertransport.DefaultBaseBackoff
 
 	// DefaultMaxBackoff caps the exponential retry delay.
-	DefaultMaxBackoff = 15 * time.Minute
+	DefaultMaxBackoff = peertransport.DefaultMaxBackoff
 
 	// DefaultMaxRetryWindow is the maximum time window over which transient
 	// failures are retried before marking a message failed.
 	DefaultMaxRetryWindow = 24 * time.Hour
 
 	// DefaultPollInterval is the upper bound between idle outbox checks.
-	DefaultPollInterval = 5 * time.Second
+	DefaultPollInterval = peertransport.DefaultPollInterval
 
-	finalizeDBTimeout   = 5 * time.Second
-	maxInFlightPerPeer  = 2
-	maxBackoffShiftBits = 30
+	finalizeDBTimeout  = 5 * time.Second
+	maxInFlightPerPeer = peertransport.DefaultMaxInFlightPerPeer
 )
 
 // OutboxConfig configures OutboxWorker.
@@ -101,23 +94,12 @@ type OutboxWorker struct {
 	store           *store.Store
 	peerClient      *peerclient.Client
 	coder           *peercrypto.EnvelopeCoder
-	isOwnAudience   func(string) bool
+	isOwnAudience   peertransport.AudienceMatcher
 	logger          *slog.Logger
-	maxWorkers      int
 	deliveryTimeout time.Duration
-	baseBackoff     time.Duration
-	maxBackoff      time.Duration
 	maxRetryWindow  time.Duration
-	pollInterval    time.Duration
 	now             func() time.Time
-	backoffFn       func(attempt int64) time.Duration
-
-	wakeCh chan struct{}
-	doneCh chan struct{}
-
-	mu              sync.Mutex
-	inFlight        map[int64]struct{}
-	inFlightPerPeer map[int64]int
+	engine          *peertransport.DeliveryEngine[sqlcgen.Outbox]
 }
 
 // NewOutboxWorker constructs an OutboxWorker backed by st.
@@ -152,37 +134,14 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		pc = peerclient.New(peerclient.Config{})
 	}
 
-	maxWorkers := cfg.MaxWorkers
-	if maxWorkers <= 0 {
-		maxWorkers = DefaultMaxWorkers
-	}
-
 	deliveryTimeout := cfg.DeliveryTimeout
 	if deliveryTimeout <= 0 {
 		deliveryTimeout = DefaultDeliveryTimeout
 	}
 
-	baseBackoff := cfg.BaseBackoff
-	if baseBackoff <= 0 {
-		baseBackoff = DefaultBaseBackoff
-	}
-
-	maxBackoff := cfg.MaxBackoff
-	if maxBackoff <= 0 {
-		maxBackoff = DefaultMaxBackoff
-	}
-	if maxBackoff < baseBackoff {
-		maxBackoff = baseBackoff
-	}
-
 	maxRetryWindow := cfg.MaxRetryWindow
 	if maxRetryWindow <= 0 {
 		maxRetryWindow = DefaultMaxRetryWindow
-	}
-
-	pollInterval := cfg.PollInterval
-	if pollInterval <= 0 {
-		pollInterval = DefaultPollInterval
 	}
 
 	logger := cfg.Logger
@@ -196,145 +155,47 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		coder:           coder,
 		isOwnAudience:   cfg.IsOwnAudience,
 		logger:          logger,
-		maxWorkers:      maxWorkers,
 		deliveryTimeout: deliveryTimeout,
-		baseBackoff:     baseBackoff,
-		maxBackoff:      maxBackoff,
 		maxRetryWindow:  maxRetryWindow,
-		pollInterval:    pollInterval,
 		now:             nowFn,
-		wakeCh:          make(chan struct{}, 1),
-		doneCh:          make(chan struct{}, 1),
-		inFlight:        make(map[int64]struct{}, maxWorkers),
-		inFlightPerPeer: make(map[int64]int, maxWorkers),
 	}
-	if cfg.Backoff != nil {
-		w.backoffFn = cfg.Backoff
-	} else {
-		w.backoffFn = w.defaultBackoff
+	engine, err := peertransport.NewDeliveryEngine(peertransport.DeliveryEngineConfig[sqlcgen.Outbox]{
+		Name:               "outbox",
+		MaxWorkers:         cfg.MaxWorkers,
+		MaxInFlightPerPeer: maxInFlightPerPeer,
+		BaseBackoff:        cfg.BaseBackoff,
+		MaxBackoff:         cfg.MaxBackoff,
+		PollInterval:       cfg.PollInterval,
+		Now:                nowFn,
+		Backoff:            cfg.Backoff,
+		Logger:             logger,
+		ListDue: func(ctx context.Context, nowMs, perPeerLimit, rowLimit int64) ([]sqlcgen.Outbox, error) {
+			return st.ListDueOutboxFair(ctx, nowMs, perPeerLimit, rowLimit)
+		},
+		NextAttemptAt: func(ctx context.Context) (int64, bool) {
+			nextAttemptMs, lookupErr := st.Reader().GetNextOutboxAttemptAt(ctx)
+			return nextAttemptMs, lookupErr == nil
+		},
+		RowID:   func(row sqlcgen.Outbox) int64 { return row.ID },
+		PeerID:  func(row sqlcgen.Outbox) int64 { return row.PeerID },
+		Deliver: w.deliverOne,
+	})
+	if err != nil {
+		return nil, err
 	}
+	w.engine = engine
 	return w, nil
 }
 
 // Wake signals the worker loop to inspect the outbox immediately.
 func (w *OutboxWorker) Wake() {
-	select {
-	case w.wakeCh <- struct{}{}:
-	default:
-	}
+	w.engine.Wake()
 }
 
 // Run executes the outbox delivery loop until ctx is cancelled, then waits for
 // all in-flight deliveries to finish before returning.
 func (w *OutboxWorker) Run(ctx context.Context) {
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-
-		w.dispatchDue(ctx, &wg)
-
-		delay := w.nextSleepDelay(ctx)
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-w.wakeCh:
-			timer.Stop()
-		case <-w.doneCh:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
-func (w *OutboxWorker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
-	w.mu.Lock()
-	inFlightCount := len(w.inFlight)
-	w.mu.Unlock()
-
-	if inFlightCount >= w.maxWorkers {
-		return
-	}
-
-	limit := int64(w.maxWorkers + inFlightCount)
-	rows, err := w.store.Reader().ListDueOutboxFair(ctx, sqlcgen.ListDueOutboxFairParams{
-		NextAttemptAt: w.now().UnixMilli(),
-		PerPeerLimit:  maxInFlightPerPeer,
-		RowLimit:      limit,
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			w.logger.Error("outbox: list due rows failed", "error", err)
-		}
-		return
-	}
-
-	for _, row := range rows {
-		if ctx.Err() != nil {
-			return
-		}
-
-		w.mu.Lock()
-		if len(w.inFlight) >= w.maxWorkers {
-			w.mu.Unlock()
-			return
-		}
-		if _, busy := w.inFlight[row.ID]; busy {
-			w.mu.Unlock()
-			continue
-		}
-		if w.inFlightPerPeer[row.PeerID] >= maxInFlightPerPeer {
-			w.mu.Unlock()
-			continue
-		}
-		w.inFlight[row.ID] = struct{}{}
-		w.inFlightPerPeer[row.PeerID]++
-		w.mu.Unlock()
-
-		wg.Go(func() {
-			progressed := false
-			defer func() {
-				w.mu.Lock()
-				delete(w.inFlight, row.ID)
-				if w.inFlightPerPeer[row.PeerID] <= 1 {
-					delete(w.inFlightPerPeer, row.PeerID)
-				} else {
-					w.inFlightPerPeer[row.PeerID]--
-				}
-				w.mu.Unlock()
-				if progressed {
-					select {
-					case w.doneCh <- struct{}{}:
-					default:
-					}
-				}
-			}()
-			progressed = w.deliverOne(ctx, row)
-		})
-	}
-}
-
-func (w *OutboxWorker) nextSleepDelay(ctx context.Context) time.Duration {
-	nextAttemptMs, err := w.store.Reader().GetNextOutboxAttemptAt(ctx)
-	if err != nil {
-		return w.pollInterval
-	}
-
-	nowMs := w.now().UnixMilli()
-	diffMs := nextAttemptMs - nowMs
-	if diffMs <= 0 {
-		// Any due rows are either currently in-flight or waiting on worker slots.
-		// Wait for doneCh/wakeCh or pollInterval rather than busy-spinning.
-		return w.pollInterval
-	}
-
-	delay := time.Duration(diffMs) * time.Millisecond
-	return min(delay, w.pollInterval)
+	w.engine.Run(ctx)
 }
 
 func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox) bool {
@@ -465,104 +326,60 @@ func (w *OutboxWorker) sendSignedDelivery(
 	msg sqlcgen.Message,
 	conv sqlcgen.Conversation,
 ) (permanent bool, err error) {
-	var procedure string
-	var reqPayload proto.Message
+	var ackMessageID string
 	if conv.Kind == "group" {
-		procedure = wicketv1connect.PeerServiceDeliverGroupMessageProcedure
-		reqPayload = &wicketv1.DeliverGroupMessageRequest{
+		reqPayload := &wicketv1.DeliverGroupMessageRequest{
 			GroupId:      conv.PublicID,
 			MessageId:    msg.PublicID,
 			ContentType:  msg.ContentType,
 			Body:         msg.Body,
 			SentAtUnixMs: msg.CreatedAt,
 		}
+		var deliverResp wicketv1.DeliverGroupMessageResponse
+		err = peertransport.SignedPeerCall(
+			ctx,
+			w.peerClient,
+			w.coder,
+			w.isOwnAudience,
+			peerBaseURL,
+			peerKey,
+			localKey,
+			wicketv1connect.PeerServiceDeliverGroupMessageProcedure,
+			reqPayload,
+			&deliverResp,
+			func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+				return client.DeliverGroupMessage(ctx, env)
+			},
+		)
+		ackMessageID = deliverResp.GetMessageId()
 	} else {
-		procedure = wicketv1connect.PeerServiceDeliverMessageProcedure
-		reqPayload = &wicketv1.DeliverMessageRequest{
+		reqPayload := &wicketv1.DeliverMessageRequest{
 			MessageId:    msg.PublicID,
 			ContentType:  msg.ContentType,
 			Body:         msg.Body,
 			SentAtUnixMs: msg.CreatedAt,
 		}
-	}
-
-	signedReq, err := w.coder.SignMessage(
-		procedure,
-		peercrypto.DirectionRequest,
-		localKey.SuiteID,
-		localKey.KeyID,
-		localKey.PrivateKey,
-		peerBaseURL,
-		nil,
-		reqPayload,
-	)
-	if err != nil {
-		return true, fmt.Errorf("sign message request: %w", err)
-	}
-	reqHash, err := peercrypto.RequestHash(signedReq, procedure)
-	if err != nil {
-		return true, fmt.Errorf("hash message request: %w", err)
-	}
-
-	remoteClient, err := w.peerClient.PeerServiceClient(peerBaseURL)
-	if err != nil {
-		return peerclient.IsPermanentPeerError(err), fmt.Errorf("create peer client: %w", err)
-	}
-
-	var respEnv *wicketv1.SignedEnvelope
-	if conv.Kind == "group" {
-		respEnv, err = remoteClient.DeliverGroupMessage(ctx, signedReq)
-	} else {
-		respEnv, err = remoteClient.DeliverMessage(ctx, signedReq)
-	}
-	if err != nil {
-		return peerclient.IsPermanentPeerError(err), err
-	}
-
-	if respEnv == nil {
-		return true, fmt.Errorf("%w: peer returned empty signed response", peerclient.ErrInvalidResponse)
-	}
-	if respEnv.GetSuiteId() != peerKey.SuiteID ||
-		subtle.ConstantTimeCompare([]byte(respEnv.GetKeyId()), []byte(peerKey.KeyID)) != 1 {
-		return true, fmt.Errorf("%w: peer response key did not match pinned contact key", peerclient.ErrInvalidResponse)
-	}
-	if !w.isOwnAudience(respEnv.GetAudience()) || subtle.ConstantTimeCompare(respEnv.GetRequestHash(), reqHash) != 1 {
-		return true, fmt.Errorf("%w: peer response does not match the delivery request", peerclient.ErrInvalidResponse)
-	}
-
-	var ackMessageID string
-	if conv.Kind == "group" {
-		var deliverResp wicketv1.DeliverGroupMessageResponse
-		if err := w.coder.VerifyAndUnmarshal(
-			respEnv,
-			procedure,
-			peercrypto.DirectionResponse,
-			peerKey.PublicKey,
-			&deliverResp,
-		); err != nil {
-			if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
-				return false, fmt.Errorf("verify peer response timestamp: %w", err)
-			}
-			return true, fmt.Errorf("%w: verify peer response: %w", peerclient.ErrInvalidResponse, err)
-		}
-		ackMessageID = deliverResp.GetMessageId()
-	} else {
 		var deliverResp wicketv1.DeliverMessageResponse
-		if err := w.coder.VerifyAndUnmarshal(
-			respEnv,
-			procedure,
-			peercrypto.DirectionResponse,
-			peerKey.PublicKey,
+		err = peertransport.SignedPeerCall(
+			ctx,
+			w.peerClient,
+			w.coder,
+			w.isOwnAudience,
+			peerBaseURL,
+			peerKey,
+			localKey,
+			wicketv1connect.PeerServiceDeliverMessageProcedure,
+			reqPayload,
 			&deliverResp,
-		); err != nil {
-			if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
-				return false, fmt.Errorf("verify peer response timestamp: %w", err)
-			}
-			return true, fmt.Errorf("%w: verify peer response: %w", peerclient.ErrInvalidResponse, err)
-		}
+			func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+				return client.DeliverMessage(ctx, env)
+			},
+		)
 		ackMessageID = deliverResp.GetMessageId()
 	}
-
+	if err != nil {
+		return errors.Is(err, peertransport.ErrPermanent) || peerclient.IsPermanentPeerError(err), err
+	}
 	if ackMessageID != msg.PublicID {
 		return true, fmt.Errorf("%w: peer acknowledged unexpected message_id", peerclient.ErrInvalidResponse)
 	}
@@ -749,7 +566,7 @@ func (w *OutboxWorker) scheduleRetryOrFail(parentCtx context.Context, row sqlcge
 	nowMs := w.now().UnixMilli()
 	deadlineMs := row.CreatedAt + w.maxRetryWindow.Milliseconds()
 	nextAttempts := row.Attempts + 1
-	delay := max(w.backoffFn(nextAttempts), 0)
+	delay := max(w.engine.Backoff(nextAttempts), 0)
 	nextAttemptMs := nowMs + delay.Milliseconds()
 
 	if nowMs >= deadlineMs || nextAttemptMs > deadlineMs {
@@ -791,32 +608,4 @@ func (w *OutboxWorker) deleteOrphanOutbox(parentCtx context.Context, outboxID in
 		return false
 	}
 	return true
-}
-
-func (w *OutboxWorker) defaultBackoff(attempt int64) time.Duration {
-	if attempt < 1 {
-		attempt = 1
-	}
-	shift := min(attempt-1, maxBackoffShiftBits)
-
-	delay := w.baseBackoff
-	for range shift {
-		if delay >= w.maxBackoff/2 {
-			delay = w.maxBackoff
-			break
-		}
-		delay *= 2
-	}
-	delay = min(delay, w.maxBackoff)
-
-	// Equal jitter: [delay/2, delay) so retries spread out without exceeding maxBackoff.
-	half := delay / 2
-	if half <= 0 {
-		return delay
-	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(half)))
-	if err != nil {
-		return delay
-	}
-	return half + time.Duration(n.Int64())
 }

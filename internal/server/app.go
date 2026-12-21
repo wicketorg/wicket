@@ -195,19 +195,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	peerKeyLimiter := edge.NewLimiter(peerKeyRate, peerKeyBurst)
 	preDialLimiter := edge.NewLimiter(preDialRate, preDialBurst)
 	groupEventLimiter := edge.NewLimiter(groupEventRate, groupEventBurst)
-
-	peerSvc, err := peer.NewService(st, peer.Config{
-		PublicURL:      publicURL,
-		Registry:       registry,
-		Coder:          coder,
-		PeerClient:     pc,
-		PeerKeyLimiter: peerKeyLimiter,
-		Now:            nowFn,
-		Logger:         logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("initialize peer service: %w", err)
-	}
+	isOwnAudience := peertransport.NewAudienceMatcher(publicURL)
 
 	var controlOutboxCfg controloutbox.Config
 	if cfg.ControlOutboxConfig != nil {
@@ -223,7 +211,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		controlOutboxCfg.Coder = coder
 	}
 	if controlOutboxCfg.IsOwnAudience == nil {
-		controlOutboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+		controlOutboxCfg.IsOwnAudience = isOwnAudience
 	}
 	if controlOutboxCfg.Now == nil {
 		controlOutboxCfg.Now = nowFn
@@ -235,7 +223,21 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize control outbox worker: %w", err)
 	}
-	peerSvc.SetPendingPeerMaterializer(controlOutboxWorker.MaterializePendingPeersTx, controlOutboxWorker.Wake)
+
+	peerSvc, err := peer.NewService(st, peer.Config{
+		PublicURL:               publicURL,
+		Registry:                registry,
+		Coder:                   coder,
+		PeerClient:              pc,
+		PeerKeyLimiter:          peerKeyLimiter,
+		IsOwnAudience:           isOwnAudience,
+		PendingPeerMaterializer: controlOutboxWorker,
+		Now:                     nowFn,
+		Logger:                  logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize peer service: %w", err)
+	}
 
 	var outboxCfg messaging.OutboxConfig
 	if cfg.OutboxConfig != nil {
@@ -251,7 +253,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		outboxCfg.Coder = coder
 	}
 	if outboxCfg.IsOwnAudience == nil {
-		outboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+		outboxCfg.IsOwnAudience = isOwnAudience
 	}
 	if outboxCfg.Now == nil {
 		outboxCfg.Now = nowFn
@@ -270,11 +272,8 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		PeerKeyLimiter: peerKeyLimiter,
 		PreDialLimiter: preDialLimiter,
 		Promoter:       controlOutboxWorker,
-		IsOwnAudience:  peerSvc.IsOwnAudience,
+		IsOwnAudience:  isOwnAudience,
 		Now:            nowFn,
-		IsPermanentPromotionError: func(err error) bool {
-			return errors.Is(err, controloutbox.ErrPermanent)
-		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize peer authenticator: %w", err)
@@ -299,7 +298,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		ControlOutbox:     controlOutboxWorker,
 		PeerAuth:          peerAuth,
 		GroupEventLimiter: groupEventLimiter,
-		IsOwnAudience:     peerSvc.IsOwnAudience,
+		IsOwnAudience:     isOwnAudience,
 		Now:               nowFn,
 		Logger:            logger,
 	})

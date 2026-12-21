@@ -733,7 +733,7 @@ func TestAuthenticatorPendingPromotionErrorClassificationAndRecheck(t *testing.T
 		t.Fatalf("recheck after sql.ErrNoRows failed: %v", vErr)
 	}
 
-	// 2. Permanent promotion error maps to CodeUnauthenticated.
+	// 2. ErrPermanent promotion error maps to CodeUnauthenticated.
 	sentinelPerm := errors.New("permanent conflict")
 	idPerm := newTestIdentity(t)
 	seedPendingPeer(t, st, idPerm, "https://perm.example.com", now.UnixMilli())
@@ -741,11 +741,10 @@ func TestAuthenticatorPendingPromotionErrorClassificationAndRecheck(t *testing.T
 		Store: st,
 		Coder: coder,
 		Promoter: stubPromoter{fn: func(_ context.Context, _ string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
-			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, sentinelPerm
+			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(sentinelPerm)
 		}},
-		IsPermanentPromotionError: func(e error) bool { return errors.Is(e, sentinelPerm) },
-		IsOwnAudience:             func(aud string) bool { return aud == testAudience },
-		Now:                       func() time.Time { return now },
+		IsOwnAudience: func(aud string) bool { return aud == testAudience },
+		Now:           func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewAuthenticator: %v", err)

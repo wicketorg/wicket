@@ -58,9 +58,6 @@ type AuthenticatorConfig struct {
 	Promoter       PendingPeerPromoter
 	IsOwnAudience  AudienceMatcher
 	Now            func() time.Time
-	// IsPermanentPromotionError reports whether an error returned by Promoter
-	// is permanent and should map to CodeUnauthenticated instead of CodeUnavailable.
-	IsPermanentPromotionError func(error) bool
 }
 
 // Authenticator enforces audience, key lookup/deduped pending promotion (with
@@ -70,15 +67,14 @@ type AuthenticatorConfig struct {
 // GetServerKey (unauthenticated) and AcceptInvite (invite-token bootstrap)
 // remain in internal/peer.
 type Authenticator struct {
-	store                     *store.Store
-	coder                     *peercrypto.EnvelopeCoder
-	peerKeyLimiter            *edge.Limiter
-	preDialLimiter            *edge.Limiter
-	promoter                  PendingPeerPromoter
-	isOwnAudience             AudienceMatcher
-	now                       func() time.Time
-	isPermanentPromotionError func(error) bool
-	promoteGroup              singleflight.Group
+	store          *store.Store
+	coder          *peercrypto.EnvelopeCoder
+	peerKeyLimiter *edge.Limiter
+	preDialLimiter *edge.Limiter
+	promoter       PendingPeerPromoter
+	isOwnAudience  AudienceMatcher
+	now            func() time.Time
+	promoteGroup   singleflight.Group
 }
 
 type promotedPeerResult struct {
@@ -106,14 +102,13 @@ func NewAuthenticator(cfg AuthenticatorConfig) (*Authenticator, error) {
 	}
 
 	return &Authenticator{
-		store:                     cfg.Store,
-		coder:                     coder,
-		peerKeyLimiter:            cfg.PeerKeyLimiter,
-		preDialLimiter:            cfg.PreDialLimiter,
-		promoter:                  cfg.Promoter,
-		isOwnAudience:             cfg.IsOwnAudience,
-		now:                       nowFn,
-		isPermanentPromotionError: cfg.IsPermanentPromotionError,
+		store:          cfg.Store,
+		coder:          coder,
+		peerKeyLimiter: cfg.PeerKeyLimiter,
+		preDialLimiter: cfg.PreDialLimiter,
+		promoter:       cfg.Promoter,
+		isOwnAudience:  cfg.IsOwnAudience,
+		now:            nowFn,
 	}, nil
 }
 
@@ -273,7 +268,7 @@ func (a *Authenticator) handlePromoteError(ctx context.Context, expectedKeyID st
 		}
 		return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
 	}
-	if peerclient.IsPermanentPeerError(err) || (a.isPermanentPromotionError != nil && a.isPermanentPromotionError(err)) {
+	if errors.Is(err, ErrPermanent) || peerclient.IsPermanentPeerError(err) {
 		return VerifiedPeer{}, false, connect.Errorf(connect.CodeUnauthenticated, "peer server key verification failed: %v", err).WithCause(err)
 	}
 	return VerifiedPeer{}, false, connect.Errorf(connect.CodeUnavailable, "peer server key temporarily unreachable: %v", err).WithCause(err)

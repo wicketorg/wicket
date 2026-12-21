@@ -1030,3 +1030,129 @@ func TestControlOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
 		return false
 	}, "peer A retry error mapped locally")
 }
+
+func TestControlOutboxPendingPeersNotStarvedByControlDeliveries(t *testing.T) {
+	t.Parallel()
+
+	nowFn := time.Now
+	st := openTestStore(t, nowFn)
+
+	suite, err := peercrypto.DefaultRegistry().Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
+	if err != nil {
+		t.Fatalf("get suite: %v", err)
+	}
+	remotePub, remotePriv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	const pendingURL = "https://pending-starve.example.com"
+	keyID := peercrypto.KeyID(suite.ID(), remotePub)
+
+	rt := newHandlerRoundTripper()
+	_, handler := peerclient.NewPeerServiceHandler(&stubPeerServer{
+		getServerKey: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+			sig, sigErr := peercrypto.SignServerKeyProof(nil, suite.ID(), remotePriv, pendingURL, req.GetNonce())
+			if sigErr != nil {
+				return nil, sigErr
+			}
+			return &wicketv1.GetServerKeyResponse{
+				SuiteId:   suite.ID(),
+				PublicKey: remotePub,
+				BaseUrl:   pendingURL,
+				Signature: sig,
+			}, nil
+		},
+	})
+	rt.register(pendingURL, handler)
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+
+	w, err := controloutbox.NewWorker(st, controloutbox.Config{
+		PeerClient:    pc,
+		IsOwnAudience: func(string) bool { return true },
+		MaxWorkers:    2,
+		Now:           nowFn,
+		PollInterval:  10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+
+	peerA := insertVerifiedPeer(t, st, "https://sat-a.example.com")
+	peerB := insertVerifiedPeer(t, st, "https://sat-b.example.com")
+
+	var satActive atomic.Int32
+	satFull := make(chan struct{})
+	releaseSat := make(chan struct{})
+	w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
+		RequiresPeerKey: false,
+		Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
+			if satActive.Add(1) == 2 {
+				select {
+				case <-satFull:
+				default:
+					close(satFull)
+				}
+			}
+			<-releaseSat
+			satActive.Add(-1)
+			return nil
+		},
+	})
+
+	nowMs := nowFn().UnixMilli()
+	if _, err = controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerA.ID, "sat-a", nil, nowMs, 24*time.Hour); err != nil {
+		t.Fatalf("EnqueueTx A: %v", err)
+	}
+	if _, err = controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerB.ID, "sat-b", nil, nowMs, 24*time.Hour); err != nil {
+		t.Fatalf("EnqueueTx B: %v", err)
+	}
+
+	conv, err := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:  "grp-starve",
+		Name:      "Starve",
+		OwnRole:   "member",
+		CreatedAt: nowMs,
+		UpdatedAt: nowMs,
+	})
+	if err != nil {
+		t.Fatalf("InsertGroupConversation: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		close(releaseSat)
+		cancel()
+		<-done
+	})
+
+	// Wait until all MaxWorkers (2) control delivery slots are saturated.
+	select {
+	case <-satFull:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for control workers to saturate")
+	}
+
+	// Enqueue a pending peer while control deliveries are completely blocked.
+	if _, err := st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID: conv.ID,
+		ExpectedKeyID:  keyID,
+		BaseUrl:        "https://pending-starve.example.com",
+		DisplayName:    "Pending",
+		NextAttemptAt:  nowMs,
+		CreatedAt:      nowMs,
+	}); err != nil {
+		t.Fatalf("UpsertGroupPendingPeer: %v", err)
+	}
+	w.Wake()
+
+	// Pending peer must be promoted by its dedicated loop without waiting for releaseSat.
+	waitUntil(t, func() bool {
+		_, lookupErr := st.Reader().GetPeerKeyByKeyID(t.Context(), keyID)
+		return lookupErr == nil
+	}, "pending peer promoted while control workers saturated")
+}

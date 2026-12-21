@@ -14,7 +14,6 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -135,9 +134,6 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 			Promoter:       cfg.PeerKeyVerifier,
 			IsOwnAudience:  cfg.IsOwnAudience,
 			Now:            nowFn,
-			IsPermanentPromotionError: func(err error) bool {
-				return errors.Is(err, controloutbox.ErrPermanent)
-			},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("initialize peer authenticator: %w", err)

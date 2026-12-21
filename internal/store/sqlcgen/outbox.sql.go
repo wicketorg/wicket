@@ -176,59 +176,6 @@ func (q *Queries) ListDueOutbox(ctx context.Context, arg ListDueOutboxParams) ([
 	return items, nil
 }
 
-const listDueOutboxFair = `-- name: ListDueOutboxFair :many
-SELECT o.id, o.message_id, o.peer_id, o.attempts, o.next_attempt_at, o.last_error, o.created_at, o.updated_at
-FROM outbox o
-WHERE o.next_attempt_at <= ?1
-  AND (
-      SELECT COUNT(*)
-      FROM outbox o2
-      WHERE o2.peer_id = o.peer_id
-        AND o2.next_attempt_at <= ?1
-        AND (o2.next_attempt_at < o.next_attempt_at OR (o2.next_attempt_at = o.next_attempt_at AND o2.id < o.id))
-  ) < ?2
-ORDER BY o.next_attempt_at ASC, o.id ASC
-LIMIT ?3
-`
-
-type ListDueOutboxFairParams struct {
-	NextAttemptAt int64
-	PerPeerLimit  int64
-	RowLimit      int64
-}
-
-func (q *Queries) ListDueOutboxFair(ctx context.Context, arg ListDueOutboxFairParams) ([]Outbox, error) {
-	rows, err := q.db.QueryContext(ctx, listDueOutboxFair, arg.NextAttemptAt, arg.PerPeerLimit, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Outbox{}
-	for rows.Next() {
-		var i Outbox
-		if err := rows.Scan(
-			&i.ID,
-			&i.MessageID,
-			&i.PeerID,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LastError,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const updateOutboxRetry = `-- name: UpdateOutboxRetry :exec
 UPDATE outbox
 SET attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ?
