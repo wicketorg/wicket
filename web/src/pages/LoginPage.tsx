@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { WicketMark } from "../components/WicketMark";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
@@ -14,11 +14,10 @@ interface LoginPageProps {
 export function LoginPage({ recoveryAvailable }: LoginPageProps) {
   const { auth, webauthn } = useWicketClients();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
 
   const loginMutation = useMutation({
     mutationFn: () => signInWithPasskey(auth, webauthn),
-    onSuccess: async () => {
+    onSuccess: () => {
       queryClient.setQueryData(
         queryKeys.authStatus,
         create(GetAuthStatusResponseSchema, {
@@ -27,8 +26,7 @@ export function LoginPage({ recoveryAvailable }: LoginPageProps) {
           authenticated: true,
         }),
       );
-      await queryClient.invalidateQueries({ queryKey: queryKeys.authStatus });
-      navigate("/chats", { replace: true });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.authStatus });
     },
   });
 
