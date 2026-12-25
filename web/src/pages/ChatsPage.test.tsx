@@ -1,7 +1,9 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ContactSchema,
@@ -14,7 +16,13 @@ import {
   MessageStatus,
   SystemEventSchema,
 } from "../gen/wicket/v1/client_pb";
+import { ApiProvider } from "../lib/api";
+import {
+  type EventStreamStatus,
+  EventStreamStatusContext,
+} from "../lib/events";
 import { createMockClients, renderApp } from "../test/mockClients";
+import { ChatsPage } from "./ChatsPage";
 
 function mockDesktopViewport(matches: boolean): () => void {
   const original = window.matchMedia;
@@ -240,7 +248,9 @@ describe("ChatsPage", () => {
 
     renderApp(clients, "/chats");
 
-    expect(await screen.findByText("Alice")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("link", { name: /alice/i }),
+    ).toBeInTheDocument();
     expect(screen.getByText("See you soon!")).toBeInTheDocument();
     expect(screen.getByText("Sent")).toBeInTheDocument();
 
@@ -368,5 +378,61 @@ describe("ChatsPage", () => {
     expect(
       within(grp3Link).queryByText("SPOOFED SYSTEM TEXT"),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders connecting, reconnecting, and offline statuses in the mobile footer", async () => {
+    restoreViewport = mockDesktopViewport(false);
+    const { clients, client } = createMockClients();
+
+    client.getProfile.mockResolvedValue(
+      create(GetProfileResponseSchema, {
+        displayName: "Alice",
+        publicUrl: "https://alice.example.com",
+        keyId: "key-fp-1",
+      }),
+    );
+
+    const cases: Array<{
+      status: EventStreamStatus;
+      query: RegExp | string;
+      expected: string;
+    }> = [
+      {
+        status: "connecting",
+        query: /connecting to/i,
+        expected: "Connecting to alice.example.com…",
+      },
+      {
+        status: "reconnecting",
+        query: /reconnecting to/i,
+        expected: "Reconnecting to alice.example.com…",
+      },
+      { status: "offline", query: "Offline", expected: "Offline" },
+    ];
+
+    for (const { status, query, expected } of cases) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { unmount } = render(
+        <ApiProvider clients={clients}>
+          <QueryClientProvider client={queryClient}>
+            <EventStreamStatusContext value={status}>
+              <MemoryRouter initialEntries={["/chats"]}>
+                <ChatsPage />
+              </MemoryRouter>
+            </EventStreamStatusContext>
+          </QueryClientProvider>
+        </ApiProvider>,
+      );
+
+      if (status !== "offline") {
+        expect(
+          await screen.findByText("alice.example.com"),
+        ).toBeInTheDocument();
+      }
+      expect(await screen.findByText(query)).toHaveTextContent(expected);
+      unmount();
+    }
   });
 });

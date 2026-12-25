@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -362,14 +364,17 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 
-	gotCh := make(chan *wicketv1.SubscribeEventsResponse, 1)
+	gotCh := make(chan *wicketv1.SubscribeEventsResponse, 2)
 	errCh := make(chan error, 1)
 	go func() {
-		msg, recvErr := stream.Receive()
-		if recvErr == nil {
+		for {
+			msg, recvErr := stream.Receive()
+			if recvErr != nil {
+				errCh <- recvErr
+				return
+			}
 			gotCh <- msg
 		}
-		errCh <- recvErr
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)
@@ -378,6 +383,15 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 	}
 	if app.Broker.SubscriberCount() != 1 {
 		t.Fatalf("SubscriberCount = %d, want 1", app.Broker.SubscriberCount())
+	}
+
+	select {
+	case ready := <-gotCh:
+		if ready.GetEventId() != 0 || ready.GetStreamReady() == nil || ready.GetStreamReady().GetCursor() != 0 {
+			t.Fatalf("expected StreamReady{cursor:0}, got %v", ready)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for h2c StreamReady")
 	}
 
 	ev, err := events.Append(t.Context(), app.Store, events.ContactRemoved("peer-h2c", "conv-h2c"), time.Now().UnixMilli())
@@ -396,6 +410,72 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 
 	cancel()
 	<-errCh
+}
+
+func TestSubscribeEventsRevokedImmediatelyOnLogout(t *testing.T) {
+	t.Parallel()
+
+	app, err := server.NewApp(t.Context(), server.AppConfig{
+		DataDir:   t.TempDir(),
+		PublicURL: "https://alice.example.com",
+	})
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Close() })
+
+	pl, _ := newPipeHTTPServer(t, app.Handler())
+	h2cClient := newH2CClient(pl.DialContext)
+	transport := connecthttp.NewTransport(h2cClient, "http://wicket.local")
+	clientAPI := wicketv1connect.NewClientServiceClient(connect.NewClient(transport))
+	authAPI := wicketv1connect.NewAuthServiceClient(connect.NewClient(transport))
+
+	const sessionToken = "logout-stream-token"
+	insertTestSession(t, app.Store, sessionToken)
+
+	streamCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	callCtx, callInfo := connect.NewClientContext(streamCtx)
+	callInfo.RequestHeader().Set("Cookie", "wicket_session="+sessionToken)
+	stream, err := clientAPI.SubscribeEvents(callCtx, &wicketv1.SubscribeEventsRequest{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	ready, err := stream.Receive()
+	if err != nil {
+		t.Fatalf("expected StreamReady, got err: %v", err)
+	}
+	if ready.GetStreamReady() == nil {
+		t.Fatalf("expected StreamReady frame, got %v", ready)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			if _, recvErr := stream.Receive(); recvErr != nil {
+				errCh <- recvErr
+				return
+			}
+		}
+	}()
+
+	logoutCtx, logoutInfo := connect.NewClientContext(t.Context())
+	logoutInfo.RequestHeader().Set("Cookie", "wicket_session="+sessionToken)
+	if _, err := authAPI.Logout(logoutCtx, &wicketv1.LogoutRequest{}); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+
+	select {
+	case err := <-errCh:
+		if connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("expected Unauthenticated after Logout, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not terminate immediately after Logout")
+	}
 }
 
 func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
@@ -419,13 +499,20 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 			"WICKET_SETUP_TOKEN":         setupToken,
 			"WICKET_RECOVERY_TOKEN":      recoveryToken,
 			"WICKET_CLIENT_IP_HEADER":    "Fly-Client-IP",
+			"WICKET_TRUSTED_PROXIES":     "127.0.0.1, 10.0.0.1/8, ::1, fd00::/8",
 		})
 
 		cfg, err := server.ParseServeConfig(nil, env, io.Discard)
 		if err != nil {
 			t.Fatalf("ParseServeConfig env: %v", err)
 		}
-		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != setupToken || cfg.RecoveryToken != recoveryToken || cfg.ClientIPHeader != "Fly-Client-IP" {
+		wantEnvProxies := []netip.Prefix{
+			netip.MustParsePrefix("127.0.0.1/32"),
+			netip.MustParsePrefix("10.0.0.0/8"),
+			netip.MustParsePrefix("::1/128"),
+			netip.MustParsePrefix("fd00::/8"),
+		}
+		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != setupToken || cfg.RecoveryToken != recoveryToken || cfg.ClientIPHeader != "Fly-Client-IP" || !slices.Equal(cfg.TrustedProxies, wantEnvProxies) {
 			t.Fatalf("unexpected env cfg: %+v", cfg)
 		}
 
@@ -436,12 +523,65 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 			"--public-url", "https://flag.example.com:8443",
 			"--allow-private-peers=false",
 			"--client-ip-header", "X-Real-IP",
+			"--trusted-proxies", "192.168.1.10,::ffff:192.0.2.5,::ffff:10.0.0.0/104,::ffff:192.0.2.5/128",
 		}, env, io.Discard)
 		if err != nil {
 			t.Fatalf("ParseServeConfig flags: %v", err)
 		}
-		if cfg2.DataDir != "/flag/data" || cfg2.Listen != "127.0.0.1:8443" || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers || cfg2.ClientIPHeader != "X-Real-IP" {
+		wantFlagProxies := []netip.Prefix{
+			netip.MustParsePrefix("192.168.1.10/32"),
+			netip.MustParsePrefix("192.0.2.5/32"),
+			netip.MustParsePrefix("10.0.0.0/8"),
+			netip.MustParsePrefix("192.0.2.5/32"),
+		}
+		if cfg2.DataDir != "/flag/data" || cfg2.Listen != "127.0.0.1:8443" || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers || cfg2.ClientIPHeader != "X-Real-IP" || !slices.Equal(cfg2.TrustedProxies, wantFlagProxies) {
 			t.Fatalf("unexpected flag override cfg: %+v", cfg2)
+		}
+
+		// Explicit empty flag clears env var.
+		cfg3, err := server.ParseServeConfig([]string{"--trusted-proxies="}, env, io.Discard)
+		if err != nil {
+			t.Fatalf("ParseServeConfig clear trusted-proxies: %v", err)
+		}
+		if len(cfg3.TrustedProxies) != 0 {
+			t.Fatalf("expected empty TrustedProxies, got %v", cfg3.TrustedProxies)
+		}
+	})
+
+	t.Run("invalid trusted proxies fail naming bad entry", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			args    []string
+			env     map[string]string
+			wantBad string
+		}{
+			{
+				name:    "invalid IP via flag",
+				args:    []string{"--public-url", "https://example.com", "--trusted-proxies", "127.0.0.1,not-an-ip"},
+				wantBad: "not-an-ip",
+			},
+			{
+				name:    "invalid CIDR via env",
+				args:    []string{"--public-url", "https://example.com"},
+				env:     map[string]string{"WICKET_TRUSTED_PROXIES": "10.0.0.0/99"},
+				wantBad: "10.0.0.0/99",
+			},
+			{
+				name:    "empty entry in list",
+				args:    []string{"--public-url", "https://example.com", "--trusted-proxies", "127.0.0.1,,10.0.0.0/8"},
+				wantBad: `""`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := server.ParseServeConfig(tc.args, envMap(tc.env), io.Discard)
+				if err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+				if !strings.Contains(err.Error(), tc.wantBad) {
+					t.Fatalf("error %q does not name invalid entry %q", err.Error(), tc.wantBad)
+				}
+			})
 		}
 	})
 

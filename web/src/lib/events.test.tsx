@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
@@ -25,12 +25,23 @@ import {
   MessageSchema,
   MessageStatus,
   MessageStatusChangedSchema,
+  StreamReadySchema,
   type SubscribeEventsResponse,
   SubscribeEventsResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import { createMockClients, renderApp } from "../test/mockClients";
 import { queryKeys } from "./api";
 import { applyEventToCache } from "./events";
+
+function streamReadyEvent(cursor = 0n): SubscribeEventsResponse {
+  return create(SubscribeEventsResponseSchema, {
+    eventId: 0n,
+    event: {
+      case: "streamReady",
+      value: create(StreamReadySchema, { cursor }),
+    },
+  });
+}
 
 interface ControlledStream {
   afterEventId: bigint;
@@ -334,6 +345,7 @@ describe("useEventStream live updates", () => {
     renderApp(clients, "/chats", {
       initialRetryDelayMs: 100,
       maxRetryDelayMs: 400,
+      random: () => 1,
       wait: async (ms) => {
         recordedDelays.push(ms);
       },
@@ -343,8 +355,9 @@ describe("useEventStream live updates", () => {
       expect(streams).toHaveLength(1);
     });
 
-    // Deliver an event with eventId 42n, then fail with a transient Unavailable error
+    // Deliver StreamReady and an event with eventId 42n, then fail with a transient Unavailable error
     act(() => {
+      streams[0]?.push(streamReadyEvent(0n));
       streams[0]?.push(
         create(SubscribeEventsResponseSchema, {
           eventId: 42n,
@@ -363,7 +376,7 @@ describe("useEventStream live updates", () => {
     expect(streams[1]?.afterEventId).toBe(42n);
     expect(recordedDelays).toEqual([100]);
 
-    // Fail again immediately without receiving an event -> delay should double
+    // Fail again immediately without receiving StreamReady -> delay should double
     act(() => {
       streams[1]?.end();
     });
@@ -374,8 +387,9 @@ describe("useEventStream live updates", () => {
     expect(streams[2]?.afterEventId).toBe(42n);
     expect(recordedDelays).toEqual([100, 200]);
 
-    // Receive an event on stream 3 -> backoff resets to initialRetryDelayMs on next drop
+    // Receive StreamReady on stream 3 -> backoff resets to initialRetryDelayMs on next drop
     act(() => {
+      streams[2]?.push(streamReadyEvent(42n));
       streams[2]?.push(
         create(SubscribeEventsResponseSchema, {
           eventId: 43n,
@@ -439,17 +453,9 @@ describe("useEventStream live updates", () => {
     const initialConversationsCalls =
       client.listConversations.mock.calls.length;
 
-    // Advance cursor to 99n, then simulate pruned cursor error
+    // Advance cursor to 99n via StreamReady, then simulate pruned cursor error
     act(() => {
-      streams[0]?.push(
-        create(SubscribeEventsResponseSchema, {
-          eventId: 99n,
-          event: {
-            case: "contactAdded",
-            value: create(ContactAddedSchema, {}),
-          },
-        }),
-      );
+      streams[0]?.push(streamReadyEvent(99n));
       streams[0]?.fail(
         new ConnectError("event cursor pruned", Code.FailedPrecondition),
       );
@@ -459,6 +465,19 @@ describe("useEventStream live updates", () => {
       expect(streams).toHaveLength(2);
     });
     expect(streams[1]?.afterEventId).toBe(0n);
+
+    // Resync must not fire until StreamReady arrives
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.listMessages.mock.calls.length).toBe(initialMessagesCalls);
+    expect(client.listConversations.mock.calls.length).toBe(
+      initialConversationsCalls,
+    );
+
+    act(() => {
+      streams[1]?.push(streamReadyEvent(150n));
+    });
 
     await waitFor(() => {
       expect(client.listMessages.mock.calls.length).toBeGreaterThan(
@@ -498,6 +517,10 @@ describe("useEventStream live updates", () => {
       expect(streams).toHaveLength(2);
     });
     expect(streams[1]?.afterEventId).toBe(0n);
+
+    act(() => {
+      streams[1]?.push(streamReadyEvent(10n));
+    });
 
     await waitFor(() => {
       expect(client.listInvites.mock.calls.length).toBeGreaterThan(
@@ -667,6 +690,9 @@ describe("useEventStream live updates", () => {
     await waitFor(() => {
       expect(streams).toHaveLength(2);
     });
+    act(() => {
+      streams[1]?.push(streamReadyEvent(0n));
+    });
     await waitFor(() => {
       expect(client.listGroupInvites.mock.calls.length).toBeGreaterThan(
         initialGroupInviteCalls,
@@ -675,6 +701,365 @@ describe("useEventStream live updates", () => {
         initialDMRequestCalls,
       );
     });
+  });
+
+  it("tracks connecting, connected, reconnecting, and offline status transitions", async () => {
+    const onLineSpy = vi
+      .spyOn(navigator, "onLine", "get")
+      .mockReturnValue(true);
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    let releaseWait: (() => void) | null = null;
+    let waitCalls = 0;
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    let unmount: (() => void) | undefined;
+    try {
+      ({ unmount } = renderApp(clients, "/chats", {
+        initialRetryDelayMs: 500,
+        wait: () => {
+          waitCalls += 1;
+          return new Promise<void>((resolve) => {
+            releaseWait = resolve;
+          });
+        },
+      }));
+
+      expect(await screen.findByText("alice.example.com")).toBeInTheDocument();
+      expect(await screen.findByText(/connecting to/i)).toHaveTextContent(
+        "Connecting to alice.example.com…",
+      );
+
+      await waitFor(() => {
+        expect(streams).toHaveLength(1);
+      });
+
+      act(() => {
+        streams[0]?.push(streamReadyEvent(5n));
+      });
+
+      expect(await screen.findByText(/connected to/i)).toHaveTextContent(
+        "Connected to alice.example.com",
+      );
+
+      act(() => {
+        streams[0]?.fail(new ConnectError("dropped", Code.Unavailable));
+      });
+
+      expect(await screen.findByText(/reconnecting to/i)).toHaveTextContent(
+        "Reconnecting to alice.example.com…",
+      );
+
+      act(() => {
+        window.dispatchEvent(new Event("offline"));
+      });
+
+      expect(await screen.findByText("Offline")).toBeInTheDocument();
+
+      act(() => {
+        onLineSpy.mockReturnValue(false);
+        releaseWait?.();
+      });
+
+      await waitFor(() => {
+        expect(streams).toHaveLength(2);
+      });
+      expect(streams[1]?.afterEventId).toBe(5n);
+
+      act(() => {
+        streams[1]?.fail(new ConnectError("still offline", Code.Unavailable));
+      });
+
+      await waitFor(() => {
+        expect(waitCalls).toBe(2);
+      });
+      expect(await screen.findByText("Offline")).toBeInTheDocument();
+    } finally {
+      unmount?.();
+      onLineSpy.mockRestore();
+      onlineManager.setOnline(true);
+      window.dispatchEvent(new Event("online"));
+    }
+  });
+
+  it("initializes status to offline when navigator.onLine is false", async () => {
+    const onLineSpy = vi
+      .spyOn(navigator, "onLine", "get")
+      .mockReturnValue(false);
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    let unmount: (() => void) | undefined;
+    try {
+      ({ unmount } = renderApp(clients, "/chats", {
+        initialRetryDelayMs: 500,
+      }));
+
+      expect(await screen.findByText("Offline")).toBeInTheDocument();
+    } finally {
+      unmount?.();
+      onLineSpy.mockRestore();
+      onlineManager.setOnline(true);
+      window.dispatchEvent(new Event("online"));
+    }
+  });
+
+  it("advances cursor from StreamReady only forward and skips resync on quiet proxy close", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", { initialRetryDelayMs: 0 });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    act(() => {
+      streams[0]?.push(streamReadyEvent(100n));
+    });
+    expect(await screen.findByText(/connected to/i)).toHaveTextContent(
+      "Connected to alice.example.com",
+    );
+
+    const conversationsBeforeDrop = client.listConversations.mock.calls.length;
+    const contactsBeforeDrop = client.listContacts.mock.calls.length;
+
+    // Quiet proxy close after StreamReady(100n)
+    act(() => {
+      streams[0]?.end();
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect(streams[1]?.afterEventId).toBe(100n);
+
+    // Server sends an older cursor somehow -> must not move cursor backward
+    act(() => {
+      streams[1]?.push(streamReadyEvent(90n));
+      streams[1]?.end();
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(3);
+    });
+    expect(streams[2]?.afterEventId).toBe(100n);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.listConversations.mock.calls.length).toBe(
+      conversationsBeforeDrop,
+    );
+    expect(client.listContacts.mock.calls.length).toBe(contactsBeforeDrop);
+  });
+
+  it("does not trigger 7-query resync storm while reconnect attempts fail before StreamReady", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/contacts", { initialRetryDelayMs: 0 });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(client.listConversations.mock.calls.length).toBeGreaterThan(0);
+      expect(client.listContacts.mock.calls.length).toBeGreaterThan(0);
+      expect(client.listInvites.mock.calls.length).toBeGreaterThan(0);
+    });
+
+    const initialConversations = client.listConversations.mock.calls.length;
+    const initialContacts = client.listContacts.mock.calls.length;
+    const initialInvites = client.listInvites.mock.calls.length;
+
+    // Fail 3 reconnect attempts before StreamReady
+    for (let i = 0; i < 3; i++) {
+      act(() => {
+        streams[i]?.fail(new ConnectError("unreachable", Code.Unavailable));
+      });
+      await waitFor(() => {
+        expect(streams).toHaveLength(i + 2);
+      });
+    }
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(client.listConversations.mock.calls.length).toBe(
+      initialConversations,
+    );
+    expect(client.listContacts.mock.calls.length).toBe(initialContacts);
+    expect(client.listInvites.mock.calls.length).toBe(initialInvites);
+
+    // Once StreamReady arrives, deferred resync runs
+    act(() => {
+      streams[3]?.push(streamReadyEvent(12n));
+    });
+
+    await waitFor(() => {
+      expect(client.listConversations.mock.calls.length).toBeGreaterThan(
+        initialConversations,
+      );
+      expect(client.listContacts.mock.calls.length).toBeGreaterThan(
+        initialContacts,
+      );
+      expect(client.listInvites.mock.calls.length).toBeGreaterThan(
+        initialInvites,
+      );
+    });
+  });
+
+  it("applies equal-jitter backoff delays using the injected random generator", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const recordedDelays: number[] = [];
+    const randomValues = [0, 0.5, 1];
+    let randomIndex = 0;
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    renderApp(clients, "/chats", {
+      initialRetryDelayMs: 1000,
+      maxRetryDelayMs: 4000,
+      random: () => randomValues[randomIndex++] ?? 0,
+      wait: async (ms) => {
+        recordedDelays.push(ms);
+      },
+    });
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    for (let i = 0; i < 3; i++) {
+      act(() => {
+        streams[i]?.fail(new ConnectError("offline", Code.Unavailable));
+      });
+      await waitFor(() => {
+        expect(streams).toHaveLength(i + 2);
+      });
+    }
+
+    // Base delays: 1000, 2000, 4000
+    // Equal jitter: base/2 + random * (base/2)
+    // random=0   -> 500 + 0*500   = 500
+    // random=0.5 -> 1000 + 0.5*1000 = 1500
+    // random=1   -> 2000 + 1*2000 = 4000
+    expect(recordedDelays).toEqual([500, 1500, 4000]);
+  });
+
+  it("interrupts backoff sleep on online and visibilitychange without aborting a healthy stream", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const sleepSignals: AbortSignal[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    const visibilitySpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("visible");
+
+    try {
+      renderApp(clients, "/chats", {
+        initialRetryDelayMs: 30_000,
+        wait: (_ms, signal) => {
+          sleepSignals.push(signal);
+          return new Promise<void>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        },
+      });
+
+      await waitFor(() => {
+        expect(streams).toHaveLength(1);
+      });
+
+      // Healthy stream must not be aborted by online or visibilitychange
+      act(() => {
+        streams[0]?.push(streamReadyEvent(1n));
+        window.dispatchEvent(new Event("online"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(streams[0]?.aborted).toBe(false);
+      expect(sleepSignals).toHaveLength(0);
+
+      // Disconnect -> enters sleep -> online interrupts sleep immediately
+      act(() => {
+        streams[0]?.fail(new ConnectError("dropped", Code.Unavailable));
+      });
+      await waitFor(() => {
+        expect(sleepSignals).toHaveLength(1);
+      });
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await waitFor(() => {
+        expect(streams).toHaveLength(2);
+      });
+      expect(sleepSignals[0]?.aborted).toBe(true);
+
+      // Disconnect again -> hidden visibilitychange does NOT interrupt sleep
+      act(() => {
+        streams[1]?.fail(new ConnectError("dropped", Code.Unavailable));
+      });
+      await waitFor(() => {
+        expect(sleepSignals).toHaveLength(2);
+      });
+      visibilitySpy.mockReturnValue("hidden");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(sleepSignals[1]?.aborted).toBe(false);
+      expect(streams).toHaveLength(2);
+
+      // Visible visibilitychange interrupts sleep immediately
+      visibilitySpy.mockReturnValue("visible");
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => {
+        expect(streams).toHaveLength(3);
+      });
+      expect(sleepSignals[1]?.aborted).toBe(true);
+    } finally {
+      visibilitySpy.mockRestore();
+    }
   });
 });
 

@@ -26,6 +26,7 @@ import (
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -75,6 +76,13 @@ type Config struct {
 	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
 	PeerKeyLimiter *edge.Limiter
 
+	// IsOwnAudience optionally overrides normalized PublicURL audience matching.
+	IsOwnAudience peertransport.AudienceMatcher
+
+	// PendingPeerMaterializer optionally materializes matching group_pending_peers
+	// rows into conversation_members when a peer is verified via 1-on-1 linking.
+	PendingPeerMaterializer peertransport.PendingPeerMaterializer
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -82,39 +90,20 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// PendingPeerMaterializer materializes matching group_pending_peers rows into
-// conversation_members inside an active transaction when a peer is verified via
-// 1-on-1 linking.
-type PendingPeerMaterializer func(
-	ctx context.Context,
-	q *sqlcgen.Queries,
-	peerID int64,
-	keyID string,
-	baseURL string,
-	nowMs int64,
-) (brokerEventIDs []int64, wakeOutbox bool, err error)
-
 // Service implements invite management, peer invite handshakes (PeerService.AcceptInvite),
 // and contact management (ListContacts, RemoveContact).
 type Service struct {
-	store              *store.Store
-	publicURL          string
-	inviteTTL          time.Duration
-	registry           *peercrypto.Registry
-	coder              *peercrypto.EnvelopeCoder
-	peerClient         *peerclient.Client
-	peerKeyLimiter     *edge.Limiter
-	now                func() time.Time
-	logger             *slog.Logger
-	materializePending PendingPeerMaterializer
-	wakeControlOutbox  func()
-}
-
-// SetPendingPeerMaterializer registers hooks to materialize matching
-// group_pending_peers rows when a peer is verified via 1-on-1 linking.
-func (s *Service) SetPendingPeerMaterializer(fn PendingPeerMaterializer, wake func()) {
-	s.materializePending = fn
-	s.wakeControlOutbox = wake
+	store               *store.Store
+	publicURL           string
+	isOwnAudience       peertransport.AudienceMatcher
+	inviteTTL           time.Duration
+	registry            *peercrypto.Registry
+	coder               *peercrypto.EnvelopeCoder
+	peerClient          *peerclient.Client
+	peerKeyLimiter      *edge.Limiter
+	now                 func() time.Time
+	logger              *slog.Logger
+	pendingMaterializer peertransport.PendingPeerMaterializer
 }
 
 // NewService constructs a peer Service backed by st.
@@ -156,16 +145,23 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		pc = peerclient.New(peerclient.Config{})
 	}
 
+	isOwnAudience := cfg.IsOwnAudience
+	if isOwnAudience == nil {
+		isOwnAudience = peertransport.NewAudienceMatcher(publicURL)
+	}
+
 	return &Service{
-		store:          st,
-		publicURL:      publicURL,
-		inviteTTL:      inviteTTL,
-		registry:       registry,
-		coder:          coder,
-		peerClient:     pc,
-		peerKeyLimiter: cfg.PeerKeyLimiter,
-		now:            nowFn,
-		logger:         cmp.Or(cfg.Logger, slog.Default()),
+		store:               st,
+		publicURL:           publicURL,
+		isOwnAudience:       isOwnAudience,
+		inviteTTL:           inviteTTL,
+		registry:            registry,
+		coder:               coder,
+		peerClient:          pc,
+		peerKeyLimiter:      cfg.PeerKeyLimiter,
+		now:                 nowFn,
+		logger:              cmp.Or(cfg.Logger, slog.Default()),
+		pendingMaterializer: cfg.PendingPeerMaterializer,
 	}, nil
 }
 
@@ -648,11 +644,11 @@ func (s *Service) AcceptInvite(
 }
 
 // IsOwnAudience reports whether a signed envelope addressed to audience is for
-// this server. It is the one place that decides this, so that a domain
-// migration can accept previous URLs here. The audience is the base URL, not
-// the key ID, so that a key rotation does not change it.
+// this server by delegating to the injected peertransport.AudienceMatcher.
+// The audience is the base URL, not the key ID, so that a key rotation does
+// not change it.
 func (s *Service) IsOwnAudience(audience string) bool {
-	return audience == s.publicURL
+	return s.isOwnAudience(audience)
 }
 
 // GetServerKey implements PeerService.GetServerKey. It is unauthenticated and
@@ -834,18 +830,18 @@ func (s *Service) materializePendingPeersTx(
 	baseURL string,
 	nowMs int64,
 ) ([]int64, bool, error) {
-	if s.materializePending == nil {
+	if s.pendingMaterializer == nil {
 		return nil, false, nil
 	}
-	return s.materializePending(ctx, q, peerID, keyID, baseURL, nowMs)
+	return s.pendingMaterializer.MaterializePendingPeersTx(ctx, q, peerID, keyID, baseURL, nowMs)
 }
 
 func (s *Service) notifyPendingEvents(ids []int64, wake bool) {
 	for _, id := range ids {
 		s.store.Broker().Notify(id)
 	}
-	if wake && s.wakeControlOutbox != nil {
-		s.wakeControlOutbox()
+	if wake && s.pendingMaterializer != nil {
+		s.pendingMaterializer.Wake()
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -1097,7 +1098,17 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 	curNow := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	nowMs := curNow.UnixMilli()
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return curNow })
-	svc.peerKeyLimiter = edge.NewLimiter(30, 15)
+	peerAuth, err := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+		Store:          st,
+		Coder:          svc.coder,
+		PeerKeyLimiter: edge.NewLimiter(30, 15),
+		IsOwnAudience:  svc.isOwnAudience,
+		Now:            svc.now,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthenticator: %v", err)
+	}
+	svc.peerAuth = peerAuth
 	svc.groupEventLimiter = edge.NewLimiter(10, 5)
 
 	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{Name: "Rate"})

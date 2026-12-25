@@ -64,6 +64,9 @@ type Config struct {
 	// Now overrides time.Now for deterministic testing.
 	Now func() time.Time
 
+	// SessionChangeNotifier is invoked after commit whenever sessions are deleted.
+	SessionChangeNotifier func()
+
 	// Logger records token warnings at startup. Defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -161,6 +164,12 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 
 func (s *Service) now() time.Time {
 	return s.cfg.Now()
+}
+
+func (s *Service) notifySessionChange() {
+	if s.cfg.SessionChangeNotifier != nil {
+		s.cfg.SessionChangeNotifier()
+	}
 }
 
 func requestHeader(ctx context.Context) *connect.Header {

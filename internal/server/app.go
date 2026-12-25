@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/wicketorg/wicket/internal/peer"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/web"
 )
@@ -52,6 +54,10 @@ type AppConfig struct {
 	// ClientIPHeader names the proxy header that holds the client IP
 	// (WICKET_CLIENT_IP_HEADER). Empty means use the connection's remote address.
 	ClientIPHeader string
+
+	// TrustedProxies lists proxy IPs or CIDRs allowed to supply ClientIPHeader
+	// (WICKET_TRUSTED_PROXIES). When empty, ClientIPHeader is trusted from any remote address.
+	TrustedProxies []netip.Prefix
 
 	// PeerClientConfig optionally overrides the outbound peer client configuration
 	// (for injecting test transports or custom CAs).
@@ -93,15 +99,18 @@ type App struct {
 	BootstrapToken          string
 	BootstrapTokenGenerated bool
 
-	handler   http.Handler
-	pruneCfg  store.PruneConfig
-	logger    *slog.Logger
-	bgMu      sync.Mutex
-	bgCancel  context.CancelFunc
-	bgWG      sync.WaitGroup
-	bgStarted bool
-	bgStopped bool
-	closeOnce func() error
+	handler    http.Handler
+	peerClient *peerclient.Client
+	pruneCfg   store.PruneConfig
+	logger     *slog.Logger
+	bgMu       sync.Mutex
+	bgCancel   context.CancelFunc
+	bgWG       sync.WaitGroup
+	bgStarted  bool
+	bgStopped  bool
+	bgTimedOut bool
+	bgWaitDone chan struct{}
+	closeOnce  func() error
 }
 
 // NewApp initializes the SQLite store, server signing keys, bootstrap/recovery
@@ -119,6 +128,13 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	if cfg.ClientIPHeader != "" && len(cfg.TrustedProxies) == 0 {
+		logger.Warn("client IP header is configured without trusted proxies; trusting header from any remote address",
+			"header", cfg.ClientIPHeader,
+			"hint", "set --trusted-proxies or WICKET_TRUSTED_PROXIES",
+		)
 	}
 
 	nowFn := cfg.Now
@@ -145,9 +161,10 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	}
 
 	authSvc, err := auth.NewService(st, auth.Config{
-		PublicURL: publicURL,
-		Now:       nowFn,
-		Logger:    logger,
+		PublicURL:             publicURL,
+		SessionChangeNotifier: broker.NotifySessionChange,
+		Now:                   nowFn,
+		Logger:                logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize auth service: %w", err)
@@ -177,20 +194,9 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	)
 
 	peerKeyLimiter := edge.NewLimiter(peerKeyRate, peerKeyBurst)
+	preDialLimiter := edge.NewLimiter(preDialRate, preDialBurst)
 	groupEventLimiter := edge.NewLimiter(groupEventRate, groupEventBurst)
-
-	peerSvc, err := peer.NewService(st, peer.Config{
-		PublicURL:      publicURL,
-		Registry:       registry,
-		Coder:          coder,
-		PeerClient:     pc,
-		PeerKeyLimiter: peerKeyLimiter,
-		Now:            nowFn,
-		Logger:         logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("initialize peer service: %w", err)
-	}
+	isOwnAudience := peertransport.NewAudienceMatcher(publicURL)
 
 	var controlOutboxCfg controloutbox.Config
 	if cfg.ControlOutboxConfig != nil {
@@ -206,7 +212,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		controlOutboxCfg.Coder = coder
 	}
 	if controlOutboxCfg.IsOwnAudience == nil {
-		controlOutboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+		controlOutboxCfg.IsOwnAudience = isOwnAudience
 	}
 	if controlOutboxCfg.Now == nil {
 		controlOutboxCfg.Now = nowFn
@@ -218,7 +224,21 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize control outbox worker: %w", err)
 	}
-	peerSvc.SetPendingPeerMaterializer(controlOutboxWorker.MaterializePendingPeersTx, controlOutboxWorker.Wake)
+
+	peerSvc, err := peer.NewService(st, peer.Config{
+		PublicURL:               publicURL,
+		Registry:                registry,
+		Coder:                   coder,
+		PeerClient:              pc,
+		PeerKeyLimiter:          peerKeyLimiter,
+		IsOwnAudience:           isOwnAudience,
+		PendingPeerMaterializer: controlOutboxWorker,
+		Now:                     nowFn,
+		Logger:                  logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize peer service: %w", err)
+	}
 
 	var outboxCfg messaging.OutboxConfig
 	if cfg.OutboxConfig != nil {
@@ -234,7 +254,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		outboxCfg.Coder = coder
 	}
 	if outboxCfg.IsOwnAudience == nil {
-		outboxCfg.IsOwnAudience = peerSvc.IsOwnAudience
+		outboxCfg.IsOwnAudience = isOwnAudience
 	}
 	if outboxCfg.Now == nil {
 		outboxCfg.Now = nowFn
@@ -247,14 +267,25 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		return nil, fmt.Errorf("initialize outbox worker: %w", err)
 	}
 
+	peerAuth, err := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		PeerKeyLimiter: peerKeyLimiter,
+		PreDialLimiter: preDialLimiter,
+		Promoter:       controlOutboxWorker,
+		IsOwnAudience:  isOwnAudience,
+		Now:            nowFn,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize peer authenticator: %w", err)
+	}
+
 	msgSvc, err := messaging.NewService(st, messaging.Config{
-		Registry:        registry,
-		Coder:           coder,
-		Waker:           outboxWorker,
-		PeerKeyVerifier: controlOutboxWorker,
-		PeerKeyLimiter:  peerKeyLimiter,
-		IsOwnAudience:   peerSvc.IsOwnAudience,
-		Now:             nowFn,
+		Registry: registry,
+		Coder:    coder,
+		Waker:    outboxWorker,
+		PeerAuth: peerAuth,
+		Now:      nowFn,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize messaging service: %w", err)
@@ -266,9 +297,9 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		Coder:             coder,
 		PeerClient:        pc,
 		ControlOutbox:     controlOutboxWorker,
-		PeerKeyLimiter:    peerKeyLimiter,
+		PeerAuth:          peerAuth,
 		GroupEventLimiter: groupEventLimiter,
-		IsOwnAudience:     peerSvc.IsOwnAudience,
+		IsOwnAudience:     isOwnAudience,
 		Now:               nowFn,
 		Logger:            logger,
 	})
@@ -309,14 +340,12 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		PublicURL:               publicURL,
 		BootstrapToken:          bootstrapToken,
 		BootstrapTokenGenerated: generated,
+		peerClient:              pc,
 		pruneCfg:                pruneCfg,
 		logger:                  logger,
 	}
-	a.handler = buildHTTPHandler(a, staticFS, cfg.ClientIPHeader)
-	a.closeOnce = sync.OnceValue(func() error {
-		a.StopBackground()
-		return a.Store.Close()
-	})
+	a.handler = buildHTTPHandler(a, staticFS, cfg.ClientIPHeader, cfg.TrustedProxies)
+	a.closeOnce = sync.OnceValue(a.close)
 
 	return a, nil
 }
@@ -351,9 +380,9 @@ func (a *App) StartBackground(ctx context.Context) {
 	})
 }
 
-// StopBackground cancels background workers and signals active event streams to
-// exit without closing the SQLite store yet (used during graceful HTTP drain).
-func (a *App) StopBackground() {
+// SignalBackgroundStop immediately cancels background workers and closes the
+// event broker so active event streams exit. SignalBackgroundStop is idempotent.
+func (a *App) SignalBackgroundStop() {
 	a.bgMu.Lock()
 	a.bgStopped = true
 	cancel := a.bgCancel
@@ -363,13 +392,74 @@ func (a *App) StopBackground() {
 		cancel()
 	}
 	a.Broker.Close()
-	a.bgWG.Wait()
 }
 
-// Close stops background workers, terminates active event streams, and closes
-// the SQLite store. Close is idempotent.
+// WaitBackground waits for background workers to exit or returns ctx.Err() if
+// ctx expires first. If WaitBackground times out, Close skips waiting again.
+func (a *App) WaitBackground(ctx context.Context) error {
+	a.bgMu.Lock()
+	if !a.bgStarted {
+		a.bgMu.Unlock()
+		return nil
+	}
+	if a.bgWaitDone == nil {
+		done := make(chan struct{})
+		a.bgWaitDone = done
+		go func() {
+			a.bgWG.Wait()
+			close(done)
+		}()
+	}
+	done := a.bgWaitDone
+	a.bgMu.Unlock()
+
+	select {
+	case <-done:
+		return nil
+	default:
+	}
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		a.bgMu.Lock()
+		a.bgTimedOut = true
+		a.bgMu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// StopBackground signals background workers and active event streams to stop
+// and waits up to defaultShutdownTimeout for workers to exit without closing
+// the SQLite store.
+func (a *App) StopBackground() {
+	a.SignalBackgroundStop()
+	ctx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	defer cancel()
+	_ = a.WaitBackground(ctx)
+}
+
+// Close stops background workers, terminates active event streams, closes idle
+// peer connections, and closes the SQLite store. Close is idempotent.
 func (a *App) Close() error {
 	return a.closeOnce()
+}
+
+func (a *App) close() error {
+	a.SignalBackgroundStop()
+	a.bgMu.Lock()
+	timedOut := a.bgTimedOut
+	a.bgMu.Unlock()
+	if !timedOut {
+		waitCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+		_ = a.WaitBackground(waitCtx)
+		cancel()
+	}
+	if a.peerClient != nil {
+		a.peerClient.CloseIdleConnections()
+	}
+	return a.Store.Close()
 }
 
 func resolveStaticFS(override fs.FS) fs.FS {
@@ -389,6 +479,8 @@ const (
 	peerBurst       = 30
 	peerKeyRate     = 30 // per minute per verified sender key_id
 	peerKeyBurst    = 15
+	preDialRate     = 10 // per minute per unverified key_id before outbound GetServerKey
+	preDialBurst    = 5
 	groupEventRate  = 10 // per minute per (group_id, actor_key_id)
 	groupEventBurst = 5
 	authMaxBody     = 64 << 10
@@ -396,8 +488,8 @@ const (
 	readDeadline    = 30 * time.Second
 )
 
-func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string) http.Handler {
-	withClientKey := edge.WithClientKey(clientIPHeader)
+func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string, trustedProxies []netip.Prefix) http.Handler {
+	withClientKey := edge.WithClientKey(clientIPHeader, trustedProxies...)
 	withReadDeadline := edge.ReadDeadline(readDeadline)
 	mux := http.NewServeMux()
 	// Body limits are per route; never one global MaxBytesReader on the mux.

@@ -12,18 +12,20 @@ var _ store.EventBroker = (*Broker)(nil)
 // Each subscriber receives a buffered-1 signal channel so slow subscribers
 // never block SQLite writers.
 type Broker struct {
-	mu        sync.Mutex
-	subs      map[chan struct{}]struct{}
-	done      chan struct{}
-	closeOnce func()
+	mu          sync.Mutex
+	subs        map[chan struct{}]struct{}
+	sessionSubs map[chan struct{}]struct{}
+	done        chan struct{}
+	closeOnce   func()
 }
 
 // NewBroker constructs a ready-to-use Broker.
 func NewBroker() *Broker {
 	done := make(chan struct{})
 	return &Broker{
-		subs: make(map[chan struct{}]struct{}),
-		done: done,
+		subs:        make(map[chan struct{}]struct{}),
+		sessionSubs: make(map[chan struct{}]struct{}),
+		done:        done,
 		closeOnce: sync.OnceFunc(func() {
 			close(done)
 		}),
@@ -55,6 +57,36 @@ func (b *Broker) Subscribe() (<-chan struct{}, func()) {
 	unsubscribe := sync.OnceFunc(func() {
 		b.mu.Lock()
 		delete(b.subs, ch)
+		b.mu.Unlock()
+	})
+	return ch, unsubscribe
+}
+
+// NotifySessionChange wakes all registered session-change subscribers without blocking.
+func (b *Broker) NotifySessionChange() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for ch := range b.sessionSubs {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// SubscribeSessionChange registers a session-change subscriber and returns its
+// buffered-1 wake-up channel along with an idempotent unsubscribe function.
+func (b *Broker) SubscribeSessionChange() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+
+	b.mu.Lock()
+	b.sessionSubs[ch] = struct{}{}
+	b.mu.Unlock()
+
+	unsubscribe := sync.OnceFunc(func() {
+		b.mu.Lock()
+		delete(b.sessionSubs, ch)
 		b.mu.Unlock()
 	})
 	return ch, unsubscribe

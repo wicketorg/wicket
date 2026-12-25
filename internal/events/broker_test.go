@@ -89,6 +89,15 @@ func newTestEventServer(
 	interceptors ...func(*store.Store) connect.ServerInterceptor,
 ) (*store.Store, *events.Broker, wicketv1connect.ClientServiceClient) {
 	t.Helper()
+	return newTestEventServerWithTick(t, 10*time.Millisecond, interceptors...)
+}
+
+func newTestEventServerWithTick(
+	t *testing.T,
+	recheckTick time.Duration,
+	interceptors ...func(*store.Store) connect.ServerInterceptor,
+) (*store.Store, *events.Broker, wicketv1connect.ClientServiceClient) {
+	t.Helper()
 
 	broker := events.NewBroker()
 	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithEventBroker(broker))
@@ -104,7 +113,9 @@ func newTestEventServer(
 	if err != nil {
 		t.Fatalf("events.NewService: %v", err)
 	}
-	events.SetRecheckTick(svc, 10*time.Millisecond)
+	if recheckTick > 0 {
+		events.SetRecheckTick(svc, recheckTick)
+	}
 
 	serverInterceptors := make([]connect.ServerInterceptor, 0, len(interceptors))
 	for _, newInterceptor := range interceptors {
@@ -217,6 +228,73 @@ func TestBrokerFanOutSlowSubscriberAndUnsubscribe(t *testing.T) {
 	}
 }
 
+func assertStreamReady(t *testing.T, msg *wicketv1.SubscribeEventsResponse, wantCursor int64) {
+	t.Helper()
+	if msg.GetEventId() != 0 {
+		t.Fatalf("StreamReady EventId = %d, want 0", msg.GetEventId())
+	}
+	ready := msg.GetStreamReady()
+	if ready == nil {
+		t.Fatalf("expected StreamReady as first frame, got %v", msg)
+	}
+	if ready.GetCursor() != wantCursor {
+		t.Fatalf("StreamReady cursor = %d, want %d", ready.GetCursor(), wantCursor)
+	}
+}
+
+func TestBrokerSessionChangeFanOutAndUnsubscribe(t *testing.T) {
+	t.Parallel()
+
+	broker := events.NewBroker()
+	t.Cleanup(broker.Close)
+
+	ch1, unsub1 := broker.SubscribeSessionChange()
+	ch2, unsub2 := broker.SubscribeSessionChange()
+	slowCh, unsubSlow := broker.SubscribeSessionChange()
+
+	// Multiple notifications coalesce to 1 without blocking.
+	for range 10 {
+		broker.NotifySessionChange()
+	}
+
+	for name, ch := range map[string]<-chan struct{}{"ch1": ch1, "ch2": ch2} {
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatalf("%s did not receive session change signal", name)
+		}
+	}
+
+	select {
+	case <-slowCh:
+	default:
+		t.Fatal("slowCh expected 1 buffered signal")
+	}
+	select {
+	case <-slowCh:
+		t.Fatal("slowCh should have coalesced signals to 1")
+	default:
+	}
+
+	// Unsubscribe is idempotent and stops further notifications.
+	unsub1()
+	unsub1()
+	broker.NotifySessionChange()
+	select {
+	case <-ch1:
+		t.Fatal("unsubscribed ch1 should not receive signals")
+	default:
+	}
+	select {
+	case <-ch2:
+	case <-time.After(time.Second):
+		t.Fatal("ch2 did not receive second session change signal")
+	}
+
+	unsub2()
+	unsubSlow()
+}
+
 func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
 	t.Parallel()
 
@@ -257,6 +335,13 @@ func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
 	}()
 
 	waitForSubscriberCount(t, broker, 1)
+
+	select {
+	case ready := <-receivedCh:
+		assertStreamReady(t, ready, old2.ID)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for StreamReady")
+	}
 
 	// Append all 4 live event types in order.
 	liveEvents := []*wicketv1.SubscribeEventsResponse{
@@ -346,7 +431,13 @@ func TestSubscribeEventsReplaysAfterCursorAndStreamsLive(t *testing.T) {
 	}
 	defer func() { _ = stream.Close() }()
 
-	// Should replay ev2 immediately.
+	// Should receive StreamReady with the requested cursor, then replay ev2 immediately.
+	ready, err := stream.Receive()
+	if err != nil {
+		t.Fatalf("expected StreamReady, stream err: %v", err)
+	}
+	assertStreamReady(t, ready, ev1.ID)
+
 	msg2, err := stream.Receive()
 	if err != nil {
 		t.Fatalf("expected ev2, stream err: %v", err)
@@ -432,6 +523,11 @@ func TestSubscribeEventsPrunedCursorReturnsFailedPrecondition(t *testing.T) {
 		t.Fatalf("SubscribeEvents boundary call: %v", err)
 	}
 	defer func() { _ = okStream.Close() }()
+	okReady, err := okStream.Receive()
+	if err != nil {
+		t.Fatalf("expected StreamReady, got err: %v", err)
+	}
+	assertStreamReady(t, okReady, ids[2])
 	okMsg, err := okStream.Receive()
 	if err != nil {
 		t.Fatalf("expected retained event ids[3], got err: %v", err)
@@ -482,6 +578,12 @@ func TestSubscribeEventsPrunedAfterEmptyTableStart(t *testing.T) {
 	defer func() { _ = stream.Close() }()
 
 	waitForSubscriberCount(t, broker, 1)
+
+	ready, err := stream.Receive()
+	if err != nil {
+		t.Fatalf("expected StreamReady, got err: %v", err)
+	}
+	assertStreamReady(t, ready, 0)
 
 	// Insert and prune in one transaction so the subscriber never sees the
 	// events before the prune.
@@ -613,5 +715,91 @@ func TestSubscribeEventsEndsWhenSessionDeleted(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("stream did not end after the session was deleted")
+	}
+}
+
+func TestSubscribeEventsEndsImmediatelyOnSessionChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	// Use default 30s re-check tick so the test only passes if NotifySessionChange wakes the stream.
+	st, broker, client := newTestEventServerWithTick(t, 0, func(st *store.Store) connect.ServerInterceptor {
+		authSvc, err := auth.NewService(st, auth.Config{PublicURL: "http://wicket.local"})
+		if err != nil {
+			t.Fatalf("auth.NewService: %v", err)
+		}
+		return authSvc.SessionInterceptor()
+	})
+
+	const token = "test-session-immediate"
+	tokenHash := sha256.Sum256([]byte(token))
+	nowMs := time.Now().UnixMilli()
+	if _, err := st.Writer().InsertSession(ctx, sqlcgen.InsertSessionParams{
+		TokenHash:  tokenHash[:],
+		CreatedAt:  nowMs,
+		ExpiresAt:  nowMs + time.Hour.Milliseconds(),
+		LastSeenAt: nowMs,
+	}); err != nil {
+		t.Fatalf("InsertSession: %v", err)
+	}
+
+	callCtx, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Cookie", "wicket_session="+token)
+	stream, err := client.SubscribeEvents(callCtx, &wicketv1.SubscribeEventsRequest{})
+	if err != nil {
+		t.Fatalf("SubscribeEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	ready, err := stream.Receive()
+	if err != nil {
+		t.Fatalf("expected StreamReady, got err: %v", err)
+	}
+	assertStreamReady(t, ready, 0)
+
+	receivedCh := make(chan *wicketv1.SubscribeEventsResponse, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			msg, recvErr := stream.Receive()
+			if recvErr != nil {
+				errCh <- recvErr
+				return
+			}
+			receivedCh <- msg
+		}
+	}()
+
+	waitForSubscriberCount(t, broker, 1)
+
+	// A session change while this session is still valid must leave the stream open.
+	broker.NotifySessionChange()
+	liveEv, err := events.Append(ctx, st, events.ContactRemoved("p-still-valid", "c-1"), nowMs)
+	if err != nil {
+		t.Fatalf("append live event: %v", err)
+	}
+	select {
+	case msg := <-receivedCh:
+		if msg.GetEventId() != liveEv.ID || msg.GetContactRemoved().GetContactId() != "p-still-valid" {
+			t.Fatalf("unexpected live event: %v", msg)
+		}
+	case recvErr := <-errCh:
+		t.Fatalf("stream ended while session was still valid: %v", recvErr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for live event after benign NotifySessionChange")
+	}
+
+	if err := st.Writer().DeleteSessionByTokenHash(ctx, tokenHash[:]); err != nil {
+		t.Fatalf("DeleteSessionByTokenHash: %v", err)
+	}
+	broker.NotifySessionChange()
+
+	select {
+	case err := <-errCh:
+		if connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatalf("expected Unauthenticated, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream did not end immediately after NotifySessionChange")
 	}
 }

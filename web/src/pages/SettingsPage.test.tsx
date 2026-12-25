@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
@@ -94,9 +94,9 @@ describe("SettingsPage", () => {
     await user.type(nameInput, "Alice Smith");
     await user.click(screen.getByRole("button", { name: /^save$/i }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Display name updated.",
-    );
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent("Display name updated.");
     expect(client.updateDisplayName).toHaveBeenCalledWith({
       displayName: "Alice Smith",
     });
@@ -267,9 +267,9 @@ describe("SettingsPage", () => {
     expect(confirmBtn).toHaveFocus();
     await user.click(confirmBtn);
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Passkey deleted.",
-    );
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent("Passkey deleted.");
     expect(screen.getByRole("heading", { name: "Passkeys" })).toHaveFocus();
     expect(auth.beginLogin).toHaveBeenCalledTimes(1);
     expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
@@ -298,9 +298,9 @@ describe("SettingsPage", () => {
       await screen.findByRole("button", { name: "Confirm with your passkey" }),
     );
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Signed out on all other devices.",
-    );
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent("Signed out on all other devices.");
     expect(
       screen.getByRole("button", { name: "Sign out everywhere" }),
     ).toHaveFocus();
@@ -327,9 +327,9 @@ describe("SettingsPage", () => {
       await screen.findByRole("button", { name: "Confirm with your passkey" }),
     );
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Confirmed. Select Add passkey again.",
-    );
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent("Confirmed. Select Add passkey again.");
     expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
     expect(webauthn.startRegistration).not.toHaveBeenCalled();
     expect(client.beginAddPasskey).toHaveBeenCalledTimes(1);

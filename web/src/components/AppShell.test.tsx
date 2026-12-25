@@ -15,6 +15,10 @@ import {
   MessageStatus,
 } from "../gen/wicket/v1/client_pb";
 import { ApiProvider, type WicketClients } from "../lib/api";
+import {
+  type EventStreamStatus,
+  EventStreamStatusContext,
+} from "../lib/events";
 import { createMockClients, renderApp } from "../test/mockClients";
 import { AppShell } from "./AppShell";
 
@@ -22,6 +26,7 @@ function renderShell(
   clients: WicketClients,
   initialEntry: string,
   children: ReactNode = <h1>Content</h1>,
+  streamStatus: EventStreamStatus = "connected",
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -30,9 +35,11 @@ function renderShell(
   return render(
     <ApiProvider clients={clients}>
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[initialEntry]}>
-          <AppShell>{children}</AppShell>
-        </MemoryRouter>
+        <EventStreamStatusContext value={streamStatus}>
+          <MemoryRouter initialEntries={[initialEntry]}>
+            <AppShell>{children}</AppShell>
+          </MemoryRouter>
+        </EventStreamStatusContext>
       </QueryClientProvider>
     </ApiProvider>,
   );
@@ -264,5 +271,50 @@ describe("AppShell", () => {
     expect(chatRoot).toHaveClass("h-dvh", "overflow-hidden");
     expect(chatRoot).not.toHaveClass("min-h-dvh");
     expect(chatMain).toHaveClass("flex", "min-h-0", "flex-col");
+  });
+
+  it("renders connecting, reconnecting, and offline statuses in the sidebar footer", async () => {
+    const { clients, client } = createMockClients();
+    client.getProfile.mockResolvedValue(
+      create(GetProfileResponseSchema, {
+        displayName: "Alex Rivera",
+        publicUrl: "https://rivera.place",
+        keyId: "key-fp-1",
+      }),
+    );
+
+    const { unmount } = renderShell(
+      clients,
+      "/chat/conv-1",
+      <div>Thread</div>,
+      "connecting",
+    );
+    const sidebar1 = screen.getByRole("complementary");
+    expect(
+      await within(sidebar1).findByText("Alex Rivera"),
+    ).toBeInTheDocument();
+    expect(
+      await within(sidebar1).findByText(/connecting to/i),
+    ).toHaveTextContent("Connecting to rivera.place…");
+    unmount();
+
+    const { unmount: unmount2 } = renderShell(
+      clients,
+      "/chat/conv-1",
+      <div>Thread</div>,
+      "reconnecting",
+    );
+    const sidebar2 = screen.getByRole("complementary");
+    expect(
+      await within(sidebar2).findByText("Alex Rivera"),
+    ).toBeInTheDocument();
+    expect(
+      await within(sidebar2).findByText(/reconnecting to/i),
+    ).toHaveTextContent("Reconnecting to rivera.place…");
+    unmount2();
+
+    renderShell(clients, "/chat/conv-1", <div>Thread</div>, "offline");
+    const sidebar3 = screen.getByRole("complementary");
+    expect(await within(sidebar3).findByText("Offline")).toBeInTheDocument();
   });
 });

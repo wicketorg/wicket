@@ -5,13 +5,10 @@ package controloutbox
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"sync"
 	"time"
 	"uuid"
@@ -23,29 +20,30 @@ import (
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 const (
 	// DefaultMaxWorkers bounds concurrent outbound control RPC deliveries.
-	DefaultMaxWorkers = 8
+	DefaultMaxWorkers = peertransport.DefaultMaxWorkers
 
 	// DefaultDeliveryTimeout bounds each individual outbound peer RPC.
 	DefaultDeliveryTimeout = 10 * time.Second
 
 	// DefaultBaseBackoff is the initial retry delay after a transient failure.
-	DefaultBaseBackoff = 2 * time.Second
+	DefaultBaseBackoff = peertransport.DefaultBaseBackoff
 
 	// DefaultMaxBackoff caps the exponential retry delay.
-	DefaultMaxBackoff = 15 * time.Minute
+	DefaultMaxBackoff = peertransport.DefaultMaxBackoff
 
 	// DefaultMaxRetryWindow is the maximum time window over which transient
 	// failures are retried (7 days).
 	DefaultMaxRetryWindow = 7 * 24 * time.Hour
 
 	// DefaultPollInterval is the upper bound between idle outbox checks.
-	DefaultPollInterval = 5 * time.Second
+	DefaultPollInterval = peertransport.DefaultPollInterval
 
 	// DefaultMaxPendingPeerAttempts bounds retries for a group_pending_peers row
 	// before it is deleted.
@@ -63,20 +61,17 @@ const (
 	// RPCTypeRespondDirectMessage sends PeerService.RespondDirectMessage.
 	RPCTypeRespondDirectMessage = "respond_direct_message"
 
-	finalizeDBTimeout   = 5 * time.Second
-	maxInFlightPerPeer  = 2
-	maxBackoffShiftBits = 30
+	finalizeDBTimeout     = 5 * time.Second
+	maxInFlightPerPeer    = peertransport.DefaultMaxInFlightPerPeer
+	maxPendingPeerWorkers = 2
 )
 
 // ErrPermanent wraps an error that must not be retried by the control_outbox worker.
-var ErrPermanent = errors.New("permanent control delivery error")
+var ErrPermanent = peertransport.ErrPermanent
 
 // Permanent wraps err so the control_outbox worker treats it as a permanent failure.
 func Permanent(err error) error {
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("%w: %w", ErrPermanent, err)
+	return peertransport.Permanent(err)
 }
 
 // Config configures a control_outbox Worker.
@@ -189,28 +184,23 @@ type Worker struct {
 	peerClient             *peerclient.Client
 	registry               *peercrypto.Registry
 	coder                  *peercrypto.EnvelopeCoder
-	isOwnAudience          func(string) bool
+	isOwnAudience          peertransport.AudienceMatcher
 	logger                 *slog.Logger
-	maxWorkers             int
 	deliveryTimeout        time.Duration
-	baseBackoff            time.Duration
-	maxBackoff             time.Duration
 	maxRetryWindow         time.Duration
 	pollInterval           time.Duration
 	maxPendingPeerAttempts int
 	now                    func() time.Time
-	backoffFn              func(attempt int64) time.Duration
+	engine                 *peertransport.DeliveryEngine[sqlcgen.ControlOutbox]
 
-	wakeCh chan struct{}
-	doneCh chan struct{}
+	pendingWakeCh chan struct{}
+	pendingDoneCh chan struct{}
 
 	handlersMu   sync.RWMutex
 	handlers     map[string]Handler
 	materializer PendingPeerMaterializer
 
-	mu              sync.Mutex
-	inFlight        map[int64]struct{}
-	inFlightPerPeer map[int64]int
+	pendingMu       sync.Mutex
 	pendingInFlight map[pendingInFlightKey]struct{}
 }
 
@@ -246,27 +236,9 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		pc = peerclient.New(peerclient.Config{})
 	}
 
-	maxWorkers := cfg.MaxWorkers
-	if maxWorkers <= 0 {
-		maxWorkers = DefaultMaxWorkers
-	}
-
 	deliveryTimeout := cfg.DeliveryTimeout
 	if deliveryTimeout <= 0 {
 		deliveryTimeout = DefaultDeliveryTimeout
-	}
-
-	baseBackoff := cfg.BaseBackoff
-	if baseBackoff <= 0 {
-		baseBackoff = DefaultBaseBackoff
-	}
-
-	maxBackoff := cfg.MaxBackoff
-	if maxBackoff <= 0 {
-		maxBackoff = DefaultMaxBackoff
-	}
-	if maxBackoff < baseBackoff {
-		maxBackoff = baseBackoff
 	}
 
 	maxRetryWindow := cfg.MaxRetryWindow
@@ -296,26 +268,41 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		coder:                  coder,
 		isOwnAudience:          cfg.IsOwnAudience,
 		logger:                 logger,
-		maxWorkers:             maxWorkers,
 		deliveryTimeout:        deliveryTimeout,
-		baseBackoff:            baseBackoff,
-		maxBackoff:             maxBackoff,
 		maxRetryWindow:         maxRetryWindow,
 		pollInterval:           pollInterval,
 		maxPendingPeerAttempts: maxPendingAttempts,
 		now:                    nowFn,
-		wakeCh:                 make(chan struct{}, 1),
-		doneCh:                 make(chan struct{}, 1),
+		pendingWakeCh:          make(chan struct{}, 1),
+		pendingDoneCh:          make(chan struct{}, 1),
 		handlers:               make(map[string]Handler),
-		inFlight:               make(map[int64]struct{}, maxWorkers),
-		inFlightPerPeer:        make(map[int64]int, maxWorkers),
 		pendingInFlight:        make(map[pendingInFlightKey]struct{}),
 	}
-	if cfg.Backoff != nil {
-		w.backoffFn = cfg.Backoff
-	} else {
-		w.backoffFn = w.defaultBackoff
+	engine, err := peertransport.NewDeliveryEngine(peertransport.DeliveryEngineConfig[sqlcgen.ControlOutbox]{
+		Name:               "control_outbox",
+		MaxWorkers:         cfg.MaxWorkers,
+		MaxInFlightPerPeer: maxInFlightPerPeer,
+		BaseBackoff:        cfg.BaseBackoff,
+		MaxBackoff:         cfg.MaxBackoff,
+		PollInterval:       pollInterval,
+		Now:                nowFn,
+		Backoff:            cfg.Backoff,
+		Logger:             logger,
+		ListDue: func(ctx context.Context, nowMs, perPeerLimit, rowLimit int64) ([]sqlcgen.ControlOutbox, error) {
+			return st.ListDueControlOutboxFair(ctx, nowMs, perPeerLimit, rowLimit)
+		},
+		NextAttemptAt: func(ctx context.Context) (int64, bool) {
+			nextAttemptMs, lookupErr := st.Reader().GetNextControlOutboxAttemptAt(ctx)
+			return nextAttemptMs, lookupErr == nil
+		},
+		RowID:   func(row sqlcgen.ControlOutbox) int64 { return row.ID },
+		PeerID:  func(row sqlcgen.ControlOutbox) int64 { return row.PeerID },
+		Deliver: w.deliverOne,
+	})
+	if err != nil {
+		return nil, err
 	}
+	w.engine = engine
 
 	return w, nil
 }
@@ -372,17 +359,32 @@ func EnqueueTx(
 	})
 }
 
-// Wake signals the worker loop to inspect control_outbox immediately.
+// Wake signals both the control_outbox delivery engine and the pending-peer
+// verification loop to inspect their queues immediately.
 func (w *Worker) Wake() {
+	w.engine.Wake()
 	select {
-	case w.wakeCh <- struct{}{}:
+	case w.pendingWakeCh <- struct{}{}:
 	default:
 	}
 }
 
-// Run executes the control_outbox delivery loop until ctx is cancelled, then
-// waits for all in-flight deliveries to finish before returning.
+// Run executes the control_outbox delivery engine and the dedicated pending-peer
+// verification loop until ctx is cancelled, then waits for all in-flight work
+// to finish before returning.
 func (w *Worker) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
+	wg.Go(func() {
+		w.engine.Run(ctx)
+	})
+	wg.Go(func() {
+		w.runPendingPeers(ctx)
+	})
+}
+
+func (w *Worker) runPendingPeers(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
@@ -391,17 +393,17 @@ func (w *Worker) Run(ctx context.Context) {
 			return
 		}
 
-		w.dispatchDue(ctx, &wg)
+		w.dispatchDuePendingPeers(ctx, &wg)
 
-		delay := w.nextSleepDelay(ctx)
+		delay := w.nextPendingSleepDelay(ctx)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case <-w.wakeCh:
+		case <-w.pendingWakeCh:
 			timer.Stop()
-		case <-w.doneCh:
+		case <-w.pendingDoneCh:
 			timer.Stop()
 		case <-timer.C:
 		}
@@ -737,140 +739,31 @@ func (w *Worker) SignedPeerCall(
 	respMsg proto.Message,
 	call func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
 ) error {
-	signedReq, err := w.coder.SignMessage(
-		procedure,
-		peercrypto.DirectionRequest,
-		dc.LocalKey.SuiteID,
-		dc.LocalKey.KeyID,
-		dc.LocalKey.PrivateKey,
+	return peertransport.SignedPeerCall(
+		ctx,
+		w.peerClient,
+		w.coder,
+		w.isOwnAudience,
 		dc.Peer.BaseUrl,
-		nil,
-		reqMsg,
-	)
-	if err != nil {
-		return Permanent(fmt.Errorf("sign %s request: %w", procedure, err))
-	}
-	reqHash, err := peercrypto.RequestHash(signedReq, procedure)
-	if err != nil {
-		return Permanent(fmt.Errorf("hash %s request: %w", procedure, err))
-	}
-
-	remoteClient, err := w.peerClient.PeerServiceClient(dc.Peer.BaseUrl)
-	if err != nil {
-		return fmt.Errorf("create peer client: %w", err)
-	}
-
-	respEnv, err := call(remoteClient, signedReq)
-	if err != nil {
-		return err
-	}
-
-	if respEnv == nil {
-		return Permanent(fmt.Errorf("%w: peer returned empty signed response", peerclient.ErrInvalidResponse))
-	}
-	if respEnv.GetSuiteId() != dc.PeerKey.SuiteID ||
-		subtle.ConstantTimeCompare([]byte(respEnv.GetKeyId()), []byte(dc.PeerKey.KeyID)) != 1 {
-		return Permanent(fmt.Errorf("%w: peer response key did not match pinned peer key", peerclient.ErrInvalidResponse))
-	}
-	if !w.isOwnAudience(respEnv.GetAudience()) || subtle.ConstantTimeCompare(respEnv.GetRequestHash(), reqHash) != 1 {
-		return Permanent(fmt.Errorf("%w: peer response does not match request", peerclient.ErrInvalidResponse))
-	}
-
-	if err := w.coder.VerifyAndUnmarshal(
-		respEnv,
+		dc.PeerKey,
+		dc.LocalKey,
 		procedure,
-		peercrypto.DirectionResponse,
-		dc.PeerKey.PublicKey,
+		reqMsg,
 		respMsg,
-	); err != nil {
-		if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {
-			return fmt.Errorf("verify peer response timestamp: %w", err)
-		}
-		return Permanent(fmt.Errorf("%w: verify peer response: %w", peerclient.ErrInvalidResponse, err))
-	}
-
-	return nil
-}
-
-func (w *Worker) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
-	w.mu.Lock()
-	inFlightCount := len(w.inFlight) + len(w.pendingInFlight)
-	w.mu.Unlock()
-
-	if inFlightCount >= w.maxWorkers {
-		return
-	}
-
-	limit := int64(w.maxWorkers + inFlightCount)
-	rows, err := w.store.Reader().ListDueControlOutboxFair(ctx, sqlcgen.ListDueControlOutboxFairParams{
-		NextAttemptAt: w.now().UnixMilli(),
-		PerPeerLimit:  maxInFlightPerPeer,
-		RowLimit:      limit,
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			w.logger.Error("control_outbox: list due rows failed", "error", err)
-		}
-		return
-	}
-
-	for _, row := range rows {
-		if ctx.Err() != nil {
-			return
-		}
-
-		w.mu.Lock()
-		if len(w.inFlight)+len(w.pendingInFlight) >= w.maxWorkers {
-			w.mu.Unlock()
-			return
-		}
-		if _, busy := w.inFlight[row.ID]; busy {
-			w.mu.Unlock()
-			continue
-		}
-		if w.inFlightPerPeer[row.PeerID] >= maxInFlightPerPeer {
-			w.mu.Unlock()
-			continue
-		}
-		w.inFlight[row.ID] = struct{}{}
-		w.inFlightPerPeer[row.PeerID]++
-		w.mu.Unlock()
-
-		wg.Go(func() {
-			progressed := false
-			defer func() {
-				w.mu.Lock()
-				delete(w.inFlight, row.ID)
-				if w.inFlightPerPeer[row.PeerID] <= 1 {
-					delete(w.inFlightPerPeer, row.PeerID)
-				} else {
-					w.inFlightPerPeer[row.PeerID]--
-				}
-				w.mu.Unlock()
-				if progressed {
-					select {
-					case w.doneCh <- struct{}{}:
-					default:
-					}
-				}
-			}()
-			progressed = w.deliverOne(ctx, row)
-		})
-	}
-
-	w.dispatchDuePendingPeers(ctx, wg)
+		call,
+	)
 }
 
 func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup) {
-	w.mu.Lock()
-	inFlightCount := len(w.inFlight) + len(w.pendingInFlight)
-	w.mu.Unlock()
+	w.pendingMu.Lock()
+	inFlightCount := len(w.pendingInFlight)
+	w.pendingMu.Unlock()
 
-	if inFlightCount >= w.maxWorkers {
+	if inFlightCount >= maxPendingPeerWorkers {
 		return
 	}
 
-	limit := int64(w.maxWorkers + inFlightCount)
+	limit := int64(maxPendingPeerWorkers + inFlightCount)
 	rows, err := w.store.Reader().ListDueGroupPendingPeers(ctx, sqlcgen.ListDueGroupPendingPeersParams{
 		NextAttemptAt: w.now().UnixMilli(),
 		Limit:         limit,
@@ -888,27 +781,27 @@ func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup
 		}
 
 		key := makePendingInFlightKey(row.ExpectedKeyID, row.BaseUrl)
-		w.mu.Lock()
-		if len(w.inFlight)+len(w.pendingInFlight) >= w.maxWorkers {
-			w.mu.Unlock()
+		w.pendingMu.Lock()
+		if len(w.pendingInFlight) >= maxPendingPeerWorkers {
+			w.pendingMu.Unlock()
 			return
 		}
 		if _, busy := w.pendingInFlight[key]; busy {
-			w.mu.Unlock()
+			w.pendingMu.Unlock()
 			continue
 		}
 		w.pendingInFlight[key] = struct{}{}
-		w.mu.Unlock()
+		w.pendingMu.Unlock()
 
 		wg.Go(func() {
 			progressed := false
 			defer func() {
-				w.mu.Lock()
+				w.pendingMu.Lock()
 				delete(w.pendingInFlight, key)
-				w.mu.Unlock()
+				w.pendingMu.Unlock()
 				if progressed {
 					select {
-					case w.doneCh <- struct{}{}:
+					case w.pendingDoneCh <- struct{}{}:
 					default:
 					}
 				}
@@ -975,7 +868,7 @@ func (w *Worker) processPendingPeer(parentCtx context.Context, row sqlcgen.ListD
 	}
 
 	nextAttempts := currentRow.Attempts + 1
-	delay := max(w.backoffFn(nextAttempts), negTTL)
+	delay := max(w.engine.Backoff(nextAttempts), negTTL)
 	nextAttemptMs := nowMs + delay.Milliseconds()
 
 	if nextAttempts >= int64(w.maxPendingPeerAttempts) || nextAttemptMs > maxRetryUntil {
@@ -1008,32 +901,18 @@ func (w *Worker) deletePendingPeerRow(parentCtx context.Context, row sqlcgen.Gro
 	}
 }
 
-func (w *Worker) nextSleepDelay(ctx context.Context) time.Duration {
-	var nextAttemptMs int64
-	hasNext := false
-
-	if outboxNext, err := w.store.Reader().GetNextControlOutboxAttemptAt(ctx); err == nil {
-		nextAttemptMs = outboxNext
-		hasNext = true
-	}
-	if pendingNext, err := w.store.Reader().GetNextGroupPendingPeerAttemptAt(ctx); err == nil {
-		if !hasNext || pendingNext < nextAttemptMs {
-			nextAttemptMs = pendingNext
-			hasNext = true
-		}
-	}
-	if !hasNext {
+func (w *Worker) nextPendingSleepDelay(ctx context.Context) time.Duration {
+	pendingNext, err := w.store.Reader().GetNextGroupPendingPeerAttemptAt(ctx)
+	if err != nil {
 		return w.pollInterval
 	}
 
-	nowMs := w.now().UnixMilli()
-	diffMs := nextAttemptMs - nowMs
+	diffMs := pendingNext - w.now().UnixMilli()
 	if diffMs <= 0 {
 		return w.pollInterval
 	}
 
-	delay := time.Duration(diffMs) * time.Millisecond
-	return min(delay, w.pollInterval)
+	return min(time.Duration(diffMs)*time.Millisecond, w.pollInterval)
 }
 
 func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox) bool {
@@ -1082,17 +961,17 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 	}
 
 	if handler.RequiresPeerKey {
-		peerKeys, keysErr := w.store.Reader().ListPeerKeysByPeerID(parentCtx, peerRow.ID)
+		peerKey, keysErr := peertransport.ResolveActivePeerKey(parentCtx, w.store.Reader(), peerRow.ID)
 		if keysErr != nil {
+			if errors.Is(keysErr, sql.ErrNoRows) {
+				return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("peer has no verified signing key")))
+			}
 			if parentCtx.Err() == nil {
-				w.logger.Error("control_outbox: list peer keys failed", "outbox_id", row.ID, "peer_id", peerRow.ID, "error", keysErr)
+				w.logger.Error("control_outbox: resolve active peer key failed", "outbox_id", row.ID, "peer_id", peerRow.ID, "error", keysErr)
 			}
 			return false
 		}
-		if len(peerKeys) == 0 {
-			return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("peer has no verified signing key")))
-		}
-		dc.PeerKey = peerKeys[len(peerKeys)-1]
+		dc.PeerKey = peerKey
 
 		localKey, keyErr := w.store.Reader().GetActiveServerKey(parentCtx)
 		if keyErr != nil {
@@ -1134,7 +1013,7 @@ func (w *Worker) handleFailure(parentCtx context.Context, row sqlcgen.ControlOut
 
 	nowMs := w.now().UnixMilli()
 	nextAttempts := row.Attempts + 1
-	delay := max(w.backoffFn(nextAttempts), 0)
+	delay := max(w.engine.Backoff(nextAttempts), 0)
 	nextAttemptMs := nowMs + delay.Milliseconds()
 
 	if nowMs >= row.MaxRetryUntil || nextAttemptMs > row.MaxRetryUntil {
@@ -1233,31 +1112,4 @@ func (w *Worker) deleteOrphan(parentCtx context.Context, outboxID int64) bool {
 		return false
 	}
 	return true
-}
-
-func (w *Worker) defaultBackoff(attempt int64) time.Duration {
-	if attempt < 1 {
-		attempt = 1
-	}
-	shift := min(attempt-1, maxBackoffShiftBits)
-
-	delay := w.baseBackoff
-	for range shift {
-		if delay >= w.maxBackoff/2 {
-			delay = w.maxBackoff
-			break
-		}
-		delay *= 2
-	}
-	delay = min(delay, w.maxBackoff)
-
-	half := delay / 2
-	if half <= 0 {
-		return delay
-	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(half)))
-	if err != nil {
-		return delay
-	}
-	return half + time.Duration(n.Int64())
 }

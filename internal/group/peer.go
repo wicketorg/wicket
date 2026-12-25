@@ -21,6 +21,7 @@ import (
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -36,45 +37,18 @@ func (s *Service) DeliverGroupInvite(
 	req *wicketv1.SignedEnvelope,
 ) (*wicketv1.SignedEnvelope, error) {
 	env := req
-	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
-	}
-	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, "group invite is for another server")
-	}
-
-	// Resolve sender's verified key BEFORE parsing payload.
-	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
-		}
-		return nil, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
-	}
-	if peerKey.SuiteID != env.GetSuiteId() {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-	}
-
 	var inviteReq wicketv1.DeliverGroupInviteRequest
-	if verifyErr := s.coder.VerifyAndUnmarshal(
+	sender, err := s.peerAuth.Verify(
+		ctx,
 		env,
 		wicketv1connect.PeerServiceDeliverGroupInviteProcedure,
-		peercrypto.DirectionRequest,
-		peerKey.PublicKey,
+		peertransport.VerifyOptions{},
 		&inviteReq,
-	); verifyErr != nil {
-		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed group invite payload")
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid group invite signature")
+	)
+	if err != nil {
+		return nil, err
 	}
-	if peerKey.IsBlocked != 0 {
-		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
-	}
-	if peerKey.IsContact == 0 {
+	if !sender.IsContact {
 		return nil, connect.NewError(connect.CodePermissionDenied, "only 1-on-1 contacts can send group invites")
 	}
 
@@ -144,10 +118,10 @@ func (s *Service) DeliverGroupInvite(
 		return nil, connect.NewError(connect.CodePermissionDenied, "inviter is not an owner or admin in group snapshot")
 	}
 
-	if verifyErr := peercrypto.VerifyGroupInviteProof(s.registry, proof, peerKey.PublicKey); verifyErr != nil {
+	if verifyErr := peercrypto.VerifyGroupInviteProof(s.registry, proof, sender.PublicKey); verifyErr != nil {
 		return nil, connect.Errorf(connect.CodeUnauthenticated, "invalid invite proof signature: %v", verifyErr).WithCause(verifyErr)
 	}
-	if verifyErr := peercrypto.VerifyGroupSnapshot(s.registry, snap, peerKey.PublicKey); verifyErr != nil {
+	if verifyErr := peercrypto.VerifyGroupSnapshot(s.registry, snap, sender.PublicKey); verifyErr != nil {
 		return nil, connect.Errorf(connect.CodeUnauthenticated, "invalid group snapshot signature: %v", verifyErr).WithCause(verifyErr)
 	}
 
@@ -299,7 +273,7 @@ func (s *Service) DeliverGroupInvite(
 		InviteId:         proof.GetInviteId(),
 		ReceivedAtUnixMs: receivedAtMs,
 	}
-	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceDeliverGroupInviteProcedure, localKey, peerKey.BaseUrl, respMsg)
+	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceDeliverGroupInviteProcedure, localKey, sender.BaseURL, respMsg)
 	if err != nil {
 		return nil, err
 	}
@@ -320,11 +294,58 @@ func (s *Service) DeliverGroupEvent(
 	req *wicketv1.SignedEnvelope,
 ) (*wicketv1.SignedEnvelope, error) {
 	env := req
-	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
+	nowMs := s.now().UnixMilli()
+	var eventReq wicketv1.DeliverGroupEventRequest
+	var bootstrapped *bootstrappedJoiner
+	sender, err := s.peerAuth.Verify(
+		ctx,
+		env,
+		wicketv1connect.PeerServiceDeliverGroupEventProcedure,
+		peertransport.VerifyOptions{
+			AllowPendingPromotion: true,
+			OnUnknownKey: func(cbCtx context.Context, cbEnv *wicketv1.SignedEnvelope, dst proto.Message) (*peertransport.VerifiedPeer, error) {
+				evDst, ok := dst.(*wicketv1.DeliverGroupEventRequest)
+				if !ok {
+					return nil, connect.NewError(connect.CodeInternal, "unexpected group event request type")
+				}
+				cbLocalKey, keyErr := s.loadActiveServerKey(cbCtx)
+				if keyErr != nil {
+					return nil, keyErr
+				}
+				boot, bootErr := s.bootstrapUnknownJoiner(cbCtx, cbEnv, cbLocalKey, nowMs, evDst)
+				if bootErr != nil {
+					return nil, bootErr
+				}
+				bootstrapped = boot
+				return &peertransport.VerifiedPeer{
+					KeyID:        boot.keyID,
+					SuiteID:      boot.suiteID,
+					PublicKey:    boot.pubKey,
+					BaseURL:      boot.baseURL,
+					Bootstrapped: true,
+				}, nil
+			},
+		},
+		&eventReq,
+	)
+	if err != nil {
+		return nil, err
 	}
-	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, "group event is for another server")
+
+	if env.GetKeyId() != eventReq.GetActorKeyId() {
+		return nil, connect.NewError(connect.CodePermissionDenied, "envelope key_id must match actor_key_id")
+	}
+	if s.groupEventLimiter != nil && !s.groupEventLimiter.Allow(eventReq.GetGroupId()+"\x00"+eventReq.GetActorKeyId(), s.now()) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, "too many group events from this member; wait a minute and try again")
+	}
+	if valErr := validateDeliverGroupEventRequest(&eventReq); valErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, valErr.Error()).WithCause(valErr)
+	}
+	if verifyErr := peercrypto.VerifyGroupEvent(s.registry, sender.SuiteID, &eventReq, sender.PublicKey); verifyErr != nil {
+		if errors.Is(verifyErr, peercrypto.ErrInvalidGroupEvent) {
+			return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid group event: %v", verifyErr).WithCause(verifyErr)
+		}
+		return nil, connect.Errorf(connect.CodeUnauthenticated, "invalid group event signature: %v", verifyErr).WithCause(verifyErr)
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -334,133 +355,6 @@ func (s *Service) DeliverGroupEvent(
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
 	if err != nil {
 		return nil, err
-	}
-
-	nowMs := s.now().UnixMilli()
-	var eventReq wicketv1.DeliverGroupEventRequest
-	var senderBaseURL string
-	var senderSuiteID string
-	var senderPubKey []byte
-	var senderBlocked bool
-	var bootstrapped *bootstrappedJoiner
-
-	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-	switch {
-	case err == nil:
-		if peerKey.SuiteID != env.GetSuiteId() {
-			return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-		}
-		if verifyErr := s.coder.VerifyAndUnmarshal(
-			env,
-			wicketv1connect.PeerServiceDeliverGroupEventProcedure,
-			peercrypto.DirectionRequest,
-			peerKey.PublicKey,
-			&eventReq,
-		); verifyErr != nil {
-			if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-				return nil, connect.NewError(connect.CodeInvalidArgument, "malformed group event payload")
-			}
-			return nil, connect.NewError(connect.CodeUnauthenticated, "invalid group event signature")
-		}
-		senderBaseURL = peerKey.BaseUrl
-		senderSuiteID = peerKey.SuiteID
-		senderPubKey = peerKey.PublicKey
-		senderBlocked = peerKey.IsBlocked != 0
-
-	case errors.Is(err, sql.ErrNoRows):
-		// Check if sender is a pending group peer awaiting key verification.
-		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
-		switch {
-		case pendErr == nil:
-			promotedPeer, promotedKey, promErr := s.promotePendingPeerOnDemand(ctx, env.GetKeyId())
-			if promErr != nil {
-				return nil, promErr
-			}
-			if promotedKey.SuiteID != env.GetSuiteId() {
-				return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-			}
-			if verifyErr := s.coder.VerifyAndUnmarshal(
-				env,
-				wicketv1connect.PeerServiceDeliverGroupEventProcedure,
-				peercrypto.DirectionRequest,
-				promotedKey.PublicKey,
-				&eventReq,
-			); verifyErr != nil {
-				if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-					return nil, connect.NewError(connect.CodeInvalidArgument, "malformed group event payload")
-				}
-				return nil, connect.NewError(connect.CodeUnauthenticated, "invalid group event signature")
-			}
-			senderBaseURL = promotedPeer.BaseUrl
-			senderSuiteID = promotedKey.SuiteID
-			senderPubKey = promotedKey.PublicKey
-			senderBlocked = promotedPeer.IsBlocked != 0
-		case !errors.Is(pendErr, sql.ErrNoRows):
-			return nil, connect.Errorf(connect.CodeInternal, "lookup pending peer: %v", pendErr).WithCause(pendErr)
-		default:
-			// Re-check peer_keys once in case a concurrent promotion completed
-			// between the two reader queries.
-			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-			switch {
-			case recheckErr == nil:
-				if recheckKey.SuiteID != env.GetSuiteId() {
-					return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-				}
-				if verifyErr := s.coder.VerifyAndUnmarshal(
-					env,
-					wicketv1connect.PeerServiceDeliverGroupEventProcedure,
-					peercrypto.DirectionRequest,
-					recheckKey.PublicKey,
-					&eventReq,
-				); verifyErr != nil {
-					if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-						return nil, connect.NewError(connect.CodeInvalidArgument, "malformed group event payload")
-					}
-					return nil, connect.NewError(connect.CodeUnauthenticated, "invalid group event signature")
-				}
-				senderBaseURL = recheckKey.BaseUrl
-				senderSuiteID = recheckKey.SuiteID
-				senderPubKey = recheckKey.PublicKey
-				senderBlocked = recheckKey.IsBlocked != 0
-			case errors.Is(recheckErr, sql.ErrNoRows):
-				// Unknown key_id: only MEMBER_JOINED can bootstrap trust via invite_proof + GetServerKey.
-				var bootErr error
-				bootstrapped, bootErr = s.bootstrapUnknownJoiner(ctx, env, localKey, nowMs, &eventReq)
-				if bootErr != nil {
-					return nil, bootErr
-				}
-				senderBaseURL = bootstrapped.baseURL
-				senderSuiteID = bootstrapped.suiteID
-				senderPubKey = bootstrapped.pubKey
-			default:
-				return nil, connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr)
-			}
-		}
-
-	default:
-		return nil, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
-	}
-
-	if senderBlocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if env.GetKeyId() != eventReq.GetActorKeyId() {
-		return nil, connect.NewError(connect.CodePermissionDenied, "envelope key_id must match actor_key_id")
-	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
-	}
-	if s.groupEventLimiter != nil && !s.groupEventLimiter.Allow(eventReq.GetGroupId()+"\x00"+eventReq.GetActorKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many group events from this member; wait a minute and try again")
-	}
-	if valErr := validateDeliverGroupEventRequest(&eventReq); valErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, valErr.Error()).WithCause(valErr)
-	}
-	if verifyErr := peercrypto.VerifyGroupEvent(s.registry, senderSuiteID, &eventReq, senderPubKey); verifyErr != nil {
-		if errors.Is(verifyErr, peercrypto.ErrInvalidGroupEvent) {
-			return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid group event: %v", verifyErr).WithCause(verifyErr)
-		}
-		return nil, connect.Errorf(connect.CodeUnauthenticated, "invalid group event signature: %v", verifyErr).WithCause(verifyErr)
 	}
 
 	conv, err := s.store.Reader().GetConversationByPublicID(ctx, eventReq.GetGroupId())
@@ -748,25 +642,11 @@ func (s *Service) DeliverGroupEvent(
 	respMsg := &wicketv1.DeliverGroupEventResponse{
 		Snapshot: respSnap,
 	}
-	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceDeliverGroupEventProcedure, localKey, senderBaseURL, respMsg)
+	signedResp, err := s.signPeerResponse(env, wicketv1connect.PeerServiceDeliverGroupEventProcedure, localKey, sender.BaseURL, respMsg)
 	if err != nil {
 		return nil, err
 	}
 	return signedResp, nil
-}
-
-func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
-	if s.controlOutbox == nil {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, "peer key verification unavailable")
-	}
-	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
-	defer cancel()
-
-	promotedPeer, promotedKey, err := s.controlOutbox.PromotePendingPeerByKeyID(fetchCtx, expectedKeyID)
-	if err != nil {
-		return s.handlePromotePendingPeerError(ctx, expectedKeyID, err)
-	}
-	return promotedPeer, promotedKey, nil
 }
 
 func (s *Service) promotePendingPeerForConversation(ctx context.Context, convID int64, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {

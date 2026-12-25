@@ -1,6 +1,13 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import {
+  createContext,
+  startTransition,
+  use,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { SubscribeEventsResponse } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "./api";
 import { isUnauthenticatedError } from "./errors";
@@ -9,6 +16,16 @@ import {
   updateMessageStatusInCache,
   upsertMessageInCache,
 } from "./messages";
+
+export type EventStreamStatus =
+  "connecting" | "connected" | "reconnecting" | "offline";
+
+export const EventStreamStatusContext =
+  createContext<EventStreamStatus>("connected");
+
+export function useEventStreamStatus(): EventStreamStatus {
+  return use(EventStreamStatusContext);
+}
 
 export type WaitFn = (ms: number, signal: AbortSignal) => Promise<void>;
 
@@ -19,10 +36,31 @@ export interface EventStreamOptions {
   initialRetryDelayMs?: number;
   maxRetryDelayMs?: number;
   wait?: WaitFn;
+  random?: () => number;
 }
 
 const DEFAULT_INITIAL_RETRY_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
+
+function isNavigatorOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+function getInitialStatus(): EventStreamStatus {
+  return isNavigatorOffline() ? "offline" : "connecting";
+}
+
+function invalidateAllStreamQueries(queryClient: QueryClient): void {
+  void Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.contacts }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.conversations }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.invites }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.groupInvites }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.dmRequests }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.groupMembersRoot }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.messagesRoot }),
+  ]);
+}
 
 export function defaultWait(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) {
@@ -174,25 +212,31 @@ export function applyEventToCache(
   }
 }
 
-export function useEventStream(options: EventStreamOptions = {}): void {
+export function useEventStream(
+  options: EventStreamOptions = {},
+): EventStreamStatus {
   const {
     enabled = true,
     onUnauthenticated,
     initialRetryDelayMs = DEFAULT_INITIAL_RETRY_DELAY_MS,
     maxRetryDelayMs = DEFAULT_MAX_RETRY_DELAY_MS,
     wait = defaultWait,
+    random = Math.random,
   } = options;
 
   const { client } = useWicketClients();
   const queryClient = useQueryClient();
+  const [status, setStatus] = useState<EventStreamStatus>(getInitialStatus);
 
   const onUnauthenticatedRef = useRef(onUnauthenticated);
   const waitRef = useRef(wait);
+  const randomRef = useRef(random);
 
   useEffect(() => {
     onUnauthenticatedRef.current = onUnauthenticated;
     waitRef.current = wait;
-  }, [onUnauthenticated, wait]);
+    randomRef.current = random;
+  }, [onUnauthenticated, wait, random]);
 
   useEffect(() => {
     if (!enabled) {
@@ -200,6 +244,53 @@ export function useEventStream(options: EventStreamOptions = {}): void {
     }
 
     const controller = new AbortController();
+    let sleepController: AbortController | null = null;
+
+    const cancelSleep = () => {
+      sleepController?.abort();
+    };
+
+    const setStatusTransition = (
+      next:
+        | EventStreamStatus
+        | ((prev: EventStreamStatus) => EventStreamStatus),
+    ) => {
+      startTransition(() => {
+        setStatus(next);
+      });
+    };
+
+    const onOffline = () => {
+      setStatusTransition("offline");
+    };
+
+    const onOnline = () => {
+      if (!isNavigatorOffline()) {
+        setStatusTransition((prev) =>
+          prev === "offline" ? "reconnecting" : prev,
+        );
+      }
+      cancelSleep();
+    };
+
+    const onVisibilityChange = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
+        cancelSleep();
+      }
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("offline", onOffline);
+      window.addEventListener("online", onOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
+    setStatusTransition(getInitialStatus());
 
     const run = async () => {
       let afterEventId = 0n;
@@ -212,33 +303,23 @@ export function useEventStream(options: EventStreamOptions = {}): void {
             { afterEventId },
             { signal: controller.signal },
           );
-          if (needsResync) {
-            needsResync = false;
-            void Promise.all([
-              queryClient.invalidateQueries({ queryKey: queryKeys.contacts }),
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.conversations,
-              }),
-              queryClient.invalidateQueries({ queryKey: queryKeys.invites }),
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.groupInvites,
-              }),
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.dmRequests,
-              }),
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.groupMembersRoot,
-              }),
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.messagesRoot,
-              }),
-            ]);
-          }
           for await (const resp of stream) {
             if (controller.signal.aborted) {
               return;
             }
-            retryDelayMs = initialRetryDelayMs;
+            setStatusTransition("connected");
+            if (resp.event.case === "streamReady") {
+              retryDelayMs = initialRetryDelayMs;
+              const cursor = resp.event.value.cursor;
+              if (cursor > afterEventId) {
+                afterEventId = cursor;
+              }
+              if (needsResync) {
+                needsResync = false;
+                invalidateAllStreamQueries(queryClient);
+              }
+              continue;
+            }
             if (resp.eventId > 0n && resp.eventId <= afterEventId) {
               continue;
             }
@@ -274,13 +355,28 @@ export function useEventStream(options: EventStreamOptions = {}): void {
           needsResync = true;
         }
 
-        const delay = retryDelayMs;
+        setStatusTransition(isNavigatorOffline() ? "offline" : "reconnecting");
+
+        const halfDelay = retryDelayMs / 2;
+        const delay = halfDelay + randomRef.current() * halfDelay;
         retryDelayMs = Math.min(retryDelayMs * 2, maxRetryDelayMs);
 
+        const sleepAbort = new AbortController();
+        sleepController = sleepAbort;
+        const onEffectAbort = () => sleepAbort.abort();
+        controller.signal.addEventListener("abort", onEffectAbort, {
+          once: true,
+        });
+
         try {
-          await waitRef.current(delay, controller.signal);
+          await waitRef.current(delay, sleepAbort.signal);
         } catch {
-          return;
+          // Interrupted by online, visibilitychange, or unmount.
+        } finally {
+          controller.signal.removeEventListener("abort", onEffectAbort);
+          if (sleepController === sleepAbort) {
+            sleepController = null;
+          }
         }
       }
     };
@@ -289,6 +385,15 @@ export function useEventStream(options: EventStreamOptions = {}): void {
 
     return () => {
       controller.abort();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("offline", onOffline);
+        window.removeEventListener("online", onOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [client, enabled, initialRetryDelayMs, maxRetryDelayMs, queryClient]);
+
+  return status;
 }

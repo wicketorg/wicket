@@ -32,20 +32,6 @@ WHERE next_attempt_at <= ?
 ORDER BY next_attempt_at ASC, id ASC
 LIMIT ?;
 
--- name: ListDueOutboxFair :many
-SELECT o.id, o.message_id, o.peer_id, o.attempts, o.next_attempt_at, o.last_error, o.created_at, o.updated_at
-FROM outbox o
-WHERE o.next_attempt_at <= sqlc.arg(next_attempt_at)
-  AND (
-      SELECT COUNT(*)
-      FROM outbox o2
-      WHERE o2.peer_id = o.peer_id
-        AND o2.next_attempt_at <= sqlc.arg(next_attempt_at)
-        AND (o2.next_attempt_at < o.next_attempt_at OR (o2.next_attempt_at = o.next_attempt_at AND o2.id < o.id))
-  ) < sqlc.arg(per_peer_limit)
-ORDER BY o.next_attempt_at ASC, o.id ASC
-LIMIT sqlc.arg(row_limit);
-
 -- name: UpdateOutboxRetry :exec
 UPDATE outbox
 SET attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ?

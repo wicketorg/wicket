@@ -177,6 +177,11 @@ type testHarness struct {
 
 func newTestHarness(t *testing.T) *testHarness {
 	t.Helper()
+	return newTestHarnessWithNotifier(t, nil)
+}
+
+func newTestHarnessWithNotifier(t *testing.T, onSessionChange func()) *testHarness {
+	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "wicket.db")
 	st, err := store.Open(t.Context(), dbPath)
@@ -191,8 +196,9 @@ func newTestHarness(t *testing.T) *testHarness {
 	const baseURL = "https://example.com"
 
 	svc, err := auth.NewService(st, auth.Config{
-		PublicURL: baseURL,
-		Now:       clock.Now,
+		PublicURL:             baseURL,
+		SessionChangeNotifier: onSessionChange,
+		Now:                   clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("new auth service: %v", err)
@@ -1403,4 +1409,210 @@ func TestStepUpAndOtherSessionRevocation(t *testing.T) {
 		t.Fatalf("SignOutEverywhere: %v", err)
 	}
 	requireOtherGone("SignOutEverywhere")
+}
+
+func TestSessionChangeNotifierAllPaths(t *testing.T) {
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	var notifications int
+	var onNotify func()
+	notifier := func() {
+		mu.Lock()
+		notifications++
+		fn := onNotify
+		mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	resetNotifications := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		got := notifications
+		notifications = 0
+		return got
+	}
+	setOnNotify := func(fn func()) {
+		mu.Lock()
+		onNotify = fn
+		mu.Unlock()
+	}
+
+	h := newTestHarnessWithNotifier(t, notifier)
+	baseURL, err := url.Parse(h.baseURL)
+	if err != nil {
+		t.Fatalf("parse base URL: %v", err)
+	}
+	currentSessionToken := func() string {
+		for _, c := range h.httpClient.Jar.Cookies(baseURL) {
+			if c.Name == "wicket_session" {
+				return c.Value
+			}
+		}
+		return ""
+	}
+	insertOther := func(token string) []byte {
+		t.Helper()
+		hash := sha256.Sum256([]byte(token))
+		nowMs := h.clock.Now().UnixMilli()
+		if _, insertErr := h.st.Writer().InsertSession(ctx, sqlcgen.InsertSessionParams{
+			TokenHash:  hash[:],
+			CreatedAt:  nowMs,
+			ExpiresAt:  nowMs + time.Hour.Milliseconds(),
+			LastSeenAt: nowMs,
+		}); insertErr != nil {
+			t.Fatalf("InsertSession: %v", insertErr)
+		}
+		return hash[:]
+	}
+	assertDeleted := func(step string, hash []byte) {
+		t.Helper()
+		if _, lookupErr := h.st.Reader().GetSessionByTokenHash(ctx, hash); !errors.Is(lookupErr, sql.ErrNoRows) {
+			t.Errorf("%s: expected session deleted before notifier ran, got %v", step, lookupErr)
+		}
+	}
+
+	// Non-deletion path 1: first-run FinishSetup must not notify.
+	cred := h.setupFirstRun(t, "Alice", "Laptop")
+	if got := resetNotifications(); got != 0 {
+		t.Fatalf("first-run FinishSetup notified %d times, want 0", got)
+	}
+
+	// Non-deletion path 2: FinishLogin without a prior session cookie must not notify.
+	h.httpClient.Jar.SetCookies(baseURL, []*http.Cookie{{
+		Name:   "wicket_session",
+		Value:  "",
+		Path:   "/",
+		MaxAge: -1,
+	}})
+	beginLogin, err := h.authClient.BeginLogin(ctx, &wicketv1.BeginLoginRequest{})
+	if err != nil {
+		t.Fatalf("BeginLogin (no cookie): %v", err)
+	}
+	assertionJSON, err := h.auth.Assert(beginLogin.GetRequestOptionsJson(), cred)
+	if err != nil {
+		t.Fatalf("Assert (no cookie): %v", err)
+	}
+	if _, err = h.authClient.FinishLogin(ctx, &wicketv1.FinishLoginRequest{
+		ChallengeId:    beginLogin.GetChallengeId(),
+		CredentialJson: assertionJSON,
+	}); err != nil {
+		t.Fatalf("FinishLogin (no cookie): %v", err)
+	}
+	if got := resetNotifications(); got != 0 {
+		t.Fatalf("FinishLogin without prior session notified %d times, want 0", got)
+	}
+
+	// Path 1: FinishLogin replacing a prior session.
+	oldToken := currentSessionToken()
+	if oldToken == "" {
+		t.Fatal("expected session cookie after login")
+	}
+	oldHash := sha256.Sum256([]byte(oldToken))
+	setOnNotify(func() { assertDeleted("FinishLogin", oldHash[:]) })
+	beginLogin, err = h.authClient.BeginLogin(ctx, &wicketv1.BeginLoginRequest{})
+	if err != nil {
+		t.Fatalf("BeginLogin (replace): %v", err)
+	}
+	assertionJSON, err = h.auth.Assert(beginLogin.GetRequestOptionsJson(), cred)
+	if err != nil {
+		t.Fatalf("Assert (replace): %v", err)
+	}
+	if _, err = h.authClient.FinishLogin(ctx, &wicketv1.FinishLoginRequest{
+		ChallengeId:    beginLogin.GetChallengeId(),
+		CredentialJson: assertionJSON,
+	}); err != nil {
+		t.Fatalf("FinishLogin (replace): %v", err)
+	}
+	if got := resetNotifications(); got != 1 {
+		t.Fatalf("FinishLogin replacement notified %d times, want 1", got)
+	}
+
+	// Path 2: FinishAddPasskey deletes other sessions and notifies after commit.
+	otherHash := insertOther("other-add-passkey")
+	setOnNotify(func() { assertDeleted("FinishAddPasskey", otherHash) })
+	list, err := h.clientAPI.ListPasskeys(ctx, &wicketv1.ListPasskeysRequest{})
+	if err != nil {
+		t.Fatalf("ListPasskeys: %v", err)
+	}
+	firstPasskeyID := list.GetPasskeys()[0].GetId()
+	beginAdd, err := h.clientAPI.BeginAddPasskey(ctx, &wicketv1.BeginAddPasskeyRequest{})
+	if err != nil {
+		t.Fatalf("BeginAddPasskey: %v", err)
+	}
+	secondCredJSON, _, err := webauthntest.NewAuthenticator(h.baseURL).CreateCredential(beginAdd.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+	if _, err = h.clientAPI.FinishAddPasskey(ctx, &wicketv1.FinishAddPasskeyRequest{
+		ChallengeId:    beginAdd.GetChallengeId(),
+		Name:           "Phone",
+		CredentialJson: secondCredJSON,
+	}); err != nil {
+		t.Fatalf("FinishAddPasskey: %v", err)
+	}
+	if got := resetNotifications(); got != 1 {
+		t.Fatalf("FinishAddPasskey notified %d times, want 1", got)
+	}
+
+	// Path 3: DeletePasskey deletes other sessions and notifies after commit.
+	otherHash = insertOther("other-delete-passkey")
+	setOnNotify(func() { assertDeleted("DeletePasskey", otherHash) })
+	if _, err = h.clientAPI.DeletePasskey(ctx, &wicketv1.DeletePasskeyRequest{Id: firstPasskeyID}); err != nil {
+		t.Fatalf("DeletePasskey: %v", err)
+	}
+	if got := resetNotifications(); got != 1 {
+		t.Fatalf("DeletePasskey notified %d times, want 1", got)
+	}
+
+	// Path 4: SignOutEverywhere deletes other sessions and notifies after commit.
+	otherHash = insertOther("other-signout-everywhere")
+	setOnNotify(func() { assertDeleted("SignOutEverywhere", otherHash) })
+	if _, err = h.clientAPI.SignOutEverywhere(ctx, &wicketv1.SignOutEverywhereRequest{}); err != nil {
+		t.Fatalf("SignOutEverywhere: %v", err)
+	}
+	if got := resetNotifications(); got != 1 {
+		t.Fatalf("SignOutEverywhere notified %d times, want 1", got)
+	}
+
+	// Path 5: Logout deletes the caller session and notifies after commit.
+	logoutToken := currentSessionToken()
+	if logoutToken == "" {
+		t.Fatal("expected session cookie before Logout")
+	}
+	logoutHash := sha256.Sum256([]byte(logoutToken))
+	setOnNotify(func() { assertDeleted("Logout", logoutHash[:]) })
+	if _, err = h.authClient.Logout(ctx, &wicketv1.LogoutRequest{}); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if got := resetNotifications(); got != 1 {
+		t.Fatalf("Logout notified %d times, want 1", got)
+	}
+
+	// Path 6: FinishSetup (recovery) deletes all old sessions and notifies after commit.
+	oldRecoveryHash := insertOther("old-recovery-session")
+	setOnNotify(func() { assertDeleted("FinishSetup recovery", oldRecoveryHash) })
+	recoveryToken, _, err := h.svc.CreateRecoveryToken(ctx)
+	if err != nil {
+		t.Fatalf("GenerateRecoveryToken: %v", err)
+	}
+	beginRecovery, err := h.authClient.BeginSetup(ctx, &wicketv1.BeginSetupRequest{Token: recoveryToken})
+	if err != nil {
+		t.Fatalf("BeginSetup recovery: %v", err)
+	}
+	recoveryCredJSON, _, err := webauthntest.NewAuthenticator(h.baseURL).CreateCredential(beginRecovery.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential recovery: %v", err)
+	}
+	if _, err = h.authClient.FinishSetup(ctx, &wicketv1.FinishSetupRequest{
+		ChallengeId:    beginRecovery.GetChallengeId(),
+		PasskeyName:    "Recovery Key",
+		CredentialJson: recoveryCredJSON,
+	}); err != nil {
+		t.Fatalf("FinishSetup recovery: %v", err)
+	}
+	if got := resetNotifications(); got != 1 {
+		t.Fatalf("FinishSetup recovery notified %d times, want 1", got)
+	}
 }

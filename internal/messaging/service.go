@@ -14,11 +14,10 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
-	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
-	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -37,7 +36,6 @@ const (
 	MaxListMessagesLimit = 100
 
 	maxRemoteMessageIDLen = 128
-	serverKeyFetchTimeout = 5 * time.Second
 
 	directionOutgoing = "outgoing"
 	directionIncoming = "incoming"
@@ -75,7 +73,13 @@ type Config struct {
 	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
 	PeerKeyLimiter *edge.Limiter
 
-	// IsOwnAudience reports whether a signed envelope audience is this server. Required.
+	// PeerAuth optionally overrides the inbound peer authentication boundary.
+	// When nil, NewService constructs one from Coder, PeerKeyVerifier,
+	// PeerKeyLimiter, IsOwnAudience, and Now.
+	PeerAuth *peertransport.Authenticator
+
+	// IsOwnAudience reports whether a signed envelope audience is this server.
+	// Required when PeerAuth is nil.
 	IsOwnAudience func(audience string) bool
 
 	// Now overrides time.Now for deterministic tests.
@@ -86,13 +90,11 @@ type Config struct {
 // GetMessageDeliveries, ListConversations, ListMessages) and PeerService RPCs
 // (DeliverMessage, DeliverGroupMessage).
 type Service struct {
-	store           *store.Store
-	coder           *peercrypto.EnvelopeCoder
-	waker           OutboxWaker
-	peerKeyVerifier PeerKeyVerifier
-	peerKeyLimiter  *edge.Limiter
-	isOwnAudience   func(string) bool
-	now             func() time.Time
+	store    *store.Store
+	coder    *peercrypto.EnvelopeCoder
+	waker    OutboxWaker
+	peerAuth *peertransport.Authenticator
+	now      func() time.Time
 }
 
 // NewService constructs a messaging Service backed by st.
@@ -100,7 +102,7 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 	if st == nil {
 		return nil, errors.New("store is required")
 	}
-	if cfg.IsOwnAudience == nil {
+	if cfg.PeerAuth == nil && cfg.IsOwnAudience == nil {
 		return nil, errors.New("IsOwnAudience is required")
 	}
 
@@ -122,14 +124,28 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		)
 	}
 
+	peerAuth := cfg.PeerAuth
+	if peerAuth == nil {
+		var err error
+		peerAuth, err = peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+			Store:          st,
+			Coder:          coder,
+			PeerKeyLimiter: cfg.PeerKeyLimiter,
+			Promoter:       cfg.PeerKeyVerifier,
+			IsOwnAudience:  cfg.IsOwnAudience,
+			Now:            nowFn,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("initialize peer authenticator: %w", err)
+		}
+	}
+
 	return &Service{
-		store:           st,
-		coder:           coder,
-		waker:           cfg.Waker,
-		peerKeyVerifier: cfg.PeerKeyVerifier,
-		peerKeyLimiter:  cfg.PeerKeyLimiter,
-		isOwnAudience:   cfg.IsOwnAudience,
-		now:             nowFn,
+		store:    st,
+		coder:    coder,
+		waker:    cfg.Waker,
+		peerAuth: peerAuth,
+		now:      nowFn,
 	}, nil
 }
 
@@ -559,45 +575,18 @@ func (s *Service) DeliverMessage(
 	req *wicketv1.SignedEnvelope,
 ) (*wicketv1.SignedEnvelope, error) {
 	env := req
-	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
-	}
-	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, "message is for another server")
-	}
-
-	// Resolve sender's pinned public key by indexed key_id BEFORE parsing payload.
-	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
-		}
-		return nil, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
-	}
-	if peerKey.SuiteID != env.GetSuiteId() {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-	}
-
 	var deliverReq wicketv1.DeliverMessageRequest
-	if verifyErr := s.coder.VerifyAndUnmarshal(
+	sender, err := s.peerAuth.Verify(
+		ctx,
 		env,
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
-		peercrypto.DirectionRequest,
-		peerKey.PublicKey,
+		peertransport.VerifyOptions{},
 		&deliverReq,
-	); verifyErr != nil {
-		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed message payload")
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid message signature")
+	)
+	if err != nil {
+		return nil, err
 	}
-	if peerKey.IsBlocked != 0 {
-		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
-	}
-	if peerKey.IsContact == 0 {
+	if !sender.IsContact {
 		return nil, connect.NewError(connect.CodePermissionDenied, "sender is not a linked contact")
 	}
 
@@ -730,7 +719,7 @@ func (s *Service) DeliverMessage(
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
-		peerKey.BaseUrl,
+		sender.BaseURL,
 		reqHash,
 		deliverResp,
 	)
@@ -757,83 +746,16 @@ func (s *Service) DeliverGroupMessage(
 	req *wicketv1.SignedEnvelope,
 ) (*wicketv1.SignedEnvelope, error) {
 	env := req
-	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
-	}
-	if !s.isOwnAudience(env.GetAudience()) {
-		return nil, connect.NewError(connect.CodePermissionDenied, "group message is for another server")
-	}
-
-	var senderSuiteID string
-	var senderPubKey []byte
-	var senderBaseURL string
-	var senderBlocked bool
-
-	peerKey, err := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-	switch {
-	case err == nil:
-		senderSuiteID = peerKey.SuiteID
-		senderPubKey = peerKey.PublicKey
-		senderBaseURL = peerKey.BaseUrl
-		senderBlocked = peerKey.IsBlocked != 0
-
-	case errors.Is(err, sql.ErrNoRows):
-		_, pendErr := s.store.Reader().GetGroupPendingPeerByKeyID(ctx, env.GetKeyId())
-		switch {
-		case pendErr == nil:
-			promotedPeer, promotedKey, promErr := s.promotePendingPeerOnDemand(ctx, env.GetKeyId())
-			if promErr != nil {
-				return nil, promErr
-			}
-			senderSuiteID = promotedKey.SuiteID
-			senderPubKey = promotedKey.PublicKey
-			senderBaseURL = promotedPeer.BaseUrl
-			senderBlocked = promotedPeer.IsBlocked != 0
-		case errors.Is(pendErr, sql.ErrNoRows):
-			// Re-check peer_keys once in case a concurrent promotion completed
-			// between the two reader queries.
-			recheckKey, recheckErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
-			switch {
-			case recheckErr == nil:
-				senderSuiteID = recheckKey.SuiteID
-				senderPubKey = recheckKey.PublicKey
-				senderBaseURL = recheckKey.BaseUrl
-				senderBlocked = recheckKey.IsBlocked != 0
-			case errors.Is(recheckErr, sql.ErrNoRows):
-				return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
-			default:
-				return nil, connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr)
-			}
-		default:
-			return nil, connect.Errorf(connect.CodeInternal, "lookup pending sender peer: %v", pendErr).WithCause(pendErr)
-		}
-
-	default:
-		return nil, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
-	}
-
-	if senderSuiteID != env.GetSuiteId() {
-		return nil, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
-	}
-
 	var deliverReq wicketv1.DeliverGroupMessageRequest
-	if verifyErr := s.coder.VerifyAndUnmarshal(
+	sender, err := s.peerAuth.Verify(
+		ctx,
 		env,
 		wicketv1connect.PeerServiceDeliverGroupMessageProcedure,
-		peercrypto.DirectionRequest,
-		senderPubKey,
+		peertransport.VerifyOptions{AllowPendingPromotion: true},
 		&deliverReq,
-	); verifyErr != nil {
-		if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "malformed group message payload")
-		}
-		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid group message signature")
-	}
-	if senderBlocked {
-		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(env.GetKeyId(), s.now()) {
-		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	groupID := strings.TrimSpace(deliverReq.GetGroupId())
@@ -989,7 +911,7 @@ func (s *Service) DeliverGroupMessage(
 		localKey.SuiteID,
 		localKey.KeyID,
 		localKey.PrivateKey,
-		senderBaseURL,
+		sender.BaseURL,
 		reqHash,
 		deliverResp,
 	)
@@ -998,35 +920,6 @@ func (s *Service) DeliverGroupMessage(
 	}
 
 	return signedResp, nil
-}
-
-func (s *Service) promotePendingPeerOnDemand(ctx context.Context, expectedKeyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
-	if s.peerKeyVerifier == nil {
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnavailable, "peer key verification unavailable")
-	}
-	fetchCtx, cancel := context.WithTimeout(ctx, serverKeyFetchTimeout)
-	defer cancel()
-
-	promotedPeer, promotedKey, err := s.peerKeyVerifier.PromotePendingPeerByKeyID(fetchCtx, expectedKeyID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			if existing, lookupErr := s.store.Reader().GetPeerWithKeyByKeyID(ctx, expectedKeyID); lookupErr == nil {
-				peerRow, pErr := s.store.Reader().GetPeerByID(ctx, existing.PeerID)
-				if pErr == nil {
-					pk, pkErr := s.store.Reader().GetPeerKeyByKeyID(ctx, expectedKeyID)
-					if pkErr == nil {
-						return peerRow, pk, nil
-					}
-				}
-			}
-			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
-		}
-		if errors.Is(err, controloutbox.ErrPermanent) || peerclient.IsPermanentPeerError(err) {
-			return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.Errorf(connect.CodeUnauthenticated, "peer server key verification failed: %v", err).WithCause(err)
-		}
-		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, connect.Errorf(connect.CodeUnavailable, "peer server key temporarily unreachable: %v", err).WithCause(err)
-	}
-	return promotedPeer, promotedKey, nil
 }
 
 // ListConversations returns all conversations ordered by latest message
