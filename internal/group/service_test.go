@@ -479,6 +479,13 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 		return memErr == nil && len(resp.GetMembers()) == 3
 	}, "Alice bootstraps unknown Charlie and sees 3 members")
 
+	waitFor(t, 3*time.Second, func() bool {
+		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		})
+		return memErr == nil && len(resp.GetMembers()) == 3
+	}, "Bob records Charlie's join and sees 3 members")
+
 	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
 	if err != nil {
 		t.Fatalf("Alice GetPeerByBaseURL(Charlie): %v", err)
