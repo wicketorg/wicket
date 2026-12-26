@@ -190,7 +190,7 @@ Not relevant: release builds run offline in CI, and embedding version metadata a
 - Repo rules (`AGENTS.md`): "Strict linting", "Deterministic tests", "No-CGO SQLite", "Codegen", "npm security", "Commit-per-step workflow", "Documentation".
 
 ## Steps
-- [ ] 1. Add runtime version metadata, `wicket version` CLI, startup log, `GetProfile` field with Settings UI, digest-pinned `Dockerfile`, and build args (MR)
+- [x] 1. Add runtime version metadata, `wicket version` CLI, startup log, `GetProfile` field with Settings UI, digest-pinned `Dockerfile`, and build args (MR)
   - Done when: `wicket version` prints version, commit, and build date (`dev` locally via `debug.ReadBuildInfo()`) and rejects extra args/flags; `wicket serve` logs `version` and `commit` at startup; `/healthz` stays unchanged; authenticated `GetProfile` returns `server_version` and Settings UI displays it; `Makefile` passes `-X` flags only when `VERSION`/`COMMIT`/`BUILD_DATE` are non-empty and splits `audit` into `audit-code` + `audit-image`; `Dockerfile` accepts version/commit/date build args and pins all `FROM` images by multi-arch `@sha256:` index digest; `docs/reference/configuration.md` documents `wicket version` (stories 1, 2, 5).
   - Checks: `make gen && make lint && make test && make test-e2e && make build && make site-lint && make site-build && make audit`
 - [ ] 2. Add release workflow, `CHANGELOG.md`, `CONTRIBUTING.md`, `AGENTS.md` pointer, and CI docs (MR)

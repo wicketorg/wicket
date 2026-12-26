@@ -178,6 +178,7 @@ message GetProfileResponse {
   string display_name = 1;
   string public_url = 2;
   string key_id = 3;
+  string server_version = 4;
 }
 
 message UpdateDisplayNameRequest {

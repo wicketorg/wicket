@@ -418,4 +418,40 @@ describe("SettingsPage", () => {
     expect(storage.getItem(THEME_STORAGE_KEY)).toBe("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
+
+  it("displays the read-only server version from GetProfile", async () => {
+    const { clients, client } = createMockClients();
+
+    client.getProfile.mockResolvedValueOnce(
+      create(GetProfileResponseSchema, {
+        displayName: "Alice",
+        publicUrl: "https://alice.example.com",
+        keyId: "key-fp-123",
+        serverVersion: "v0.1.0",
+      }),
+    );
+
+    renderApp(clients, "/settings");
+
+    const term = await screen.findByText("Server version");
+    expect(term.nextElementSibling).toHaveTextContent("v0.1.0");
+  });
+
+  it("shows a dash when GetProfile returns an empty server version", async () => {
+    const { clients, client } = createMockClients();
+
+    client.getProfile.mockResolvedValueOnce(
+      create(GetProfileResponseSchema, {
+        displayName: "Alice",
+        publicUrl: "https://alice.example.com",
+        keyId: "key-fp-123",
+        serverVersion: "",
+      }),
+    );
+
+    renderApp(clients, "/settings");
+
+    const term = await screen.findByText("Server version");
+    expect(term.nextElementSibling).toHaveTextContent("-");
+  });
 });

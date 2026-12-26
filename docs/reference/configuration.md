@@ -11,6 +11,7 @@ order: 1
 | `wicket serve` | Start the server. This is the default if you give no command. |
 | `wicket recover --data-dir <dir>` | Print a one-time recovery token that expires in 15 minutes. The server must be initialized. |
 | `wicket healthcheck` | Call `/healthz` on the local listener. Exit with an error if the status is not 200. Reads `--domain`, `--listen`, `--tls-cert`, and `--tls-key`. |
+| `wicket version` | Print the Wicket version, commit, and build date. |
 
 ## Settings
 

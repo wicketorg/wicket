@@ -1214,6 +1214,7 @@ type GetProfileResponse struct {
 	DisplayName   string                 `protobuf:"bytes,1,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
 	PublicUrl     string                 `protobuf:"bytes,2,opt,name=public_url,json=publicUrl,proto3" json:"public_url,omitempty"`
 	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	ServerVersion string                 `protobuf:"bytes,4,opt,name=server_version,json=serverVersion,proto3" json:"server_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1265,6 +1266,13 @@ func (x *GetProfileResponse) GetPublicUrl() string {
 func (x *GetProfileResponse) GetKeyId() string {
 	if x != nil {
 		return x.KeyId
+	}
+	return ""
+}
+
+func (x *GetProfileResponse) GetServerVersion() string {
+	if x != nil {
+		return x.ServerVersion
 	}
 	return ""
 }
@@ -5276,12 +5284,13 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x12updated_at_unix_ms\x18\n" +
 	" \x01(\x03R\x0fupdatedAtUnixMs\x12+\n" +
 	"\x12expires_at_unix_ms\x18\v \x01(\x03R\x0fexpiresAtUnixMs\"\x13\n" +
-	"\x11GetProfileRequest\"m\n" +
+	"\x11GetProfileRequest\"\x94\x01\n" +
 	"\x12GetProfileResponse\x12!\n" +
 	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\x12\x1d\n" +
 	"\n" +
 	"public_url\x18\x02 \x01(\tR\tpublicUrl\x12\x15\n" +
-	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"=\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12%\n" +
+	"\x0eserver_version\x18\x04 \x01(\tR\rserverVersion\"=\n" +
 	"\x18UpdateDisplayNameRequest\x12!\n" +
 	"\fdisplay_name\x18\x01 \x01(\tR\vdisplayName\">\n" +
 	"\x19UpdateDisplayNameResponse\x12!\n" +
