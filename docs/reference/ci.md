@@ -4,7 +4,7 @@ description: GitHub Actions triggers, CI jobs, site deployment, security setting
 order: 3
 ---
 
-GitHub Actions runs CI from `.github/workflows/ci.yml` and deploys the website from `.github/workflows/deploy-site.yml`. Dependabot is configured in `.github/dependabot.yml`.
+GitHub Actions runs CI from `.github/workflows/ci.yml`, deploys the website from `.github/workflows/deploy-site.yml`, and publishes releases from `.github/workflows/release.yml`. Dependabot is configured in `.github/dependabot.yml`.
 
 ## Triggers
 
@@ -42,14 +42,36 @@ The generated-code check fails if `make gen` changes or adds any file.
 | Token permissions | `contents: read` |
 | Secrets | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (`deploy` job only) |
 
+## Releases
+
+`.github/workflows/release.yml` builds, scans, attests, and publishes static binaries to GitHub Releases and multi-arch container images to `ghcr.io/wicketorg/wicket`.
+
+| Item | Value |
+| --- | --- |
+| Triggers | Tag push matching `v*` |
+| Concurrency | `group: release-${{ github.ref }}`, `cancel-in-progress: false` |
+| Top-level permissions | `{}` (deny-by-default; scoped per job) |
+| Runner | `ubuntu-latest` |
+| Publish gates | `publish-release` and `publish-image` run only after `verify`, `build-binaries`, and `build-image` all succeed |
+| Attestations | Keyless SLSA provenance via `actions/attest-build-provenance` (Sigstore Fulcio/Rekor) on `.tar.gz` archives and on the multi-arch container image index (`push-to-registry: true`) |
+| Tool versions | Go, Node.js, trivy, and `crane` from `mise.toml` (`verify` passes the validated `crane` version to `publish-image`) |
+
+| Job | Timeout | Permissions | Purpose |
+| --- | --- | --- | --- |
+| `verify` | 20 min | `contents: read` | Full checkout (`fetch-depth: 0`), fetch `origin/main`, validate strict SemVer tag (`^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha\|rc)\.[0-9]+)?$`) reachable from `origin/main`, extract exact non-empty `## [<tag>] - YYYY-MM-DD` section from `CHANGELOG.md` via `scripts/extract-changelog.sh`, upload `release-notes`, run `make gen` diff check, `make lint`, `make test`, `make test-e2e`, `make site-lint`, `make site-build`, `make audit-code` |
+| `build-binaries` | 20 min | `contents: read` | Build `web/dist`, cross-compile static `linux/amd64`, `linux/arm64`, and `darwin/arm64` binaries (`CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `-trimpath -buildvcs=false`, version metadata via `-ldflags`), archive `wicket_<tag>_<os>_<arch>.tar.gz` and `checksums.txt` (SHA-256), upload `release-binaries` |
+| `build-image` | 30 min | `contents: read` | Set up QEMU and Buildx, export single-arch `linux/amd64` and `linux/arm64` OCI `.tar` files (`--provenance=false --sbom=false`), unpack and run `trivy image --input <dir> --severity HIGH,CRITICAL --exit-code 1` on each, upload `oci-images` |
+| `publish-release` | 10 min | `contents: write`, `id-token: write`, `attestations: write` | No checkout or build. Download `release-notes` and `release-binaries`, attest `dist/*.tar.gz`, create GitHub Release with `gh release create` (adds `--prerelease` if tag contains `-`) |
+| `publish-image` | 10 min | `packages: write`, `id-token: write`, `attestations: write` | No checkout or build. Download `oci-images`, install pinned `crane`, log in to `ghcr.io` with `GITHUB_TOKEN`, unpack and push `<tag>-amd64` and `<tag>-arm64`, assemble and push multi-arch OCI index (`vX.Y.Z`, plus `vX.Y` and `latest` for stable releases only), attest the index digest with `push-to-registry: true` |
+
 ## Security
 
 | Item | Value |
 | --- | --- |
-| Token permissions | `contents: read` |
-| Secrets | None in `ci.yml`; `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in `deploy-site.yml` |
+| Token permissions | `contents: read` in `ci.yml` and `deploy-site.yml`; `{}` top-level with minimal per-job scopes in `release.yml` |
+| Secrets | None in `ci.yml` or `release.yml` (uses built-in `GITHUB_TOKEN` and OIDC); `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in `deploy-site.yml` |
 | Action references | Full commit SHA, with the version in a comment |
-| Checkout credentials | Not stored (`persist-credentials: false`) |
+| Checkout credentials | Not stored (`persist-credentials: false`); release publish jobs do not run `actions/checkout` |
 
 ## Dependabot
 
@@ -68,7 +90,7 @@ The generated-code check fails if `make gen` changes or adds any file.
 | Grouping | Minor and patch updates in one pull request per ecosystem. Each major update gets its own pull request |
 | Security updates | Immediately when an advisory is published. No cooldown |
 
-Dependabot does not read `mise.toml`. Update the Go, Node.js and trivy versions in `mise.toml` manually.
+Dependabot does not read `mise.toml`. Update the Go, Node.js, trivy, and crane versions in `mise.toml` manually.
 
 ## Repository settings
 
