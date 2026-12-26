@@ -32,6 +32,10 @@ linters:
   settings:
     exhaustive:
       default-signifies-exhaustive: true
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: "avoid wall-clock sleeps; use testing/synctest or a condition barrier (waitFor)"
     govet:
       enable-all: true
       disable:

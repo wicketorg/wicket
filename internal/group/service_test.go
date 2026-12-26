@@ -250,7 +250,7 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string)
 		if cond() {
 			return
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
 	t.Fatalf("timed out waiting for %s", desc)
 }

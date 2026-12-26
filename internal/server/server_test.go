@@ -377,14 +377,6 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 		}
 	}()
 
-	deadline := time.Now().Add(3 * time.Second)
-	for app.Broker.SubscriberCount() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if app.Broker.SubscriberCount() != 1 {
-		t.Fatalf("SubscriberCount = %d, want 1", app.Broker.SubscriberCount())
-	}
-
 	select {
 	case ready := <-gotCh:
 		if ready.GetEventId() != 0 || ready.GetStreamReady() == nil || ready.GetStreamReady().GetCursor() != 0 {
@@ -392,6 +384,10 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for h2c StreamReady")
+	}
+
+	if app.Broker.SubscriberCount() != 1 {
+		t.Fatalf("SubscriberCount = %d, want 1", app.Broker.SubscriberCount())
 	}
 
 	ev, err := events.Append(t.Context(), app.Store, events.ContactRemoved("peer-h2c", "conv-h2c"), time.Now().UnixMilli())

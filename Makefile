@@ -10,7 +10,7 @@ lint:
 	cd web && node --run lint
 
 test:
-	go test ./...
+	go test -race -shuffle=on ./...
 	cd web && node --run test
 
 test-e2e:

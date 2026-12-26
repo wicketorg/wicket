@@ -213,155 +213,153 @@ func TestDeliveryEngineNextSleepDelay(t *testing.T) {
 func TestDeliveryEngineFairnessPerPeerCapWakeAndDrain(t *testing.T) {
 	t.Parallel()
 
-	var mu sync.Mutex
-	rows := []fakeRow{
-		{id: 1, peerID: 100},
-		{id: 2, peerID: 100},
-		{id: 3, peerID: 100},
-		{id: 4, peerID: 100},
-		{id: 5, peerID: 200},
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		rows := []fakeRow{
+			{id: 1, peerID: 100},
+			{id: 2, peerID: 100},
+			{id: 3, peerID: 100},
+			{id: 4, peerID: 100},
+			{id: 5, peerID: 200},
+		}
 
-	var peer100Active atomic.Int32
-	var peer100Max atomic.Int32
-	var totalActive atomic.Int32
-	var totalMax atomic.Int32
-	peer100Two := make(chan struct{})
-	release100 := make(chan struct{})
-	peer200Done := make(chan struct{}, 1)
-	var exited atomic.Bool
-	var finishedInFlight atomic.Bool
+		var peer100Active atomic.Int32
+		var peer100Max atomic.Int32
+		var totalActive atomic.Int32
+		var totalMax atomic.Int32
+		peer100Two := make(chan struct{})
+		release100 := make(chan struct{})
+		peer200Done := make(chan struct{}, 1)
+		var exited atomic.Bool
+		var finishedInFlight atomic.Bool
 
-	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
-		Name:               "test",
-		MaxWorkers:         3,
-		MaxInFlightPerPeer: 2,
-		PollInterval:       time.Hour,
-		ListDue: func(_ context.Context, _ int64, perPeerLimit int64, rowLimit int64) ([]fakeRow, error) {
-			if perPeerLimit != 2 {
-				t.Errorf("perPeerLimit = %d, want 2", perPeerLimit)
-			}
-			if rowLimit <= 0 {
-				t.Errorf("rowLimit = %d, want > 0", rowLimit)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			out := make([]fakeRow, 0, len(rows))
-			perPeer := make(map[int64]int64)
-			for _, r := range rows {
-				if perPeer[r.peerID] >= perPeerLimit {
-					continue
+		eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+			Name:               "test",
+			MaxWorkers:         3,
+			MaxInFlightPerPeer: 2,
+			PollInterval:       time.Hour,
+			ListDue: func(_ context.Context, _ int64, perPeerLimit int64, rowLimit int64) ([]fakeRow, error) {
+				if perPeerLimit != 2 {
+					t.Errorf("perPeerLimit = %d, want 2", perPeerLimit)
 				}
-				perPeer[r.peerID]++
-				out = append(out, r)
-				if int64(len(out)) >= rowLimit {
-					break
+				if rowLimit <= 0 {
+					t.Errorf("rowLimit = %d, want > 0", rowLimit)
 				}
-			}
-			return out, nil
-		},
-		NextAttemptAt: func(context.Context) (int64, bool) {
-			mu.Lock()
-			defer mu.Unlock()
-			if len(rows) == 0 {
-				return 0, false
-			}
-			return 0, true
-		},
-		RowID:  func(r fakeRow) int64 { return r.id },
-		PeerID: func(r fakeRow) int64 { return r.peerID },
-		Deliver: func(_ context.Context, r fakeRow) bool {
-			tCur := totalActive.Add(1)
-			for {
-				prev := totalMax.Load()
-				if tCur <= prev || totalMax.CompareAndSwap(prev, tCur) {
-					break
-				}
-			}
-			defer totalActive.Add(-1)
-
-			if r.peerID == 200 {
 				mu.Lock()
-				for i, cur := range rows {
-					if cur.id == r.id {
-						rows = append(rows[:i], rows[i+1:]...)
+				defer mu.Unlock()
+				out := make([]fakeRow, 0, len(rows))
+				perPeer := make(map[int64]int64)
+				for _, r := range rows {
+					if perPeer[r.peerID] >= perPeerLimit {
+						continue
+					}
+					perPeer[r.peerID]++
+					out = append(out, r)
+					if int64(len(out)) >= rowLimit {
 						break
 					}
 				}
-				mu.Unlock()
-				select {
-				case peer200Done <- struct{}{}:
-				default:
+				return out, nil
+			},
+			NextAttemptAt: func(context.Context) (int64, bool) {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(rows) == 0 {
+					return 0, false
 				}
-				return true
-			}
+				return 0, true
+			},
+			RowID:  func(r fakeRow) int64 { return r.id },
+			PeerID: func(r fakeRow) int64 { return r.peerID },
+			Deliver: func(_ context.Context, r fakeRow) bool {
+				tCur := totalActive.Add(1)
+				for {
+					prev := totalMax.Load()
+					if tCur <= prev || totalMax.CompareAndSwap(prev, tCur) {
+						break
+					}
+				}
+				defer totalActive.Add(-1)
 
-			pCur := peer100Active.Add(1)
-			for {
-				prev := peer100Max.Load()
-				if pCur <= prev || peer100Max.CompareAndSwap(prev, pCur) {
-					break
+				if r.peerID == 200 {
+					mu.Lock()
+					for i, cur := range rows {
+						if cur.id == r.id {
+							rows = append(rows[:i], rows[i+1:]...)
+							break
+						}
+					}
+					mu.Unlock()
+					select {
+					case peer200Done <- struct{}{}:
+					default:
+					}
+					return true
 				}
-			}
-			if pCur == 2 {
-				select {
-				case <-peer100Two:
-				default:
-					close(peer100Two)
+
+				pCur := peer100Active.Add(1)
+				for {
+					prev := peer100Max.Load()
+					if pCur <= prev || peer100Max.CompareAndSwap(prev, pCur) {
+						break
+					}
 				}
-			}
-			<-release100
-			peer100Active.Add(-1)
-			finishedInFlight.Store(true)
-			return false
-		},
+				if pCur == 2 {
+					select {
+					case <-peer100Two:
+					default:
+						close(peer100Two)
+					}
+				}
+				<-release100
+				peer100Active.Add(-1)
+				finishedInFlight.Store(true)
+				return false
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDeliveryEngine: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			eng.Run(ctx)
+			exited.Store(true)
+		}()
+
+		select {
+		case <-peer100Two:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for 2 peer-100 deliveries")
+		}
+
+		select {
+		case <-peer200Done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("peer 200 was starved by peer 100")
+		}
+
+		if got := peer100Max.Load(); got > 2 {
+			t.Fatalf("peer100Max = %d, want <= 2", got)
+		}
+		if got := totalMax.Load(); got > 3 {
+			t.Fatalf("totalMax = %d, want <= 3", got)
+		}
+
+		// Verify Run waits for in-flight deliveries before returning on cancel.
+		cancel()
+		synctest.Wait()
+		if exited.Load() {
+			t.Fatal("Run exited while in-flight deliveries were still blocked")
+		}
+		close(release100)
+		<-done
+		if !finishedInFlight.Load() {
+			t.Fatal("expected in-flight delivery to finish before Run returned")
+		}
 	})
-	if err != nil {
-		t.Fatalf("NewDeliveryEngine: %v", err)
-	}
-
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		eng.Run(ctx)
-		exited.Store(true)
-	}()
-
-	select {
-	case <-peer100Two:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for 2 peer-100 deliveries")
-	}
-
-	select {
-	case <-peer200Done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("peer 200 was starved by peer 100")
-	}
-
-	if got := peer100Max.Load(); got > 2 {
-		t.Fatalf("peer100Max = %d, want <= 2", got)
-	}
-	if got := totalMax.Load(); got > 3 {
-		t.Fatalf("totalMax = %d, want <= 3", got)
-	}
-
-	// Verify Run waits for in-flight deliveries before returning on cancel.
-	cancel()
-	time.Sleep(20 * time.Millisecond)
-	if exited.Load() {
-		t.Fatal("Run exited while in-flight deliveries were still blocked")
-	}
-	close(release100)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not exit after releasing in-flight deliveries")
-	}
-	if !finishedInFlight.Load() {
-		t.Fatal("expected in-flight delivery to finish before Run returned")
-	}
 }
 
 func TestDeliveryEngineWakeFromIdle(t *testing.T) {

@@ -15,7 +15,7 @@ Run all common tasks through `Makefile`:
 
 - `make gen` - runs `buf generate` (and `sqlc generate` when `sqlc.yaml` exists).
 - `make lint` - runs `buf lint`, `golangci-lint run ./...`, and frontend Biome + TypeScript checks (`cd web && node --run lint`).
-- `make test` - runs Go unit/integration tests (`go test ./...`) and frontend Vitest tests (`cd web && node --run test`).
+- `make test` - runs Go unit/integration tests (`go test -race -shuffle=on ./...`) and frontend Vitest tests (`cd web && node --run test`).
 - `make test-e2e` - runs Go-level E2E tests (`-tags=e2e`).
 - `make build` - builds the frontend SPA and compiles `bin/wicket` with `CGO_ENABLED=0`.
 - `make site-lint` - runs website Biome and Astro type checks (`cd site && node --run lint`).
@@ -27,6 +27,7 @@ Run all common tasks through `Makefile`:
 ## Repository rules
 
 - Strict linting: keep `golangci-lint` (v2, configured in `.golangci.yml`), `buf lint`, and Biome (`web/biome.json` and `site/biome.json`) passing with zero warnings.
+- Deterministic tests: never use bare `time.Sleep` or real timers to wait for async work in tests (`forbidigo` enforces this in Go). In Go unit tests of retries, backoff, rate limits, or worker loops, use `testing/synctest` (Go 1.27 stdlib). In multi-node integration and E2E tests, wait on explicit preconditions or drained outboxes on every node involved in the next step. In frontend tests, inject `wait`/clock functions (as in `web/src/lib/events.ts`) or use `vi.useFakeTimers()`, keep one owner per state/route transition, and stress-test modified test files (`go test -race -shuffle=on -count=10` or repeated parallel Vitest runs) before committing.
 - No-CGO SQLite: always use pure-Go `modernc.org/sqlite` with WAL mode, `busy_timeout=5000`, `foreign_keys=ON`, a single-writer pool (`BEGIN IMMEDIATE`), and a multi-reader pool (`query_only=ON`). Keep `CGO_ENABLED=0` builds working.
 - Codegen: after changing any `.proto` file or SQL query, run `make gen` and commit the regenerated output in the same change.
 - npm security: keep `min-release-age=7` and `ignore-scripts=true` in `web/.npmrc` and `site/.npmrc`. Do not bypass these settings when adding packages.

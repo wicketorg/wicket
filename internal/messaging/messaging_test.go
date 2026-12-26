@@ -420,7 +420,7 @@ func waitFor(t *testing.T, desc string, cond func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", desc)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
 }
 
@@ -1319,13 +1319,8 @@ func TestOutboxWorkerBoundsConcurrencyAndTracksInFlight(t *testing.T) {
 	// Trigger extra wakes while 2 workers are busy; concurrency must not exceed maxWorkers.
 	alice.worker.Wake()
 	alice.worker.Wake()
-	time.Sleep(40 * time.Millisecond)
 
-	if got := maxObserved.Load(); got > maxWorkers {
-		t.Fatalf("expected at most %d concurrent deliveries, observed %d", maxWorkers, got)
-	}
-
-	// Release all deliveries and verify all 4 reach sent.
+	// Release all deliveries and verify all 4 reach sent without exceeding maxWorkers.
 	close(release)
 	waitFor(t, "all 4 concurrent messages sent", func() bool {
 		for _, id := range msgIDs {
@@ -1336,6 +1331,10 @@ func TestOutboxWorkerBoundsConcurrencyAndTracksInFlight(t *testing.T) {
 		}
 		return true
 	})
+
+	if got := maxObserved.Load(); got > maxWorkers {
+		t.Fatalf("expected at most %d concurrent deliveries, observed %d", maxWorkers, got)
+	}
 
 	if got := maxObserved.Load(); got > maxWorkers {
 		t.Fatalf("expected max concurrency <= %d, observed %d", maxWorkers, got)

@@ -488,7 +488,7 @@ func TestAuthenticatorPromotePendingPeerContextCancellation(t *testing.T) {
 		}
 
 		// Advance fake clock past deadlineCtx timeout (still below 5s serverKeyFetchTimeout).
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond) //nolint:forbidigo // advances synctest fake clock
 		if vErr := <-deadlineDone; connect.CodeOf(vErr) != connect.CodeDeadlineExceeded {
 			close(release)
 			t.Fatalf("deadline caller code = %v, want DeadlineExceeded (err=%v)", connect.CodeOf(vErr), vErr)
