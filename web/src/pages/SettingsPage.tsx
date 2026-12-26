@@ -2,7 +2,6 @@ import { create } from "@bufbuild/protobuf";
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
   type GetProfileResponse,
@@ -45,7 +44,6 @@ const secondaryButtonClass =
 export function SettingsPage() {
   const { auth, client, webauthn } = useWicketClients();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
 
   const profileQuery = useQuery({
     queryKey: queryKeys.profile,
@@ -289,7 +287,6 @@ export function SettingsPage() {
         predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.authStatus });
-      navigate("/login", { replace: true });
     },
   });
 

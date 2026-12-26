@@ -308,7 +308,7 @@ func TestReadDeadlineSkipsSubscribeEvents(t *testing.T) {
 	post := func(path string) string {
 		pr, pw := io.Pipe()
 		go func() {
-			time.Sleep(4 * d)
+			time.Sleep(4 * d) //nolint:forbidigo // real TCP socket read deadline test
 			_, _ = pw.Write([]byte("{}"))
 			_ = pw.Close()
 		}()

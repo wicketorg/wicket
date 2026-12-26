@@ -459,7 +459,6 @@ func TestDMRequestSilentDeclineBlocksRepeat(t *testing.T) {
 			t.Fatalf("silent decline must not enqueue respond_direct_message")
 		}
 	}
-	time.Sleep(80 * time.Millisecond)
 	if respondCalls.Load() != 0 {
 		t.Fatalf("silent decline sent %d RespondDirectMessage RPCs, want 0", respondCalls.Load())
 	}

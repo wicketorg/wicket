@@ -250,7 +250,7 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string)
 		if cond() {
 			return
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
 	t.Fatalf("timed out waiting for %s", desc)
 }
@@ -478,6 +478,13 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 		})
 		return memErr == nil && len(resp.GetMembers()) == 3
 	}, "Alice bootstraps unknown Charlie and sees 3 members")
+
+	waitFor(t, 3*time.Second, func() bool {
+		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		})
+		return memErr == nil && len(resp.GetMembers()) == 3
+	}, "Bob records Charlie's join and sees 3 members")
 
 	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
 	if err != nil {

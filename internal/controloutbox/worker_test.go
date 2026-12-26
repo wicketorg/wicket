@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect/v2"
@@ -122,7 +123,7 @@ func waitUntil(t *testing.T, cond func() bool, desc string) {
 		if cond() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
 	t.Fatalf("timed out waiting for %s", desc)
 }
@@ -238,39 +239,9 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 func TestControlOutboxBoundedWorkerPool(t *testing.T) {
 	t.Parallel()
 
-	nowFn := time.Now
+	fixedNow := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return fixedNow }
 	st := openTestStore(t, nowFn)
-
-	w, err := controloutbox.NewWorker(st, controloutbox.Config{
-		IsOwnAudience: func(string) bool { return true },
-		Now:           nowFn,
-		PollInterval:  15 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatalf("NewWorker: %v", err)
-	}
-
-	var active atomic.Int32
-	var maxObserved atomic.Int32
-	var completed atomic.Int32
-	release := make(chan struct{})
-
-	w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
-		RequiresPeerKey: false,
-		Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
-			cur := active.Add(1)
-			for {
-				prev := maxObserved.Load()
-				if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
-					break
-				}
-			}
-			<-release
-			active.Add(-1)
-			completed.Add(1)
-			return nil
-		},
-	})
 
 	// Spread 16 tasks across 4 distinct peers (4 each) so the 2-in-flight-per-peer
 	// cap allows all DefaultMaxWorkers (8) slots to fill concurrently.
@@ -284,29 +255,63 @@ func TestControlOutboxBoundedWorkerPool(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		w.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
+	synctest.Test(t, func(t *testing.T) {
+		w, err := controloutbox.NewWorker(st, controloutbox.Config{
+			IsOwnAudience: func(string) bool { return true },
+			Now:           nowFn,
+			PollInterval:  15 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewWorker: %v", err)
+		}
+
+		var active atomic.Int32
+		var maxObserved atomic.Int32
+		var completed atomic.Int32
+		release := make(chan struct{})
+
+		w.Register(controloutbox.RPCTypeDeliverGroupEvent, controloutbox.Handler{
+			RequiresPeerKey: false,
+			Deliver: func(_ context.Context, _ controloutbox.DeliveryContext) error {
+				cur := active.Add(1)
+				for {
+					prev := maxObserved.Load()
+					if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				<-release
+				active.Add(-1)
+				completed.Add(1)
+				return nil
+			},
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		synctest.Wait()
+		if got := active.Load(); got != controloutbox.DefaultMaxWorkers {
+			t.Fatalf("active workers = %d, want %d", got, controloutbox.DefaultMaxWorkers)
+		}
+		if got := maxObserved.Load(); got != controloutbox.DefaultMaxWorkers {
+			t.Fatalf("max concurrent workers = %d, want %d", got, controloutbox.DefaultMaxWorkers)
+		}
+
+		close(release)
+		synctest.Wait()
+		if got := completed.Load(); got != 16 {
+			t.Fatalf("completed = %d, want 16", got)
+		}
 	})
-
-	waitUntil(t, func() bool { return active.Load() == controloutbox.DefaultMaxWorkers }, "8 active workers")
-	// Give the loop a moment to ensure it never exceeds DefaultMaxWorkers.
-	time.Sleep(40 * time.Millisecond)
-	if got := maxObserved.Load(); got != controloutbox.DefaultMaxWorkers {
-		t.Fatalf("max concurrent workers = %d, want %d", got, controloutbox.DefaultMaxWorkers)
-	}
-
-	close(release)
-	waitUntil(t, func() bool { return completed.Load() >= 16 }, "all 16 tasks completed")
-	if got := completed.Load(); got != 16 {
-		t.Fatalf("completed = %d, want 16", got)
-	}
 }
 
 func TestControlOutboxPermanentErrorsFailImmediately(t *testing.T) {

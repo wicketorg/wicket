@@ -160,7 +160,7 @@ func waitForSubscriberCount(t *testing.T, broker *events.Broker, want int) {
 		if broker.SubscriberCount() == want {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
 	t.Fatalf("subscriber count = %d, want %d", broker.SubscriberCount(), want)
 }
