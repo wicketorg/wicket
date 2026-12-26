@@ -16,10 +16,11 @@ import (
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/version"
 )
 
-// GetProfile returns the owner's display name, configured public URL, and
-// active server key ID (if initialized).
+// GetProfile returns the owner's display name, configured public URL,
+// active server key ID (if initialized), and server version.
 func (s *Service) GetProfile(
 	ctx context.Context,
 	_ *wicketv1.GetProfileRequest,
@@ -37,10 +38,12 @@ func (s *Service) GetProfile(
 		return nil, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
 	}
 
+	ver, _, _ := version.Info()
 	return &wicketv1.GetProfileResponse{
-		DisplayName: ident.DisplayName,
-		PublicUrl:   s.publicURL,
-		KeyId:       keyID,
+		DisplayName:   ident.DisplayName,
+		PublicUrl:     s.publicURL,
+		KeyId:         keyID,
+		ServerVersion: ver,
 	}, nil
 }
 

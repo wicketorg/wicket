@@ -26,6 +26,7 @@ import (
 	"github.com/wicketorg/wicket/internal/auth"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/version"
 	"github.com/wicketorg/wicket/internal/webauthntest"
 )
 
@@ -896,10 +897,12 @@ func TestProfileAndPasskeyManagement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetProfile: %v", err)
 	}
+	wantVer, _, _ := version.Info()
 	if profile.GetDisplayName() != "Alice" ||
 		profile.GetPublicUrl() != h.baseURL ||
-		profile.GetKeyId() != "test-key-fingerprint" {
-		t.Fatalf("unexpected profile: %+v", profile)
+		profile.GetKeyId() != "test-key-fingerprint" ||
+		profile.GetServerVersion() != wantVer {
+		t.Fatalf("unexpected profile: %+v (want server_version %q)", profile, wantVer)
 	}
 
 	// UpdateDisplayName rejects empty and updates valid name.

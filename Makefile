@@ -1,4 +1,4 @@
-.PHONY: gen lint test test-e2e build site-lint site-build site-dev audit dev-certs dev-backend dev-frontend dev-instance dev-reset
+.PHONY: gen lint test test-e2e build site-lint site-build site-dev audit audit-code audit-image dev-certs dev-backend dev-frontend dev-instance dev-reset
 
 gen:
 	go tool buf generate
@@ -17,9 +17,18 @@ test-e2e:
 	cd web && node --run build
 	go test -tags=e2e -v ./e2e/...
 
+VERSION_PKG := github.com/wicketorg/wicket/internal/version
+VERSION ?=
+COMMIT ?=
+BUILD_DATE ?=
+BUILD_LDFLAGS = $(strip \
+	$(if $(VERSION),-X $(VERSION_PKG).Version=$(VERSION)) \
+	$(if $(COMMIT),-X $(VERSION_PKG).Commit=$(COMMIT)) \
+	$(if $(BUILD_DATE),-X $(VERSION_PKG).Date=$(BUILD_DATE)))
+
 build:
 	cd web && node --run build
-	CGO_ENABLED=0 go build -o bin/wicket ./cmd/wicket
+	CGO_ENABLED=0 go build $(if $(BUILD_LDFLAGS),-ldflags '$(BUILD_LDFLAGS)') -o bin/wicket ./cmd/wicket
 
 site-lint:
 	cd site && ASTRO_TELEMETRY_DISABLED=1 node --run lint
@@ -30,15 +39,19 @@ site-build:
 site-dev:
 	cd site && ASTRO_TELEMETRY_DISABLED=1 node --run dev
 
+audit: audit-code audit-image
+
 # Fails on any finding. osv-scanner covers npm (no npm audit); govulncheck
 # covers Go (reachable code only; go.mod tool deps do not ship); trivy config
 # covers the Dockerfile (no hadolint).
-audit:
+audit-code:
 	go tool govulncheck ./...
 	go tool osv-scanner scan -L web/package-lock.json
 	go tool osv-scanner scan -L site/package-lock.json
 	go tool gitleaks git
 	trivy config --exit-code 1 --skip-dirs site/node_modules .
+
+audit-image:
 # linux/amd64 because Fly deploys amd64 (arm64 busybox lacked the CVE-2026-124747 fix when added).
 	docker build --platform linux/amd64 -t wicket:audit .
 	trivy image --severity HIGH,CRITICAL --exit-code 1 wicket:audit

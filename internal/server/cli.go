@@ -25,6 +25,7 @@ import (
 	"github.com/wicketorg/wicket/internal/auth"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/store"
+	"github.com/wicketorg/wicket/internal/version"
 )
 
 const (
@@ -63,9 +64,9 @@ type CLIOptions struct {
 	OnReady         func(addr string)
 }
 
-// RunCLI executes the Wicket CLI (`serve` by default, `recover`, or `healthcheck`).
+// RunCLI executes the Wicket CLI (`serve` by default, `recover`, `healthcheck`, or `version`).
 // Wicket uses Go stdlib flag plus a WICKET_* env helper rather than cobra/viper
-// because three subcommands and eight flags need no config file or heavy
+// because four subcommands and eight flags need no config file or heavy
 // dependency tree.
 func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 	if opts.Getenv == nil {
@@ -99,8 +100,10 @@ func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 		return runRecover(ctx, args[1:], opts)
 	case "healthcheck":
 		return runHealthcheck(ctx, args[1:], opts)
+	case "version":
+		return runVersion(args[1:], opts)
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected \"serve\", \"recover\", or \"healthcheck\")", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected \"serve\", \"recover\", \"healthcheck\", or \"version\")", args[0])
 	}
 }
 
@@ -300,11 +303,14 @@ func serveSingleListener(ctx context.Context, app *App, cfg ServeConfig, opts CL
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
 
+	ver, commit, _ := version.Info()
 	opts.Logger.Info("wicket server listening",
 		"addr", ln.Addr().String(),
 		"public_url", cfg.PublicURL,
 		"tls", useTLS,
 		"h2c", !useTLS,
+		"version", ver,
+		"commit", commit,
 	)
 	if opts.OnReady != nil {
 		opts.OnReady(ln.Addr().String())
@@ -373,10 +379,13 @@ func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) 
 	httpsSrv := newHTTPServer(":443", app.Handler(), false)
 	httpsSrv.TLSConfig = tlsCfg
 
+	ver, commit, _ := version.Info()
 	opts.Logger.Info("wicket server listening with ACME TLS",
 		"domain", cfg.Domain,
 		"public_url", cfg.PublicURL,
 		"certs_dir", certsDir,
+		"version", ver,
+		"commit", commit,
 	)
 	if opts.OnReady != nil {
 		opts.OnReady(httpsLn.Addr().String())
@@ -589,4 +598,21 @@ func healthcheckTarget(listen, domain string, useTLS bool) (url, serverName stri
 		host = "127.0.0.1"
 	}
 	return scheme + "://" + net.JoinHostPort(host, port) + "/healthz", domain, nil
+}
+
+func runVersion(args []string, opts CLIOptions) error {
+	fs := flag.NewFlagSet("wicket version", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(fs.Output(), "Usage:\n  wicket version\n")
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	_, err := fmt.Fprintln(opts.Stdout, version.String())
+	return err
 }

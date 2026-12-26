@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
+	"flag"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +31,7 @@ import (
 	"github.com/wicketorg/wicket/internal/server"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/version"
 	"github.com/wicketorg/wicket/web"
 )
 
@@ -718,8 +722,9 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 
 	pl := newPipeListener()
 	readyCh := make(chan string, 1)
-	var stdout bytes.Buffer
+	var stdout, logs bytes.Buffer
 	errCh := make(chan error, 1)
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
 
 	go func() {
 		errCh <- server.RunCLI(serveCtx, []string{
@@ -730,6 +735,7 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 			Getenv: func(string) string { return "" },
 			Stdout: &stdout,
 			Stderr: io.Discard,
+			Logger: logger,
 			Listen: func(context.Context, string, string) (net.Listener, error) {
 				return pl, nil
 			},
@@ -773,6 +779,12 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for graceful shutdown")
+	}
+
+	wantVer, wantCommit, _ := version.Info()
+	logOut := logs.String()
+	if !strings.Contains(logOut, "version="+wantVer) || !strings.Contains(logOut, "commit="+wantCommit) {
+		t.Fatalf("startup logs missing version/commit (%q, %q): %s", wantVer, wantCommit, logOut)
 	}
 }
 
@@ -835,5 +847,131 @@ func TestCLIHealthcheckSubcommand(t *testing.T) {
 	closed.Close()
 	if err := healthcheck(addr, false); err == nil {
 		t.Fatal("healthcheck with no listener: want error")
+	}
+}
+
+func TestCLIVersionSubcommand(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	if err := server.RunCLI(t.Context(), []string{"version"}, server.CLIOptions{
+		Getenv: func(string) string { return "" },
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}); err != nil {
+		t.Fatalf("wicket version: %v", err)
+	}
+	if got, want := stdout.String(), version.String()+"\n"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("unexpected stderr: %q", stderr.String())
+	}
+
+	t.Run("help flag", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		err := server.RunCLI(t.Context(), []string{"version", "--help"}, server.CLIOptions{
+			Getenv: func(string) string { return "" },
+			Stdout: &outBuf,
+			Stderr: &errBuf,
+		})
+		if !errors.Is(err, flag.ErrHelp) {
+			t.Fatalf("version --help: err = %v, want flag.ErrHelp", err)
+		}
+		if outBuf.Len() != 0 {
+			t.Fatalf("version --help: expected empty stdout, got %q", outBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "Usage:\n  wicket version\n") {
+			t.Fatalf("version --help: stderr missing usage, got %q", errBuf.String())
+		}
+	})
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "extra positional arg", args: []string{"version", "extra"}},
+		{name: "unknown flag", args: []string{"version", "--bogus"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var outBuf, errBuf bytes.Buffer
+			err := server.RunCLI(t.Context(), tc.args, server.CLIOptions{
+				Getenv: func(string) string { return "" },
+				Stdout: &outBuf,
+				Stderr: &errBuf,
+			})
+			if err == nil {
+				t.Fatalf("%v: expected error, got nil", tc.args)
+			}
+			if outBuf.Len() != 0 {
+				t.Fatalf("%v: expected empty stdout, got %q", tc.args, outBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), "Usage:\n  wicket version\n") {
+				t.Fatalf("%v: stderr missing usage, got %q", tc.args, errBuf.String())
+			}
+		})
+	}
+}
+
+func TestCLIServeACMEStartupLogsVersionAndCommit(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	serveCtx, cancelServe := context.WithCancel(t.Context())
+	defer cancelServe()
+
+	httpLn := newPipeListener()
+	httpsLn := newPipeListener()
+	readyCh := make(chan string, 1)
+	var logs bytes.Buffer
+	errCh := make(chan error, 1)
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+
+	go func() {
+		errCh <- server.RunCLI(serveCtx, []string{
+			"--data-dir", dataDir,
+			"--domain", "acme.example.com",
+		}, server.CLIOptions{
+			Getenv: func(string) string { return "" },
+			Stdout: io.Discard,
+			Stderr: io.Discard,
+			Logger: logger,
+			Listen: func(_ context.Context, _, addr string) (net.Listener, error) {
+				if addr == ":80" {
+					return httpLn, nil
+				}
+				return httpsLn, nil
+			},
+			OnReady: func(addr string) {
+				readyCh <- addr
+			},
+		})
+	}()
+
+	select {
+	case <-readyCh:
+	case err := <-errCh:
+		t.Fatalf("serve ACME exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACME server ready")
+	}
+
+	cancelServe()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serve ACME shutdown returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for ACME graceful shutdown")
+	}
+
+	wantVer, wantCommit, _ := version.Info()
+	logOut := logs.String()
+	if !strings.Contains(logOut, "version="+wantVer) || !strings.Contains(logOut, "commit="+wantCommit) {
+		t.Fatalf("ACME startup logs missing version/commit (%q, %q): %s", wantVer, wantCommit, logOut)
 	}
 }

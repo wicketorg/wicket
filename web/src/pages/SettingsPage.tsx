@@ -412,6 +412,17 @@ export function SettingsPage() {
                     {profileQuery.data.keyId || "-"}
                   </dd>
                 </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-wide text-wk-muted">
+                    Server version
+                  </dt>
+                  <dd
+                    translate="no"
+                    className="mt-0.5 break-all font-mono text-xs text-wk-text"
+                  >
+                    {profileQuery.data.serverVersion || "-"}
+                  </dd>
+                </div>
               </dl>
             ) : null}
           </div>
