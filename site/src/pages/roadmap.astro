@@ -16,8 +16,8 @@ import ProsePageLayout from "../layouts/ProsePageLayout.astro";
 
   <h2 id="working-today">Working today</h2>
   <p>
-    The current alpha codebase supports private 1-on-1 chat between personal
-    Wicket servers:
+    The current alpha codebase supports private 1-on-1 and group chat between
+    personal Wicket servers:
   </p>
   <ul>
     <li>
@@ -25,28 +25,45 @@ import ProsePageLayout from "../layouts/ProsePageLayout.astro";
       installable React 19 web app built into one static binary.
     </li>
     <li>
-      <b>Zero-CGO SQLite storage:</b> pure-Go SQLite stored in one data
-      directory, with no external database or background service required.
+      <b>Zero-CGO SQLite storage with at-rest encryption:</b> pure-Go SQLite
+      stored in one data directory, protected by a KEK/DEK envelope for server
+      private keys, peer URLs, display names, and event payloads, with no
+      external database or background service required.
     </li>
     <li>
-      <b>Passkey login:</b> WebAuthn authentication for a single account per
-      server, with recent passkey checks for sensitive actions and CLI recovery
-      when a passkey is lost.
+      <b>Passkey login and recovery:</b> WebAuthn authentication for a single
+      account per server, with recent passkey checks for sensitive actions,
+      Recovery Kit backup, WebAuthn PRF fast-unlock, one-time ephemeral device
+      pairing with confirmation code verification, and CLI recovery.
     </li>
     <li>
-      <b>Out-of-band contact linking:</b> single-use invite links carry the
-      token and server key fingerprint in the URL fragment so servers pin each
-      other&apos;s keys without a central directory.
+      <b>Browser-to-browser end-to-end encryption:</b> message bodies, group
+      names, and local contact nicknames are encrypted in the browser with a
+      Rust/WebAssembly core using hybrid post-quantum PQXDH + Double Ratchet
+      for direct chats and Ed25519-signed Sender Keys for groups.
     </li>
     <li>
-      <b>Hybrid post-quantum peer authentication:</b> server-to-server
-      envelopes are signed with <code>mldsa65-ed25519-v1</code> (ML-DSA-65
-      paired with Ed25519), and messages signed by an unexpected key are
-      refused.
+      <b>Federated group chat:</b> full-mesh groups up to 50 members with
+      consent-based invites, deterministic membership folding, role management,
+      DM requests, and per-member delivery tracking.
     </li>
     <li>
-      <b>Offline delivery queue:</b> messages are stored in a local outbox and
-      retried with backoff when a contact&apos;s server is temporarily offline.
+      <b>Out-of-band contact linking and hybrid post-quantum auth:</b>
+      single-use invite links carry the token and server key fingerprint in the
+      URL fragment so servers pin each other&apos;s
+      <code>mldsa65-ed25519-v1</code> keys without a central directory.
+    </li>
+    <li>
+      <b>Verifiable server key rotation:</b> replace a server&apos;s signing key
+      without forcing contacts to link again. Contacts accept a new key only with
+      a dual-signed rotation chain, keep the old key valid for a 7-day grace
+      period, catch up if offline, and show a verified key-change notice in
+      chat.
+    </li>
+    <li>
+      <b>Offline delivery queues:</b> messages and control events are stored in
+      local outboxes and retried with backoff when a peer&apos;s server is
+      temporarily offline.
     </li>
   </ul>
   <p>
@@ -56,8 +73,7 @@ import ProsePageLayout from "../layouts/ProsePageLayout.astro";
 
   <h2 id="planned-next">Planned next</h2>
   <p>
-    Two draft plans describe the main identity and addressability improvements
-    planned next:
+    Planned identity and addressability improvements include:
   </p>
   <ul>
     <li>
@@ -70,13 +86,9 @@ import ProsePageLayout from "../layouts/ProsePageLayout.astro";
       refused.
     </li>
     <li>
-      <b>Peer and server key rotation:</b> replace a server&apos;s signing key
-      (routinely or after a suspected leak) without requiring contacts to link
-      again. Contacts will accept a new key only with proof signed by both the
-      old and new keys, keep the old key valid during a grace period for
-      in-flight messages, catch up if they were offline, and show a verified
-      key-change event in chat. Today, a changed key is refused until you remove
-      the contact and link again.
+      <b>Out-of-band safety numbers:</b> let contacts compare a short
+      fingerprint directly so identity verification does not rely on server
+      signing keys at first contact.
     </li>
   </ul>
 

@@ -43,4 +43,4 @@ Those mitigations make the current protocol safe for pre-release groups up to 50
 ## Overlaps
 - `message-encryption`: MLS would unify group key agreement and membership; an auth DAG leaves encryption separate. Agreed: to be settled during grilling.
 - `group-sync`: catch-up protocol depends on whether groups use snapshots/events, a DAG, or MLS commits. Agreed: to be settled during grilling.
-- `key-rotation`: rotated server signing keys must map cleanly to member credentials in the new protocol. Agreed: to be settled during grilling.
+- `message-encryption` (shipped in v0.2.0): rotated server signing keys must map cleanly to member credentials in the new protocol. Agreed: to be settled during grilling.

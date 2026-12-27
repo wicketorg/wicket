@@ -12,14 +12,16 @@ There is no central directory or discovery mechanism. Participants exchange sing
 
 ## Quick start
 
-Requirements: Go 1.27+ and Node.js 26+ (or `mise install`).
+Requirements: Go 1.27+, Node.js 26+, and Rust with `wasm-pack` and `wasm-bindgen-cli` 0.2.130 (`wasm32-unknown-unknown` target) to build from source (see [Develop Wicket](docs/how-to/develop.md)).
 
 ```sh
 make build
-./bin/wicket serve --data-dir ./data --domain chat.example.com
+./bin/wicket keygen > kek.key
+chmod 600 kek.key
+WICKET_KEY_ENCRYPTION_KEY_FILE=./kek.key ./bin/wicket serve --data-dir ./data --domain chat.example.com
 ```
 
-Wicket prints a one-time setup token. Open `https://chat.example.com`, paste the token, and register a passkey.
+Wicket prints a one-time setup token. Open `https://chat.example.com`, paste the token, register a passkey, and save your Recovery Kit. For Docker Compose and Fly.io deployments, see [Deploy Wicket](docs/how-to/deploy.md).
 
 ## Documentation
 

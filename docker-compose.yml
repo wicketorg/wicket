@@ -9,11 +9,18 @@ services:
       WICKET_DATA_DIR: /data
       WICKET_LISTEN: :8080
       WICKET_PUBLIC_URL: ${WICKET_PUBLIC_URL:-}
+      WICKET_KEY_ENCRYPTION_KEY_FILE: /run/secrets/wicket_kek
       WICKET_SETUP_TOKEN: ${WICKET_SETUP_TOKEN:-}
       WICKET_RECOVERY_TOKEN: ${WICKET_RECOVERY_TOKEN:-}
       WICKET_ALLOW_PRIVATE_PEERS: ${WICKET_ALLOW_PRIVATE_PEERS:-false}
+    secrets:
+      - wicket_kek
     volumes:
       - wicket_data:/data
+
+secrets:
+  wicket_kek:
+    file: ./kek.key
 
 volumes:
   wicket_data:

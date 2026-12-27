@@ -120,6 +120,22 @@ cmd_start() {
 		printf '%s\n' "$port" > "$port_file"
 	fi
 
+	kek_file="${instance_dir}/kek.key"
+	if [ ! -f "$kek_file" ]; then
+		mkdir -p "$instance_dir"
+		tmp_kek="${kek_file}.tmp.$$"
+		old_umask=$(umask)
+		umask 077
+		if ! go run ./cmd/wicket keygen > "$tmp_kek"; then
+			rm -f "$tmp_kek"
+			umask "$old_umask"
+			exit 1
+		fi
+		umask "$old_umask"
+		chmod 600 "$tmp_kek"
+		mv "$tmp_kek" "$kek_file"
+	fi
+
 	if [ ! -f web/dist/index.html ]; then
 		(cd web && node --run build)
 	fi
@@ -129,7 +145,8 @@ cmd_start() {
 	printf 'URL:      %s\n' "$url"
 
 	unset WICKET_DOMAIN
-	exec go run ./cmd/wicket serve \
+	unset WICKET_KEY_ENCRYPTION_KEY
+	WICKET_KEY_ENCRYPTION_KEY_FILE="$kek_file" exec go run ./cmd/wicket serve \
 		--data-dir "$instance_dir" \
 		--listen "127.0.0.1:${port}" \
 		--public-url "$url" \

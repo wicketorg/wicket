@@ -46,6 +46,7 @@ Keep this terminal open.
 2. Paste the setup token from the terminal into "Bootstrap token".
 3. Enter `Alice` as the display name.
 4. Select "Create passkey & finish setup" and save the passkey.
+5. On the Recovery Kit screen, save or print your kit, select "I have saved my Recovery Kit", and continue.
 
 You are now signed in as Alice.
 
@@ -57,7 +58,7 @@ In a second terminal:
 make dev-instance NAME=bob
 ```
 
-Bob's server gets the next free port, for example `https://bob.wicket.localhost:8442`. Open Bob's URL in a new browser tab and do step 3 again with Bob's setup token and the name `Bob`.
+Bob's server gets the next free port, for example `https://bob.wicket.localhost:8442`. Open Bob's URL in a new browser tab and do step 3 again (including confirming Bob's Recovery Kit) with Bob's setup token and the name `Bob`.
 
 Each server has its own origin, so the two tabs keep separate sign-ins and passkeys.
 

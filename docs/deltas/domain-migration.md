@@ -6,7 +6,7 @@ status: draft
 ## Goal
 Move a server from `old.example` to `new.example` with the same key, without contacts linking again.
 
-Out of scope: key rotation (`docs/deltas/key-rotation.md`).
+Out of scope: server signing-key rotation (shipped in v0.2.0; see `docs/reference/encryption-protocol.md` and `docs/explanation/how-wicket-works.md`).
 
 ## Users
 

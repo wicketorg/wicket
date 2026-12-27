@@ -10,21 +10,24 @@ GitHub Actions runs CI from `.github/workflows/ci.yml`, deploys the website from
 
 | Event | Jobs |
 | --- | --- |
-| Push to `main` | `check`, `audit` |
-| Pull request | `check`, `audit` |
+| Push to `main` | `check`, `audit`, `proverif` |
+| Pull request | `check`, `audit`, `proverif` |
 | Daily at 06:00 UTC | `audit` |
-| Manual (`workflow_dispatch`) | `check`, `audit` |
+| Manual (`workflow_dispatch`) | `check`, `audit`, `proverif` |
 
 A new run cancels an older run for the same branch or pull request. Scheduled runs are not cancelled.
 
 ## Jobs
 
-Both jobs run on `ubuntu-latest`, stop after 20 minutes, and get tool versions from `mise.toml`.
+`check` and `audit` run on `ubuntu-latest`, stop after 20 minutes, and get Go, Node.js, and trivy versions from `mise.toml`. `proverif` runs on `ubuntu-latest` and stops after 20 minutes.
 
 | Job | Steps | Run locally |
 | --- | --- | --- |
-| `check` | Install web and site dependencies, check that generated code is up to date, lint, test, E2E test, build, site lint, site build | `cd web && npm ci && cd ../site && npm ci && cd ..`, then `make gen && git status`, `make lint`, `make test`, `make test-e2e`, `make build`, `make site-lint`, `make site-build` |
-| `audit` | govulncheck, osv-scanner (`web/package-lock.json` and `site/package-lock.json`), gitleaks (full history), trivy config, docker build, trivy image | `make audit` |
+| `check` | Install Rust WASM toolchain (`wasm32-unknown-unknown` and `wasm-pack` via `scripts/install-wasm-tools.sh`), install web and site dependencies, check generated code is up to date, build WASM, lint, test, E2E test (`-race -timeout 5m`), build, site lint, site build | `cd web && npm ci && cd ../site && npm ci && cd ..`, then `make gen && git status`, `make wasm`, `make lint`, `make test`, `make test-e2e`, `make build`, `make site-lint`, `make site-build` |
+| `audit` | govulncheck, osv-scanner (`web/package-lock.json`, `site/package-lock.json`, and `crypto-core/Cargo.lock`), gitleaks (full history), trivy config, docker build, trivy image | `make audit` |
+| `proverif` | Install ProVerif 2.05 via `opam` (OCaml `4.14.2`, caching `~/.opam`), verify committed `hax` extraction artifacts (`formal/proverif/generated/*.pvl` and vendored `formal/proverif/hax_prooflibs/*.pvl` from `pereq-dev/hax` commit `9eb0656b8b`), and run `make proverif` (`formal/proverif/check.sh`), diffing full `RESULT` output against `formal/proverif/expected_results.txt` (77 checks across 5 unified models) | `make proverif` (or `make hax` after editing `crypto-core/crates/proto/`) |
+
+Note: While this repository includes automated ProVerif symbolic models, they have not yet been extensively human-reviewed.
 
 The generated-code check fails if `make gen` changes or adds any file.
 

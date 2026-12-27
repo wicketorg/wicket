@@ -6,7 +6,7 @@ status: draft
 ## Goal
 Add a catch-up protocol (`SyncGroupEvents`) so a member server that stays offline longer than the 7-day `control_outbox` retry window can recover missed group membership events and converge on current group state.
 
-Out of scope: message history backfill (messages missed during long downtime are not synced here), server signing key rotation (`docs/deltas/key-rotation.md`), and domain migration (`docs/deltas/domain-migration.md`).
+Out of scope: message history backfill (messages missed during long downtime are not synced here), server signing-key rotation (shipped in v0.2.0; see `docs/reference/encryption-protocol.md` and `docs/explanation/how-wicket-works.md`), and domain migration (`docs/deltas/domain-migration.md`).
 
 ## Users
 
@@ -101,6 +101,6 @@ Proposed: keep each `SyncGroupEvents` response within `peerclient.MaxBodyBytes` 
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
-- `key-rotation`: `group_events.actor_key_id` and snapshot signer verification when catching up across rotated keys. Agreed: to be settled during grilling.
+- `message-encryption` (shipped in v0.2.0): `group_events.actor_key_id` and snapshot signer verification resolve rotated server signing keys across `peer_keys`.
 - `domain-migration`: `peers.base_url` resolution when a peer moved domains while the local server was offline. Agreed: to be settled during grilling.
 - `pinned-notes`: if pinned notes use `group_events`, `GroupSnapshot` and `SyncGroupEvents` must carry them. Agreed: to be settled during grilling.

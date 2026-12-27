@@ -262,8 +262,8 @@ import BaseLayout from "../layouts/BaseLayout.astro";
           </div>
           <h3>Your data, your hardware</h3>
           <p>
-            Your messages, contacts and files are stored on your server.
-            There's no company database in the middle holding a copy.
+            Your messages and contacts are stored on your server. There's no
+            company database in the middle holding a copy.
           </p>
         </article>
 
@@ -1117,9 +1117,13 @@ import BaseLayout from "../layouts/BaseLayout.astro";
           <details class="wk-faq-item">
             <summary>Who can read my messages?</summary>
             <p>
-              Messages are stored on your server, and on the servers of the
-              people you're talking to. Whoever operates a server is responsible
-              for keeping it secure.
+              Messages, group names, and local contact nicknames are end-to-end
+              encrypted between browsers, so your server and TLS proxies only
+              see ciphertext. Routing metadata (such as who talks to whom,
+              timestamps, and group rosters) stays readable to your server, and
+              server signing keys remain the initial root of identity trust
+              until out-of-band safety numbers are added. Whoever operates a
+              server is still responsible for keeping it secure.
             </p>
           </details>
         </div>
