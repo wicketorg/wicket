@@ -48,7 +48,7 @@ audit-code:
 	go tool govulncheck ./...
 	go tool osv-scanner scan -L web/package-lock.json
 	go tool osv-scanner scan -L site/package-lock.json
-	go tool gitleaks git
+	go tool gitleaks git --log-opts="HEAD"
 	trivy config --exit-code 1 --skip-dirs site/node_modules .
 
 audit-image:
