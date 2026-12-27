@@ -15,7 +15,6 @@ These drafts in `docs/deltas/` are tracked outside the initial 5-item architectu
 
 - [domain-migration.md](domain-migration.md) (draft)
 - [group-membership-protocol.md](group-membership-protocol.md) (draft) - long-term evaluation after #4
-- [message-encryption.md](message-encryption.md) (implemented on `feat/encryption` for v0.2.0; ready to delete in Step 7) - holistic v0.2.0 E2E, at-rest KEK/DEK, and server signing-key rotation (absorbed `key-rotation.md`)
 - [message-search.md](message-search.md) (draft)
 - [pinned-notes.md](pinned-notes.md) (draft)
 - [unread-badges.md](unread-badges.md) (draft)
