@@ -8,11 +8,17 @@ data/
 *.db
 *.db-wal
 *.db-shm
+kek.key
 
 # Frontend
 web/node_modules/
 web/dist/*
 !web/dist/.gitkeep
+web/src/lib/e2ee/wasm/
+
+# Rust crypto core
+crypto-core/target/
+crypto-core/crates/proto/proofs/
 
 # Website
 site/node_modules/

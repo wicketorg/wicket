@@ -1,0 +1,24 @@
+[package]
+name = "crypto-core-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "crypto_core_wasm"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+crypto-core-proto = { path = "../proto" }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
+getrandom = { version = "0.2", features = ["js"] }
+hkdf = "0.12"
+ml-kem = { version = "0.2", default-features = false, features = ["deterministic"] }
+sha2 = "0.10"
+subtle = "2"
+wasm-bindgen = "=0.2.130"
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1"

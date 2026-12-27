@@ -4,7 +4,11 @@ bin/
 data/
 web/node_modules/
 web/dist/
+web/src/lib/e2ee/wasm/
+crypto-core/target/
+crypto-core/crates/proto/proofs/
 site/
 *.db*
+kek.key
 coverage.out
 .DS_Store

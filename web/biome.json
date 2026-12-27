@@ -1,7 +1,13 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
   "files": {
-    "includes": ["**", "!dist", "!node_modules", "!src/gen"]
+    "includes": [
+      "**",
+      "!dist",
+      "!node_modules",
+      "!src/gen",
+      "!src/lib/e2ee/wasm"
+    ]
   },
   "css": {
     "parser": {
