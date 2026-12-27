@@ -31,7 +31,7 @@ test: wasm
 
 test-e2e: wasm
 	cd web && node --run build
-	go test -tags=e2e -v ./e2e/...
+	go test -race -timeout 5m -tags=e2e -v ./e2e/...
 
 VERSION_PKG := github.com/wicketorg/wicket/internal/version
 VERSION ?=

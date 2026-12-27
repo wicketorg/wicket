@@ -91,11 +91,175 @@ type testMesh struct {
 	caKey  *ecdsa.PrivateKey
 	caPool *x509.CertPool
 
-	mu        sync.RWMutex
-	listeners map[string]*pipeListener
-	offline   map[string]bool
-	attempts  map[string]int
-	owners    int
+	mu          sync.RWMutex
+	listeners   map[string]*pipeListener
+	offline     map[string]bool
+	attempts    map[string]int
+	owners      int
+	wireCapture *wireCapture
+}
+
+type captureEntry struct {
+	mu                     sync.Mutex
+	buf                    bytes.Buffer
+	body                   bytes.Buffer
+	url                    string
+	contentEncoding        string
+	connectContentEncoding string
+	contentType            string
+}
+
+func (e *captureEntry) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.buf.Write(p)
+}
+
+func (e *captureEntry) writeBody(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, _ = e.buf.Write(p)
+	return e.body.Write(p)
+}
+
+func (e *captureEntry) snapshot() []byte {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return bytes.Clone(e.buf.Bytes())
+}
+
+type capturedWireBody struct {
+	URL                    string
+	ContentEncoding        string
+	ConnectContentEncoding string
+	ContentType            string
+	Body                   []byte
+}
+
+func (e *captureEntry) snapshotBody() capturedWireBody {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return capturedWireBody{
+		URL:                    e.url,
+		ContentEncoding:        e.contentEncoding,
+		ConnectContentEncoding: e.connectContentEncoding,
+		ContentType:            e.contentType,
+		Body:                   bytes.Clone(e.body.Bytes()),
+	}
+}
+
+type captureReadCloser struct {
+	rc    io.ReadCloser
+	entry *captureEntry
+}
+
+func (c *captureReadCloser) Read(p []byte) (int, error) {
+	n, err := c.rc.Read(p)
+	if n > 0 {
+		_, _ = c.entry.writeBody(p[:n])
+	}
+	return n, err
+}
+
+func (c *captureReadCloser) Close() error {
+	return c.rc.Close()
+}
+
+type wireCapture struct {
+	mu      sync.Mutex
+	entries []*captureEntry
+}
+
+func (wc *wireCapture) newEntry(rawURL string, hdr http.Header) *captureEntry {
+	e := &captureEntry{
+		url:                    rawURL,
+		contentEncoding:        hdr.Get("Content-Encoding"),
+		connectContentEncoding: hdr.Get("Connect-Content-Encoding"),
+		contentType:            hdr.Get("Content-Type"),
+	}
+	wc.mu.Lock()
+	wc.entries = append(wc.entries, e)
+	wc.mu.Unlock()
+	return e
+}
+
+func (wc *wireCapture) snapshot() [][]byte {
+	wc.mu.Lock()
+	entries := slices.Clone(wc.entries)
+	wc.mu.Unlock()
+	out := make([][]byte, 0, len(entries))
+	for _, e := range entries {
+		if b := e.snapshot(); len(b) > 0 {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (wc *wireCapture) snapshotBodies() []capturedWireBody {
+	wc.mu.Lock()
+	entries := slices.Clone(wc.entries)
+	wc.mu.Unlock()
+	out := make([]capturedWireBody, 0, len(entries))
+	for _, e := range entries {
+		if b := e.snapshotBody(); len(b.Body) > 0 {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (wc *wireCapture) roundTrip(base http.RoundTripper, req *http.Request) (*http.Response, error) {
+	reqEntry := wc.newEntry(req.URL.String(), req.Header)
+	_, _ = fmt.Fprintf(reqEntry, "%s %s\n", req.Method, req.URL.String())
+	for k, vals := range req.Header {
+		for _, v := range vals {
+			_, _ = fmt.Fprintf(reqEntry, "%s: %s\n", k, v)
+		}
+	}
+	_, _ = fmt.Fprint(reqEntry, "\n")
+	if req.Body != nil && req.Body != http.NoBody {
+		req = req.Clone(req.Context())
+		origBody := req.Body
+		req.Body = &captureReadCloser{rc: origBody, entry: reqEntry}
+		if req.GetBody != nil {
+			origGetBody := req.GetBody
+			req.GetBody = func() (io.ReadCloser, error) {
+				rc, err := origGetBody()
+				if err != nil {
+					return nil, err
+				}
+				return &captureReadCloser{rc: rc, entry: wc.newEntry(req.URL.String(), req.Header)}, nil
+			}
+		}
+	}
+
+	resp, err := base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+
+	respEntry := wc.newEntry(req.URL.String(), resp.Header)
+	_, _ = fmt.Fprintf(respEntry, "%d %s\n", resp.StatusCode, resp.Status)
+	for k, vals := range resp.Header {
+		for _, v := range vals {
+			_, _ = fmt.Fprintf(respEntry, "%s: %s\n", k, v)
+		}
+	}
+	_, _ = fmt.Fprint(respEntry, "\n")
+	if resp.Body != nil && resp.Body != http.NoBody {
+		resp.Body = &captureReadCloser{rc: resp.Body, entry: respEntry}
+	}
+	return resp, nil
+}
+
+func (m *testMesh) enableWireCapture() *wireCapture {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.wireCapture == nil {
+		m.wireCapture = &wireCapture{}
+	}
+	return m.wireCapture
 }
 
 func newTestMesh(t *testing.T) *testMesh {
@@ -221,6 +385,7 @@ func (tr *meshPeerTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if offline {
 		tr.mesh.attempts[host]++
 	}
+	capture := tr.mesh.wireCapture
 	tr.mesh.mu.Unlock()
 
 	if offline {
@@ -238,6 +403,9 @@ func (tr *meshPeerTransport) RoundTrip(req *http.Request) (*http.Response, error
 		}, nil
 	}
 
+	if capture != nil {
+		return capture.roundTrip(tr.base, req)
+	}
 	return tr.base.RoundTrip(req)
 }
 
@@ -245,6 +413,7 @@ type e2eNode struct {
 	host       string
 	baseURL    string
 	dataDir    string
+	outboxCfg  *messaging.OutboxConfig
 	app        *server.App
 	srv        *httptest.Server
 	httpCli    *http.Client
@@ -264,10 +433,14 @@ func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messa
 	return m.startNode(t, host, t.TempDir(), bytes.Repeat([]byte{0x42}, 32), outboxCfg)
 }
 
-func (m *testMesh) startNode(t *testing.T, host, dataDir string, kek []byte, outboxCfg *messaging.OutboxConfig) *e2eNode {
+func (m *testMesh) bootNode(
+	t *testing.T,
+	host, baseURL, dataDir string,
+	kek []byte,
+	outboxCfg *messaging.OutboxConfig,
+) (*server.App, *httptest.Server, *http.Transport) {
 	t.Helper()
 
-	baseURL := "https://" + host
 	peerBaseTransport := m.newBaseTransport()
 	peerTransport := &meshPeerTransport{
 		mesh: m,
@@ -330,12 +503,22 @@ func (m *testMesh) startNode(t *testing.T, host, dataDir string, kek []byte, out
 	}
 	srv.StartTLS()
 
+	return app, srv, peerBaseTransport
+}
+
+func (m *testMesh) startNode(t *testing.T, host, dataDir string, kek []byte, outboxCfg *messaging.OutboxConfig) *e2eNode {
+	t.Helper()
+
+	baseURL := "https://" + host
+	app, srv, peerBaseTransport := m.bootNode(t, host, baseURL, dataDir, kek, outboxCfg)
+
 	ownerHTTP := m.newOwnerHTTPClient(t)
 	ownerConnect := connect.NewClient(connecthttp.NewTransport(ownerHTTP, baseURL))
 	node := &e2eNode{
 		host:       host,
 		baseURL:    baseURL,
 		dataDir:    dataDir,
+		outboxCfg:  outboxCfg,
 		app:        app,
 		srv:        srv,
 		httpCli:    ownerHTTP,
@@ -358,6 +541,26 @@ func (m *testMesh) startNode(t *testing.T, host, dataDir string, kek []byte, out
 	return node
 }
 
+func (m *testMesh) stopNode(t *testing.T, node *e2eNode) {
+	t.Helper()
+	node.app.StopBackground()
+	node.httpCli.CloseIdleConnections()
+	node.peerBaseTr.CloseIdleConnections()
+	node.srv.Close()
+	if err := node.app.Close(); err != nil {
+		t.Fatalf("close app %s: %v", node.host, err)
+	}
+}
+
+func (m *testMesh) restartNodeWithKEK(t *testing.T, node *e2eNode, kek []byte) {
+	t.Helper()
+
+	app, srv, peerBaseTransport := m.bootNode(t, node.host, node.baseURL, node.dataDir, kek, node.outboxCfg)
+	node.app = app
+	node.srv = srv
+	node.peerBaseTr = peerBaseTransport
+}
+
 func (m *testMesh) newOwnerHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
 
@@ -368,10 +571,11 @@ func (m *testMesh) newOwnerHTTPClient(t *testing.T) *http.Client {
 	m.mu.Lock()
 	m.owners++
 	ip := fmt.Sprintf("198.51.100.%d", m.owners)
+	capture := m.wireCapture
 	m.mu.Unlock()
 	return &http.Client{
 		Jar:       jar,
-		Transport: &ownerTransport{Transport: m.newBaseTransport(), ip: ip},
+		Transport: &ownerTransport{Transport: m.newBaseTransport(), ip: ip, capture: capture},
 	}
 }
 
@@ -380,12 +584,16 @@ const e2eClientIPHeader = "X-E2E-Client-IP"
 // ownerTransport gives each owner device its own client IP for the rate limits.
 type ownerTransport struct {
 	*http.Transport
-	ip string
+	ip      string
+	capture *wireCapture
 }
 
 func (tr *ownerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	req.Header.Set(e2eClientIPHeader, tr.ip)
+	if tr.capture != nil {
+		return tr.capture.roundTrip(tr.Transport, req)
+	}
 	return tr.Transport.RoundTrip(req)
 }
 
@@ -434,7 +642,6 @@ type eventCollector struct {
 func startEventCollector(t *testing.T, node *e2eNode) *eventCollector {
 	t.Helper()
 
-	beforeCount := node.app.Broker.SubscriberCount()
 	ctx, cancel := context.WithCancel(t.Context())
 	stream, err := node.clientCli.SubscribeEvents(ctx, &wicketv1.SubscribeEventsRequest{
 		AfterEventId: 0,
@@ -472,14 +679,79 @@ func startEventCollector(t *testing.T, node *e2eNode) *eventCollector {
 		<-ec.done
 	})
 
-	waitUntil(t, fmt.Sprintf("%s SubscribeEvents attached", node.host), func() bool {
-		return node.app.Broker.SubscriberCount() > beforeCount
+	ec.waitFor(t, fmt.Sprintf("%s SubscribeEvents StreamReady", node.host), func(ev *wicketv1.SubscribeEventsResponse) bool {
+		return ev.GetStreamReady() != nil
 	})
 
 	return ec
 }
 
-const e2eWaitTimeout = 15 * time.Second
+type rotateKeyFailPauseObserver struct {
+	controloutbox.NopObserver
+	targetPeerID int64
+	once         sync.Once
+	failedCh     chan int64
+	releaseCh    chan struct{}
+}
+
+func (o *rotateKeyFailPauseObserver) ControlOutboxAttemptFailed(taskID, peerID int64, rpcType string, _ bool, _ error) {
+	if peerID != o.targetPeerID || rpcType != controloutbox.RPCTypeRotateKey {
+		return
+	}
+	paused := false
+	o.once.Do(func() {
+		paused = true
+		o.failedCh <- taskID
+	})
+	if paused {
+		<-o.releaseCh
+	}
+}
+
+// deleteQueuedRotateKeyTask deterministically pauses sender's control_outbox
+// worker on a failed offline RotateKey attempt for target, deletes the queued
+// rotate_key task while the worker is paused, and returns a release func that
+// resumes the worker after the caller brings target back online.
+func deleteQueuedRotateKeyTask(t *testing.T, sender, target *e2eNode) (release func()) {
+	t.Helper()
+
+	targetPeer, err := sender.app.Store.Reader().GetPeerByBaseURLBlindIndex(
+		t.Context(),
+		sender.app.Store.PeerBaseURLBlindIndex(target.baseURL),
+	)
+	if err != nil {
+		t.Fatalf("%s lookup %s peer: %v", sender.host, target.host, err)
+	}
+
+	obs := &rotateKeyFailPauseObserver{
+		targetPeerID: targetPeer.ID,
+		failedCh:     make(chan int64, 1),
+		releaseCh:    make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release = func() {
+		releaseOnce.Do(func() {
+			sender.app.ControlOutbox.SetObserver(nil)
+			close(obs.releaseCh)
+		})
+	}
+	t.Cleanup(release)
+
+	sender.app.ControlOutbox.SetObserver(obs)
+	sender.app.ControlOutbox.Wake()
+
+	var failedTaskID int64
+	select {
+	case failedTaskID = <-obs.failedCh:
+	case <-t.Context().Done():
+		t.Fatalf("timed out waiting for %s offline rotate_key attempt to %s", sender.host, target.host)
+	}
+
+	if err := sender.app.Store.Writer().DeleteControlOutboxByID(t.Context(), failedTaskID); err != nil {
+		t.Fatalf("delete queued rotate_key task %d: %v", failedTaskID, err)
+	}
+	return release
+}
 
 func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv1.SubscribeEventsResponse) bool) *wicketv1.SubscribeEventsResponse {
 	t.Helper()
@@ -490,9 +762,6 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 			return ev
 		}
 	}
-
-	timer := time.NewTimer(e2eWaitTimeout)
-	defer timer.Stop()
 
 	for {
 		select {
@@ -513,8 +782,8 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 					t.Fatalf("event stream ended while waiting for %s: %v", desc, ec.err)
 				}
 			}
-		case <-timer.C:
-			t.Fatalf("timed out waiting for event: %s", desc)
+		case <-t.Context().Done():
+			t.Fatalf("timed out waiting for event: %s (%v)", desc, t.Context().Err())
 		}
 	}
 }
@@ -522,14 +791,15 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 func waitUntil(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 
-	deadline := time.Now().Add(e2eWaitTimeout)
-	for time.Now().Before(deadline) {
+	for {
 		if cond() {
 			return
 		}
+		if t.Context().Err() != nil {
+			t.Fatalf("timed out waiting for condition: %s (%v)", desc, t.Context().Err())
+		}
 		time.Sleep(10 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
-	t.Fatalf("timed out waiting for condition: %s", desc)
 }
 
 func TestE2E_SetupProfilePasskeysAndRecovery(t *testing.T) {
