@@ -1,0 +1,57 @@
+(* Wicket v0.2.0 Post-Quantum Adversary Model (ProVerif 2.05)
+ *
+ * Run: proverif -lib formal/proverif/wicket_e2ee_lib.pvl formal/proverif/wicket_e2ee_pq.pv
+ * Expected: security queries `is true.`, reachability queries `is false.`
+ * (pinned verbatim in formal/proverif/expected_results.txt).
+ *
+ * Adversary capability: breaks ALL classical primitives modeled here:
+ *  - Ed25519 signing keys (sa_ed, sb_ed, id_a_ed, id_b_ed) are leaked.
+ *  - X25519 DH private keys (id_a_x, id_b_x, spk_b_x, opk_b_x, ek_a, dh_a1)
+ *    are leaked.
+ *  - Only ML-DSA-65 (server key) and OPK ML-KEM-768 remain secure.
+ *
+ * Security assumptions documented by this verification:
+ *  - PreKeyBundle.signed_prekey_sig alone is Ed25519-only per spec, so
+ *    post-quantum authenticity of PreKeyBundle.opk_b_kem relies on Bob's
+ *    server mldsa65-ed25519-v1 SignedEnvelope wrapping the PreKeyBundle.
+ *  - Sender authentication of DM1 under broken X25519 relies on Alice's
+ *    server mldsa65-ed25519-v1 SignedEnvelope wrapping DeliverMessage
+ *    (pqxdh-dr-v1 alone only authenticates Alice via X25519 DH1).
+ *)
+
+(* Post-quantum secrecy and authentication queries (grouped for shared saturation) *)
+query attacker(mk_alice);
+      attacker(mk_bob);
+      attacker(vault_secret);
+      attacker(dm_msg_pq).
+
+query a: bitstring, b: bitstring, m: bitstring, ix: dh_pkey, ik: kem_pkey, ie: pkey;
+      event(AliceAcceptedBinding(b, ix, ik, ie)) ==>
+      event(BobPublishedBinding(b, ix, ik, ie));
+      inj-event(PqBobReceivedDM(a, b, m)) ==> inj-event(PqAliceSentDM(a, b, m)).
+
+(* Reachability checks on the exact same process (expected: is false.) *)
+query a: bitstring, b: bitstring, m: bitstring, ix: dh_pkey, ik: kem_pkey, ie: pkey;
+      event(AliceAcceptedBinding(b, ix, ik, ie));
+      event(PqAliceSentDM(a, b, m));
+      event(PqBobReceivedDM(a, b, m)).
+
+process
+  new sa_mldsa: skey;
+  new sa_ed: skey;
+  new sb_mldsa: skey;
+  new sb_ed: skey;
+  let sa_mldsa_pub = mldsa_pk(sa_mldsa) in
+  let sa_ed_pub = ed_pk(sa_ed) in
+  let sb_mldsa_pub = mldsa_pk(sb_mldsa) in
+  let sb_ed_pub = ed_pk(sb_ed) in
+
+  (* Quantum adversary breaks server Ed25519 signing keys completely *)
+  out(c, (sa_mldsa_pub, sa_ed_pub, sb_mldsa_pub, sb_ed_pub, sa_ed, sb_ed));
+
+  (
+    !OwnerVaultAndBinding(sa_mldsa, sa_ed, sb_mldsa, sb_ed) |
+    !VerifyBobBinding(sb_mldsa_pub, sb_ed_pub) |
+    !AlicePQ(sa_mldsa, sa_ed, sb_mldsa_pub, sb_ed_pub) |
+    !BobPQ(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub)
+  )

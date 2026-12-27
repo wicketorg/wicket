@@ -1,0 +1,43 @@
+(* Wicket v0.2.0 SPK-Compromise KCI Defense Model (ProVerif 2.05)
+ *
+ * Run: proverif -lib formal/proverif/wicket_e2ee_lib.pvl formal/proverif/wicket_e2ee_spk.pv
+ * Expected: security queries `is true.`, reachability queries `is false.`
+ * (pinned verbatim in formal/proverif/expected_results.txt).
+ *
+ * When Bob's signed prekey (spk_b_x, spk_b_kem) is compromised, raw
+ * pqxdh-dr-v1 still preserves message secrecy (verified in wicket_e2ee.pv),
+ * but allows key-compromise impersonation (KCI) toward Bob because DH1 uses
+ * SPK_B_x. This model verifies that wrapping DeliverMessage in Alice's
+ * mldsa65-ed25519-v1 SignedEnvelope preserves both confidentiality and
+ * sender authentication under SPK compromise.
+ *)
+
+query attacker(dm_msg_spk_env).
+
+(* Non-injective: ProVerif times out adding inj-event session tracking on top
+ * of 4-DH PQXDH without leaked X25519 keys (see wicket_e2ee_pq.pv where
+ * leaked X25519 lets inj-event prove directly). *)
+query a: bitstring, b: bitstring, m: bitstring;
+  event(SpkEnvBobReceived(a, b, m)) ==> event(SpkEnvAliceSent(a, b, m)).
+
+(* Reachability checks on the exact same process (expected: is false.) *)
+query a: bitstring, b: bitstring, m: bitstring;
+      event(SpkEnvAliceSent(a, b, m));
+      event(SpkEnvBobReceived(a, b, m)).
+
+process
+  new sa_mldsa: skey;
+  new sa_ed: skey;
+  new sb_mldsa: skey;
+  new sb_ed: skey;
+  let sa_mldsa_pub = mldsa_pk(sa_mldsa) in
+  let sa_ed_pub = ed_pk(sa_ed) in
+  let sb_mldsa_pub = mldsa_pk(sb_mldsa) in
+  let sb_ed_pub = ed_pk(sb_ed) in
+  out(c, (sa_mldsa_pub, sa_ed_pub, sb_mldsa_pub, sb_ed_pub));
+
+  (
+    !OwnerVaultAndBinding(sa_mldsa, sa_ed, sb_mldsa, sb_ed) |
+    !AliceSpkEnv(sa_mldsa, sa_ed, sb_mldsa_pub, sb_ed_pub) |
+    !BobSpkEnv(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub)
+  )

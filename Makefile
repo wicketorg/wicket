@@ -1,4 +1,4 @@
-.PHONY: gen wasm hax lint test test-e2e build site-lint site-build site-dev audit audit-code audit-image dev-certs dev-backend dev-frontend dev-instance dev-reset
+.PHONY: gen wasm hax proverif lint test test-e2e build site-lint site-build site-dev audit audit-code audit-image dev-certs dev-backend dev-frontend dev-instance dev-reset
 
 HAX_OUT_DIR := formal/proverif/generated
 
@@ -14,6 +14,9 @@ hax:
 	PATH="$$PATH:$$HOME/.opam/default/bin" sh -c 'cd crypto-core/crates/proto && cargo hax into proverif --keep-trait-calls "crypto_core_proto::**"'
 	rm -f $(HAX_OUT_DIR)/*.pvl
 	cp crypto-core/crates/proto/proofs/proverif/extraction/*.pvl $(HAX_OUT_DIR)/
+
+proverif:
+	@sh formal/proverif/check.sh
 
 lint: wasm
 	cd crypto-core && cargo clippy --workspace --all-targets --locked -- -D warnings

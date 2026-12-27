@@ -1,0 +1,192 @@
+(* Wicket v0.2.0 hax-Extracted Protocol Security Checks (ProVerif 2.05)
+ *
+ * Executes the real hax-extracted Rust functions in
+ * formal/proverif/generated/lib.pvl (from crypto-core/crates/proto/src/lib.rs)
+ * wired to symbolic Dolev-Yao primitives in wicket_crypto_prelude.pvl:
+ *  1. OwnerE2EEBinding verification (verify_owner_e2ee_binding)
+ *  2. Signed prekey verification (verify_signed_prekey)
+ *  3. One-time prekey signing & verification (sign_onetime_prekey / verify_onetime_prekey)
+ *  4. DM SignedEnvelope verification (verify_signed_envelope)
+ *  5. Group Metadata Key name encryption/decryption (group_meta_decrypt_name)
+ *
+ * Note: Each function runs in its own parallel branch because hax expands
+ * append_lp/array_extend into nested if-expressions. Full multi-step PQXDH
+ * (OPK-present & OPK-depleted), TOFU pinning under compromised local servers,
+ * server key rotation, Ed25519-signed group Sender Keys with insider Eve, and
+ * multi-step group FS are proved in wicket_e2ee.pv and wicket_e2ee_deep.pv.
+ * Reachability queries (`is false.`) run on the exact same process below,
+ * including end-to-end sk_encrypt_step -> sk_decrypt_step roundtrip and
+ * check_meta_key_never_overwrite reachability on generated/lib.pvl.
+ *
+ * Expected: security queries `is true.`, reachability queries `is false.`
+ * (pinned verbatim in formal/proverif/expected_results.txt).
+ *)
+
+free hax_sk_msg: bitstring [private].
+free hax_group_name: bitstring [private].
+free hax_dm_env_payload: bitstring [private].
+
+event HaxBindPublished(bitstring, bitstring, bitstring, bitstring).
+event HaxBindAccepted(bitstring, bitstring, bitstring, bitstring).
+event HaxSpkPublished(bitstring, bitstring, bitstring).
+event HaxSpkAccepted(bitstring, bitstring, bitstring).
+event HaxOpkPublished(bitstring, bitstring, bitstring, bitstring).
+event HaxOpkAccepted(bitstring, bitstring, bitstring, bitstring).
+event HaxEnvSent(bitstring, bitstring, bitstring, bitstring).
+event HaxEnvAccepted(bitstring, bitstring, bitstring, bitstring).
+event HaxSkRoundtrip(bitstring, bitstring, bitstring).
+event HaxGroupNameEncrypted(bitstring, bitstring).
+event HaxGroupNameDecrypted(bitstring, bitstring).
+event HaxMetaKeyGuardOk(bitstring).
+
+query attacker(hax_group_name).
+
+query sa: bitstring, p: bitstring, ix: bitstring, ik: bitstring, ie: bitstring, oid: bitstring, m: bitstring, g: bitstring;
+      event(HaxBindAccepted(sa, ix, ik, ie)) ==> event(HaxBindPublished(sa, ix, ik, ie));
+      event(HaxSpkAccepted(ie, ix, ik)) ==> event(HaxSpkPublished(ie, ix, ik));
+      event(HaxOpkAccepted(ie, oid, ix, ik)) ==> event(HaxOpkPublished(ie, oid, ix, ik));
+      event(HaxEnvAccepted(sa, p, g, m)) ==> event(HaxEnvSent(sa, p, g, m));
+      event(HaxGroupNameDecrypted(g, m)) ==> event(HaxGroupNameEncrypted(g, m)).
+
+(* Reachability checks (expected: is false.) *)
+query sa: bitstring, p: bitstring, ix: bitstring, ik: bitstring, ie: bitstring, oid: bitstring, m: bitstring, g: bitstring;
+      event(HaxBindAccepted(sa, ix, ik, ie));
+      event(HaxSpkAccepted(ie, ix, ik));
+      event(HaxOpkAccepted(ie, oid, ix, ik));
+      event(HaxEnvAccepted(sa, p, g, m));
+      event(HaxSkRoundtrip(ie, g, m));
+      event(HaxGroupNameDecrypted(g, m));
+      event(HaxMetaKeyGuardOk(m)).
+
+process
+  new sa_mldsa: bitstring;
+  new sa_ed: bitstring;
+  let sa_pub = hax_hybrid_pk(hax_mldsa_pk(sa_mldsa), hax_ed_pk(sa_ed)) in
+  let suite = crypto_core_proto__SUITE_MLDSA65_ED25519_V1() in
+  let sa_kid = crypto_core_proto__compute_server_key_id(hax_crypto_ops, suite, sa_pub) in
+  out(c, (sa_pub, sa_kid));
+
+  (
+    (* 1. OwnerE2EEBinding *)
+    ( ! (
+      new ix: bitstring; new ik: bitstring; new ie: bitstring;
+      let ixp = hax_dh_pub(ix) in
+      let ikp = hax_kem_pk(ik) in
+      let iep = hax_ed_pk(ie) in
+      let btx = crypto_core_proto__build_owner_e2ee_binding_transcript(
+        hax_crypto_ops, sa_kid, ixp, ikp, iep
+      ) in
+      let bsig = hax_hybrid_sign(btx, sa_mldsa, sa_ed) in
+      event HaxBindPublished(sa_kid, ixp, ikp, iep);
+      out(c, (ixp, ikp, iep, bsig))
+    ) ) |
+    ( ! (
+      in(c, (ixr: bitstring, ikr: bitstring, ier: bitstring, bsr: bitstring));
+      let r1 = crypto_core_proto__verify_owner_e2ee_binding(
+        hax_crypto_ops, suite, sa_pub, sa_kid, bsr, ixr, ikr, ier
+      ) in
+      event HaxBindAccepted(sa_kid, ixr, ikr, ier)
+    ) ) |
+
+    (* 2. Signed prekey (SPK) under honest peer identity key *)
+    ( ! (
+      new ie: bitstring; new sx: bitstring; new sk: bitstring;
+      let iep = hax_ed_pk(ie) in
+      out(c, iep);
+      (
+        let sxp = hax_dh_pub(sx) in
+        let skp = hax_kem_pk(sk) in
+        let stx = crypto_core_proto__build_signed_prekey_transcript(hax_crypto_ops, sxp, skp) in
+        let ssig = hax_ed_sign(ie, stx) in
+        event HaxSpkPublished(iep, sxp, skp);
+        out(c, (sxp, skp, ssig))
+      ) |
+      (
+        in(c, (sxr: bitstring, skr: bitstring, ssr: bitstring));
+        let r2 = crypto_core_proto__verify_signed_prekey(hax_crypto_ops, iep, sxr, skr, ssr) in
+        event HaxSpkAccepted(iep, sxr, skr)
+      )
+    ) ) |
+
+    (* 3. One-time prekey (OPK) under honest peer identity key *)
+    ( ! (
+      new ie: bitstring; new ox: bitstring; new ok: bitstring;
+      let iep = hax_ed_pk(ie) in
+      out(c, iep);
+      (
+        let oxp = hax_dh_pub(ox) in
+        let okp = hax_kem_pk(ok) in
+        let osig = crypto_core_proto__sign_onetime_prekey(hax_crypto_ops, ie, nat_1, oxp, okp) in
+        event HaxOpkPublished(iep, nat_1, oxp, okp);
+        out(c, (nat_1, oxp, okp, osig))
+      ) |
+      (
+        in(c, (oidr: bitstring, oxr: bitstring, okr: bitstring, osr: bitstring));
+        let r3 = crypto_core_proto__verify_onetime_prekey(hax_crypto_ops, iep, oidr, oxr, okr, osr) in
+        event HaxOpkAccepted(iep, oidr, oxr, okr)
+      )
+    ) ) |
+
+    (* 4. Peer SignedEnvelope (DeliverMessage request) *)
+    ( ! (
+      new proc: bitstring; new aud: bitstring;
+      let dir = crypto_core_proto__DIRECTION_REQUEST() in
+      let etx = crypto_core_proto__build_signed_envelope_transcript(
+        hax_crypto_ops, proc, dir, suite, sa_kid, nat_1, aud,
+        rust_primitives__hax__array_nil(), hax_dm_env_payload
+      ) in
+      let esig = hax_hybrid_sign(etx, sa_mldsa, sa_ed) in
+      event HaxEnvSent(sa_kid, proc, aud, hax_dm_env_payload);
+      out(c, (proc, aud, hax_dm_env_payload, esig))
+    ) ) |
+    ( ! (
+      in(c, (procr: bitstring, audr: bitstring, payr: bitstring, esr: bitstring));
+      let dirr = crypto_core_proto__DIRECTION_REQUEST() in
+      let r4 = crypto_core_proto__verify_signed_envelope(
+        hax_crypto_ops, procr, dirr, suite, sa_kid, nat_1, audr,
+        rust_primitives__hax__array_nil(), payr, esr, sa_pub
+      ) in
+      event HaxEnvAccepted(sa_kid, procr, audr, payr)
+    ) ) |
+
+    (* 5. Group Metadata Key name encryption *)
+    ( ! (
+      new gid: bitstring; new mk: bitstring; new gn_n: bitstring;
+      out(c, gid);
+      let gn_aad = crypto_core_proto__build_group_name_aad(gid, nat_1) in
+      let gn_k = crypto_core_proto__derive_group_meta_aead_key(hax_crypto_ops, nat_1, mk) in
+      let gn_ct = hax_aead_seal(gn_k, gn_n, gn_aad, hax_group_name) in
+      event HaxGroupNameEncrypted(gid, hax_group_name);
+      out(c, (gn_n, gn_ct));
+      in(c, (gn_nr: bitstring, gn_ctr: bitstring));
+      let gn_pt = crypto_core_proto__group_meta_decrypt_name(
+        hax_crypto_ops, nat_1, mk, gid, nat_1, gn_nr, gn_ctr
+      ) in
+      event HaxGroupNameDecrypted(gid, gn_pt)
+    ) ) |
+
+    (* 6. Sender Key encrypt/decrypt roundtrip reachability *)
+    (
+      new id_a_ed: bitstring; new aid: bitstring; new gid: bitstring; new cid: bitstring;
+      new ck_0: bitstring; new mid: bitstring; new n: bitstring;
+      let id_a_ed_pub = hax_ed_pk(id_a_ed) in
+      let sk0 = crypto_core_proto__sk_encrypt_step(
+        hax_crypto_ops, aid, gid, mid, cid, nat_0, ck_0, id_a_ed, n, hax_sk_msg
+      ) in
+      let hdr = crypto_core_proto__SkEncryptOutput__SkEncryptOutput__header(sk0) in
+      let ct = crypto_core_proto__SkEncryptOutput__SkEncryptOutput__ciphertext(sk0) in
+      let dec = crypto_core_proto__sk_decrypt_step(
+        hax_crypto_ops, id_a_ed_pub, aid, gid, mid, hdr, ck_0, n, ct
+      ) in
+      event HaxSkRoundtrip(id_a_ed_pub, gid, crypto_core_proto__DrStepOutput__DrStepOutput__data(dec))
+    ) |
+
+    (* 7. Metadata Key never-overwrite guard reachability *)
+    (
+      new mk: bitstring;
+      let ok = crypto_core_proto__check_meta_key_never_overwrite(
+        hax_crypto_ops, False(), rust_primitives__hax__array_nil(), mk
+      ) in
+      event HaxMetaKeyGuardOk(ok)
+    )
+  )

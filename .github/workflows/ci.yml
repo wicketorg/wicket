@@ -85,3 +85,42 @@ jobs:
           key: audit-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: audit-${{ runner.os }}-
       - run: make audit
+
+  proverif:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.opam
+          key: proverif-${{ runner.os }}-opam-4.14.2-2.05
+      - name: Install ProVerif 2.05
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends opam m4 pkg-config libgtk2.0-dev
+          if [ ! -d "$HOME/.opam/opam-init" ]; then
+            opam init --bare --disable-sandboxing -y
+          fi
+          if ! opam switch list --short | grep -qx '4.14.2'; then
+            opam switch create 4.14.2 -y
+          fi
+          if [ ! -x "$HOME/.opam/4.14.2/bin/proverif" ]; then
+            opam install --switch=4.14.2 -y proverif.2.05
+          fi
+      - name: Verify committed hax extraction files exist
+        run: |
+          test -s formal/proverif/generated/lib.pvl
+          test -s formal/proverif/generated/missingdecl.pvl
+          test -s formal/proverif/hax_prooflibs/primitives.pvl
+          test -s formal/proverif/hax_prooflibs/result.pvl
+          test -s formal/proverif/hax_prooflibs/cryptolib.pvl
+      - name: Verify E2EE protocol models
+        run: |
+          set -euo pipefail
+          eval "$(opam env --switch=4.14.2)"
+          make proverif

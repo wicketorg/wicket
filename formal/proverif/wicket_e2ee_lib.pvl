@@ -1,0 +1,1462 @@
+(* Wicket v0.2.0 E2EE Protocol Symbolic Model - Shared Library (ProVerif 2.05)
+ *
+ * Canonical spec: docs/reference/encryption-protocol.md
+ *
+ * Used via `proverif -lib formal/proverif/wicket_e2ee_lib.pvl <check>.pv` by:
+ *  - wicket_e2ee.pv            (full security proofs + reachability)
+ *  - wicket_e2ee_pq.pv         (quantum adversary breaking X25519 + Ed25519)
+ *  - wicket_e2ee_spk.pv        (SPK-compromise KCI defense via SignedEnvelope)
+ *  - wicket_e2ee_deep.pv       (B1 TOFU + untrusted server, B6 key rotation,
+ *                               S1 signed group SK + multi-step FS, OPK-depleted)
+ *  - wicket_e2ee_hax.pv        (checks executed directly on hax-extracted lib.pvl)
+ *
+ * Scope and assumptions:
+ *  - The OPK-depleted fallback (omitting DH4, encapsulating against
+ *    SPK_B_mlkem768_pub), TOFU pinning under compromised local servers,
+ *    server key rotation, Ed25519-signed group Sender Keys, and multi-step
+ *    group forward secrecy are modeled in wicket_e2ee_deep.pv.
+ *  - ReplyAlice/ReplyBob, GroupAlice/GroupBob, and PcsAlice/PcsBob initialize
+ *    from public rk_zero plus server-SignedEnvelope-authenticated DH for
+ *    ProVerif tractability, so those sub-proofs assume honest server signing
+ *    keys (unlike AlicePqxdh/BobPqxdh, which binds browser identity keys via
+ *    OwnerE2EEBinding and derives RK = SK from PQXDH, and wicket_e2ee_deep.pv,
+ *    which compromises local servers after TOFU pinning).
+ *)
+
+free c: channel.
+
+(* Cryptographic types *)
+type skey.
+type pkey.
+type dh_skey.
+type dh_pkey.
+type dh_ss.
+type kem_skey.
+type kem_pkey.
+type kem_coin.
+type kem_ss.
+type symkey.
+type nonce.
+
+(* Public protocol identifiers and domain-separation tags *)
+const alice_key_id: bitstring.
+const eve_key_id: bitstring.
+const eve_owner_id: bitstring.
+const meta_ver_1: bitstring.
+const meta_ver_2: bitstring.
+const bob_key_id: bitstring.
+const dm_conv_id: bitstring.
+const dm_conv_reply: bitstring.
+const dm_conv_pcs: bitstring.
+const dm_conv_opk_comp: bitstring.
+const dm_conv_spk_comp: bitstring.
+const group_id: bitstring.
+
+const suite_pqxdh_dr: bitstring.
+const suite_sk_dist: bitstring.
+const suite_sender_key: bitstring.
+const sk_iter_0: bitstring.
+const sk_iter_1: bitstring.
+const opk_id_0: bitstring.
+const opk_id_1: bitstring.
+const k1_key_id: bitstring.
+const k2_key_id: bitstring.
+
+(* Public empty/zero root key (analogous to RFC 5869 empty salt 0^32) for
+ * standalone Double Ratchet sub-protocol proofs (ReplyAlice/ReplyBob and
+ * GroupAlice/GroupBob). For ProVerif tractability, those sub-proofs initialize
+ * from rk_zero plus server-SignedEnvelope-authenticated DH and therefore
+ * assume honest server signing keys (unlike AlicePqxdh/BobPqxdh, which binds
+ * browser identity keys via OwnerE2EEBinding and derives RK = SK from PQXDH). *)
+const rk_zero: symkey.
+
+const tag_binding: bitstring.
+const tag_spk: bitstring.
+const tag_opk: bitstring.
+const tag_owner_id: bitstring.
+const tag_key_rot: bitstring.
+const tag_sk_sig: bitstring.
+const tag_bundle_env: bitstring.
+const tag_dm_env: bitstring.
+const tag_pqxdh: bitstring.
+const tag_dr_root: bitstring.
+const tag_dr_chain: bitstring.
+const tag_dr_msg: bitstring.
+const tag_dr_aad: bitstring.
+const tag_sk_chain: bitstring.
+const tag_sk_msg: bitstring.
+const tag_sk_aad: bitstring.
+const tag_group_meta: bitstring.
+const tag_group_name: bitstring.
+const tag_vault_aad: bitstring.
+const tag_peer_envelope: bitstring.
+
+(* Hybrid server signing suite: mldsa65-ed25519-v1 (explicit AND-combiner) *)
+fun mldsa_pk(skey): pkey.
+fun mldsa_sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey;
+  mldsa_verify(mldsa_sign(m, k), mldsa_pk(k)) = m.
+
+fun ed_pk(skey): pkey.
+fun ed_sign(bitstring, skey): bitstring.
+reduc forall m: bitstring, k: skey;
+  ed_verify(ed_sign(m, k), ed_pk(k)) = m.
+
+(* Canonical wire pairing: lp(mldsa65_sig) || ed25519_sig *)
+fun hsig(bitstring, bitstring): bitstring [data].
+
+letfun hsign(m: bitstring, mk: skey, ek: skey) =
+  hsig(mldsa_sign(m, mk), ed_sign(m, ek)).
+
+(* X25519 Diffie-Hellman (separate dh_pkey and dh_ss types prevent spurious
+ * iterated exponentiation terms during Horn clause saturation). *)
+fun dh_pub(dh_skey): dh_pkey.
+fun dh_agree(dh_pkey, dh_skey): dh_ss.
+equation forall x: dh_skey, y: dh_skey;
+  dh_agree(dh_pub(x), y) = dh_agree(dh_pub(y), x).
+
+(* ML-KEM-768 *)
+fun kem_pk(kem_skey): kem_pkey.
+fun kem_ct(kem_pkey, kem_coin): bitstring.
+fun kem_ss_enc(kem_pkey, kem_coin): kem_ss.
+reduc forall sk: kem_skey, r: kem_coin;
+  kem_dec(kem_ct(kem_pk(sk), r), sk) = kem_ss_enc(kem_pk(sk), r).
+
+(* AES-256-GCM AEAD *)
+fun aead_enc(bitstring, symkey, nonce, bitstring): bitstring.
+reduc forall m: bitstring, k: symkey, n: nonce, ad: bitstring;
+  aead_dec(aead_enc(m, k, n, ad), k, n, ad) = m.
+
+(* Key hierarchy derivations from Owner Master Key *)
+fun derive_id_x25519(symkey): dh_skey.
+fun derive_id_mlkem(symkey): kem_skey.
+fun derive_id_ed(symkey): skey.
+fun derive_vault_key(symkey): symkey.
+
+(* PQXDH hybrid KDF binding DH1..DH4, KEM_SS, key_ids, and public keys *)
+fun kdf_pqxdh(
+  bitstring,
+  dh_ss,
+  dh_ss,
+  dh_ss,
+  dh_ss,
+  kem_ss,
+  bitstring
+): symkey.
+
+(* Double Ratchet KDFs (split root key and chain key outputs) *)
+fun kdf_dr_root(bitstring, symkey, dh_ss): symkey.
+fun kdf_dr_chain_init(bitstring, symkey, dh_ss): symkey.
+fun kdf_dr_chain(bitstring, symkey): symkey.
+fun kdf_dr_msg(bitstring, symkey): symkey.
+
+(* Group Sender Key and Metadata Key KDFs *)
+fun kdf_sk_chain(bitstring, symkey): symkey.
+fun kdf_sk_msg(bitstring, symkey): symkey.
+fun kdf_group_meta(bitstring, symkey): symkey.
+
+(* Structured canonical transcripts, headers, and AAD *)
+fun binding_payload(bitstring, bitstring, dh_pkey, kem_pkey, pkey): bitstring [data].
+fun spk_payload(bitstring, dh_pkey, kem_pkey): bitstring [data].
+fun opk_payload(bitstring, bitstring, dh_pkey, kem_pkey): bitstring [data].
+fun key_rot_payload(bitstring, bitstring, bitstring, pkey, pkey): bitstring [data].
+fun sk_sig_payload(bitstring, bitstring, nonce, bitstring): bitstring [data].
+fun sk_hdr_signed(bitstring, bitstring, bitstring): bitstring [data].
+fun pqxdh_ctx_no_opk(
+  bitstring,
+  bitstring,
+  dh_pkey,
+  kem_pkey,
+  pkey,
+  dh_pkey,
+  kem_pkey,
+  pkey,
+  dh_pkey,
+  kem_pkey,
+  dh_pkey,
+  bitstring
+): bitstring [data].
+fun kdf_pqxdh_no_opk(
+  bitstring,
+  dh_ss,
+  dh_ss,
+  dh_ss,
+  kem_ss,
+  bitstring
+): symkey.
+fun dr_init_hdr_no_opk(dh_pkey, dh_pkey, bitstring, dh_pkey, kem_pkey, pkey): bitstring [data].
+(* The 4th argument (conv_tag) is a non-wire scenario-isolation tag and is NOT
+ * part of FetchPreKeyBundle's SignedEnvelope on the wire. It prevents parallel
+ * honest, OPK-compromise, and SPK-compromise processes sharing one server
+ * signing key from cross-feeding bundles to each other. *)
+fun bundle_env_payload(
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring,
+  dh_pkey,
+  kem_pkey,
+  pkey,
+  dh_pkey,
+  kem_pkey,
+  bitstring,
+  dh_pkey,
+  kem_pkey
+): bitstring [data].
+fun sha256(bitstring): bitstring.
+letfun make_owner_id(ix: dh_pkey, ik: kem_pkey, ie: pkey) =
+  sha256((tag_owner_id, ix, ik, ie)).
+fun dm_env_payload(
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring
+): bitstring [data].
+fun pqxdh_ctx(
+  bitstring,
+  bitstring,
+  dh_pkey,
+  kem_pkey,
+  pkey,
+  dh_pkey,
+  kem_pkey,
+  pkey,
+  dh_pkey,
+  kem_pkey,
+  dh_pkey,
+  kem_pkey,
+  dh_pkey,
+  bitstring
+): bitstring [data].
+fun dr_aad(
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring
+): bitstring [data].
+fun dr_init_hdr(dh_pkey, dh_pkey, bitstring, dh_pkey, kem_pkey, pkey): bitstring [data].
+fun dr_step_hdr(dh_pkey): bitstring [data].
+fun sk_dist_payload(bitstring, symkey, bitstring, symkey): bitstring [data].
+fun sk_hdr(bitstring, bitstring): bitstring [data].
+fun sk_aad(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring): bitstring [data].
+fun group_name_aad(bitstring, bitstring, bitstring): bitstring [data].
+fun vault_aad(bitstring, bitstring, bitstring): bitstring [data].
+fun envelope_payload(bitstring, bitstring, bitstring, bitstring): bitstring [data].
+
+(* Private secrets checked by queries *)
+free mk_alice: symkey [private].
+free mk_bob: symkey [private].
+free vault_secret: bitstring [private].
+free dm_msg1: bitstring [private].
+free dm_msg2: bitstring [private].
+free dm_msg_pcs: bitstring [private].
+free dm_msg_opk_comp: bitstring [private].
+free dm_msg_spk_comp: bitstring [private].
+free dm_msg_pq: bitstring [private].
+free dm_msg_spk_env: bitstring [private].
+free sk_new_chain_key: symkey [private].
+free meta_key_new: symkey [private].
+free group_msg_post_evict: bitstring [private].
+free group_name_post_evict: bitstring [private].
+
+(* Security and reachability events *)
+event AlicePublishedBinding(bitstring, dh_pkey, kem_pkey, pkey).
+event BobPublishedBinding(bitstring, dh_pkey, kem_pkey, pkey).
+event AliceAcceptedBinding(bitstring, dh_pkey, kem_pkey, pkey).
+event BobAcceptedBinding(bitstring, dh_pkey, kem_pkey, pkey).
+
+event AliceSentDM(bitstring, bitstring, bitstring).
+event BobReceivedDM(bitstring, bitstring, bitstring).
+event BobSentReply(bitstring, bitstring, bitstring).
+event AliceReceivedReply(bitstring, bitstring, bitstring).
+event AliceSentGroupMsg(bitstring, bitstring, bitstring, bitstring).
+event BobReceivedGroupMsg(bitstring, bitstring, bitstring, bitstring).
+
+event PcsAliceSent(bitstring, bitstring, bitstring).
+event PcsBobReceived(bitstring, bitstring, bitstring).
+
+event OpkCompAliceSent(bitstring, bitstring, bitstring).
+event OpkCompBobReceived(bitstring, bitstring, bitstring).
+event SpkCompAliceSent(bitstring, bitstring, bitstring).
+event SpkCompBobReceived(bitstring, bitstring, bitstring).
+event PqAliceSentDM(bitstring, bitstring, bitstring).
+event PqBobReceivedDM(bitstring, bitstring, bitstring).
+event SpkEnvAliceSent(bitstring, bitstring, bitstring).
+event SpkEnvBobReceived(bitstring, bitstring, bitstring).
+
+(* 1. Publish honest OwnerE2EEBinding and encrypted History Vault *)
+let OwnerVaultAndBinding(
+  sa_mldsa: skey,
+  sa_ed: skey,
+  sb_mldsa: skey,
+  sb_ed: skey
+) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+  let bind_a = binding_payload(tag_binding, alice_key_id, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let bind_a_sig = hsign(bind_a, sa_mldsa, sa_ed) in
+  event AlicePublishedBinding(alice_key_id, id_a_x_pub, id_a_kem_pub, id_a_ed_pub);
+  out(c, (id_a_x_pub, id_a_kem_pub, id_a_ed_pub, bind_a_sig));
+
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  event BobPublishedBinding(bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub);
+  out(c, (id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig));
+
+  let vault_k = derive_vault_key(mk_alice) in
+  new vault_msg_id: bitstring;
+  new vault_nonce: nonce;
+  let v_aad = vault_aad(tag_vault_aad, dm_conv_id, vault_msg_id) in
+  out(c, (vault_msg_id, vault_nonce, aead_enc(vault_secret, vault_k, vault_nonce, v_aad))).
+
+(* Standalone OwnerE2EEBinding verifier (checks mldsa65-ed25519-v1 directly
+ * without relying on SignedEnvelope wrapping). *)
+let VerifyBobBinding(sb_mldsa_pub: pkey, sb_ed_pub: pkey) =
+  in(c, (
+    id_b_x_rx: dh_pkey,
+    id_b_kem_rx: kem_pkey,
+    id_b_ed_rx: pkey,
+    bind_b_sig_rx: bitstring
+  ));
+  let hsig(s_ml: bitstring, s_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(s_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(s_ed, sb_ed_pub) in
+  event AliceAcceptedBinding(bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx).
+
+(* 2. PQXDH initial handshake + Double Ratchet step 1 + phase 1 Forward Secrecy.
+ * Note: hdr1 is NOT wrapped in SignedEnvelope here so BobReceivedDM proves
+ * pure pqxdh-dr-v1 sender authentication (OwnerE2EEBinding + DH1). *)
+let AlicePqxdh(
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+
+  in(c, (
+    id_b_x_rx: dh_pkey,
+    id_b_kem_rx: kem_pkey,
+    id_b_ed_rx: pkey,
+    bind_b_sig_rx: bitstring,
+    spk_b_x_rx: dh_pkey,
+    spk_b_kem_rx: kem_pkey,
+    spk_b_sig_rx: bitstring,
+    opk_b_x_rx: dh_pkey,
+    opk_b_kem_rx: kem_pkey,
+    opk_b_sig_rx: bitstring,
+    bundle_env_sig_rx: bitstring
+  ));
+  let hsig(env_ml: bitstring, env_ed: bitstring) = bundle_env_sig_rx in
+  let env_exp = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_id,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx, spk_b_sig_rx,
+    opk_b_x_rx, opk_b_kem_rx
+  ) in
+  let (=env_exp) = mldsa_verify(env_ml, sb_mldsa_pub) in
+  let (=env_exp) = ed_verify(env_ed, sb_ed_pub) in
+
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(b_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(b_ed, sb_ed_pub) in
+  let spk_b_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_b_exp) = ed_verify(spk_b_sig_rx, id_b_ed_rx) in
+  let opk_b_exp = opk_payload(tag_opk, opk_id_1, opk_b_x_rx, opk_b_kem_rx) in
+  let (=opk_b_exp) = ed_verify(opk_b_sig_rx, id_b_ed_rx) in
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  let ct_kem = kem_ct(opk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(opk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_rx, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let dh4 = dh_agree(opk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx,
+    opk_b_x_rx, opk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh(tag_pqxdh, dh1, dh2, dh3, dh4, ss_kem, ctx) in
+
+  new dh_a1: dh_skey;
+  let dh_a1_pub = dh_pub(dh_a1) in
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  let ck_a_next = kdf_dr_chain(tag_dr_chain, ck_a1) in
+
+  new msg_id1: bitstring;
+  new n1: nonce;
+  let aid = make_owner_id(id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let bid = make_owner_id(id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let hdr1 = dr_init_hdr(dh_a1_pub, ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id1, hdr1) in
+  event AliceSentDM(alice_key_id, bob_key_id, dm_msg1);
+  out(c, (msg_id1, hdr1, n1, aead_enc(dm_msg1, mk1, n1, aad1)));
+
+  phase 1;
+  out(c, (ck_a_next, mk_alice, mk_bob)).
+
+let BobPqxdh(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  event BobPublishedBinding(bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub);
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b = spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub) in
+  let spk_b_sig = ed_sign(spk_b, id_b_ed) in
+  new opk_b_x: dh_skey;
+  new opk_b_kem: kem_skey;
+  let opk_b_x_pub = dh_pub(opk_b_x) in
+  let opk_b_kem_pub = kem_pk(opk_b_kem) in
+  let opk_b = opk_payload(tag_opk, opk_id_1, opk_b_x_pub, opk_b_kem_pub) in
+  let opk_b_sig = ed_sign(opk_b, id_b_ed) in
+  let bundle_env = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_id,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub
+  ) in
+  let bundle_env_sig = hsign(bundle_env, sb_mldsa, sb_ed) in
+  out(c, (
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub, opk_b_sig,
+    bundle_env_sig
+  ));
+
+  in(c, (
+    id_a_x_rx: dh_pkey,
+    id_a_kem_rx: kem_pkey,
+    id_a_ed_rx: pkey,
+    bind_a_sig_rx: bitstring
+  ));
+  let hsig(a_ml: bitstring, a_ed: bitstring) = bind_a_sig_rx in
+  let bind_a_exp = binding_payload(tag_binding, alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let (=bind_a_exp) = mldsa_verify(a_ml, sa_mldsa_pub) in
+  let (=bind_a_exp) = ed_verify(a_ed, sa_ed_pub) in
+  event BobAcceptedBinding(alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx);
+
+  in(c, (msg_id1_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring));
+  let dr_init_hdr(
+    dh_a1_pub_rx: dh_pkey,
+    ek_a_pub_rx: dh_pkey,
+    ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey,
+    id_a_kem_hdr: kem_pkey,
+    id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  let (=id_a_x_rx) = id_a_x_hdr in
+  let (=id_a_kem_rx) = id_a_kem_hdr in
+  let (=id_a_ed_rx) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, opk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_rx, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let dh4_b = dh_agree(ek_a_pub_rx, opk_b_x) in
+  let ctx_b = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_rx, id_a_kem_rx, id_a_ed_rx,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    opk_b_x_pub, opk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh(tag_pqxdh, dh1_b, dh2_b, dh3_b, dh4_b, ss_kem_b, ctx_b) in
+
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aid = make_owner_id(id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let bid = make_owner_id(id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id1_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event BobReceivedDM(alice_key_id, bob_key_id, m1_rx).
+
+(* 3. Double Ratchet reply step (Bob -> Alice, dm_msg2).
+ * Separated from the 4-DH PQXDH process so ProVerif terminates rapidly while
+ * still proving secrecy and correspondence over an authenticated DH ratchet. *)
+let ReplyAlice(
+  sa_mldsa: skey,
+  sa_ed: skey,
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  new dh_r_a: dh_skey;
+  let hdr_r_a = dr_step_hdr(dh_pub(dh_r_a)) in
+  let env_r_a = envelope_payload(tag_peer_envelope, alice_key_id, bob_key_id, hdr_r_a) in
+  out(c, (hdr_r_a, hsign(env_r_a, sa_mldsa, sa_ed)));
+
+  in(c, (hdr_r_b_rx: bitstring, env_r_b_sig_rx: bitstring));
+  let dr_step_hdr(dh_r_b_pub_rx: dh_pkey) = hdr_r_b_rx in
+  let hsig(erb_ml: bitstring, erb_ed: bitstring) = env_r_b_sig_rx in
+  let env_r_b_exp = envelope_payload(tag_peer_envelope, bob_key_id, alice_key_id, hdr_r_b_rx) in
+  let (=env_r_b_exp) = mldsa_verify(erb_ml, sb_mldsa_pub) in
+  let (=env_r_b_exp) = ed_verify(erb_ed, sb_ed_pub) in
+
+  let rk1 = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_r_b_pub_rx, dh_r_a)) in
+
+  in(c, (msg_id2_rx: bitstring, hdr2_rx: bitstring, n2_rx: nonce, ct2_rx: bitstring));
+  let dr_step_hdr(dh_b2_pub_rx: dh_pkey) = hdr2_rx in
+  let ck_b2 = kdf_dr_chain_init(tag_dr_root, rk1, dh_agree(dh_b2_pub_rx, dh_r_a)) in
+  let mk_b2 = kdf_dr_msg(tag_dr_msg, ck_b2) in
+  let aid = make_owner_id(dh_pub(derive_id_x25519(mk_alice)), kem_pk(derive_id_mlkem(mk_alice)), ed_pk(derive_id_ed(mk_alice))) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  let aad2_rx = dr_aad(tag_dr_aad, suite_pqxdh_dr, bid, aid, dm_conv_reply, msg_id2_rx, hdr2_rx) in
+  let m2_rx = aead_dec(ct2_rx, mk_b2, n2_rx, aad2_rx) in
+  event AliceReceivedReply(bob_key_id, alice_key_id, m2_rx).
+
+let ReplyBob(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  in(c, (hdr_r_a_rx: bitstring, env_r_a_sig_rx: bitstring));
+  let dr_step_hdr(dh_r_a_pub_rx: dh_pkey) = hdr_r_a_rx in
+  let hsig(era_ml: bitstring, era_ed: bitstring) = env_r_a_sig_rx in
+  let env_r_a_exp = envelope_payload(tag_peer_envelope, alice_key_id, bob_key_id, hdr_r_a_rx) in
+  let (=env_r_a_exp) = mldsa_verify(era_ml, sa_mldsa_pub) in
+  let (=env_r_a_exp) = ed_verify(era_ed, sa_ed_pub) in
+
+  new dh_r_b: dh_skey;
+  let hdr_r_b = dr_step_hdr(dh_pub(dh_r_b)) in
+  let env_r_b = envelope_payload(tag_peer_envelope, bob_key_id, alice_key_id, hdr_r_b) in
+  out(c, (hdr_r_b, hsign(env_r_b, sb_mldsa, sb_ed)));
+
+  let rk1_b = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_r_a_pub_rx, dh_r_b)) in
+
+  new dh_b2: dh_skey;
+  let ck_b2_b = kdf_dr_chain_init(tag_dr_root, rk1_b, dh_agree(dh_r_a_pub_rx, dh_b2)) in
+  let mk_b2_b = kdf_dr_msg(tag_dr_msg, ck_b2_b) in
+  new msg_id2: bitstring;
+  new n2: nonce;
+  let hdr2 = dr_step_hdr(dh_pub(dh_b2)) in
+  let aid = make_owner_id(dh_pub(derive_id_x25519(mk_alice)), kem_pk(derive_id_mlkem(mk_alice)), ed_pk(derive_id_ed(mk_alice))) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  let aad2 = dr_aad(tag_dr_aad, suite_pqxdh_dr, bid, aid, dm_conv_reply, msg_id2, hdr2) in
+  event BobSentReply(bob_key_id, alice_key_id, dm_msg2);
+  out(c, (msg_id2, hdr2, n2, aead_enc(dm_msg2, mk_b2_b, n2, aad2))).
+
+(* 4. Group Sender Key (sk-dist-v1 + sender-key-v1) and Metadata Key eviction.
+ * Pre-removal keys are leaked to model evicted member Eve; rotated keys are
+ * distributed only to remaining member Bob over pairwise sk-dist-v1. *)
+let GroupAlice(
+  sa_mldsa: skey,
+  sa_ed: skey,
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  let aid = make_owner_id(dh_pub(derive_id_x25519(mk_alice)), kem_pk(derive_id_mlkem(mk_alice)), ed_pk(derive_id_ed(mk_alice))) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  (* Pre-eviction group name and group message *)
+  new sk_old_chain_id: bitstring;
+  new sk_old_chain_key: symkey;
+  new meta_key_old: symkey;
+  new gname_old_ver: bitstring;
+  new gname_old_nonce: nonce;
+  new gname_old_pt: bitstring;
+  let g_meta_k_old = kdf_group_meta(tag_group_meta, meta_key_old) in
+  let gname_old_aad = group_name_aad(tag_group_name, group_id, gname_old_ver) in
+  out(c, (gname_old_ver, gname_old_nonce, aead_enc(gname_old_pt, g_meta_k_old, gname_old_nonce, gname_old_aad)));
+
+  new gmsg_old_id: bitstring;
+  new gmsg_old_nonce: nonce;
+  new gmsg_old_pt: bitstring;
+  let g_hdr_old = sk_hdr(sk_old_chain_id, sk_iter_0) in
+  let g_mk_old = kdf_sk_msg(tag_sk_msg, sk_old_chain_key) in
+  let g_aad_old = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, gmsg_old_id, g_hdr_old) in
+  out(c, (gmsg_old_id, g_hdr_old, gmsg_old_nonce, aead_enc(gmsg_old_pt, g_mk_old, gmsg_old_nonce, g_aad_old)));
+
+  (* Eviction: leak pre-removal keys (models revoked member Eve) *)
+  out(c, (sk_old_chain_id, sk_old_chain_key, meta_key_old));
+
+  (* Pairwise sk-dist-v1 authenticated Double Ratchet setup with remaining member Bob *)
+  new dh_g_a: dh_skey;
+  let hdr_g_a = dr_step_hdr(dh_pub(dh_g_a)) in
+  let env_g_a = envelope_payload(tag_peer_envelope, alice_key_id, bob_key_id, hdr_g_a) in
+  out(c, (hdr_g_a, hsign(env_g_a, sa_mldsa, sa_ed)));
+
+  in(c, (hdr_g_b_rx: bitstring, env_g_b_sig_rx: bitstring));
+  let dr_step_hdr(dh_g_b_pub_rx: dh_pkey) = hdr_g_b_rx in
+  let hsig(egb_ml: bitstring, egb_ed: bitstring) = env_g_b_sig_rx in
+  let env_g_b_exp = envelope_payload(tag_peer_envelope, bob_key_id, alice_key_id, hdr_g_b_rx) in
+  let (=env_g_b_exp) = mldsa_verify(egb_ml, sb_mldsa_pub) in
+  let (=env_g_b_exp) = ed_verify(egb_ed, sb_ed_pub) in
+
+  let rk_g = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_g_b_pub_rx, dh_g_a)) in
+
+  new dh_a3: dh_skey;
+  let ck_a3 = kdf_dr_chain_init(tag_dr_root, rk_g, dh_agree(dh_g_b_pub_rx, dh_a3)) in
+  let mk_dist = kdf_dr_msg(tag_dr_msg, ck_a3) in
+
+  new sk_new_chain_id: bitstring;
+  new dist_id: bitstring;
+  new n_dist: nonce;
+  let hdr_dist = dr_step_hdr(dh_pub(dh_a3)) in
+  let aad_dist = dr_aad(tag_dr_aad, suite_sk_dist, aid, bid, group_id, dist_id, hdr_dist) in
+  let dist_pt = sk_dist_payload(sk_new_chain_id, sk_new_chain_key, meta_ver_2, meta_key_new) in
+  out(c, (dist_id, hdr_dist, n_dist, aead_enc(dist_pt, mk_dist, n_dist, aad_dist)));
+
+  (* Post-eviction group name and group message under rotated keys *)
+  new gname_nonce: nonce;
+  let g_meta_k = kdf_group_meta(tag_group_meta, meta_key_new) in
+  let gname_aad = group_name_aad(tag_group_name, group_id, meta_ver_2) in
+  out(c, (meta_ver_2, gname_nonce, aead_enc(group_name_post_evict, g_meta_k, gname_nonce, gname_aad)));
+
+  new gmsg_id: bitstring;
+  new gmsg_nonce: nonce;
+  let g_hdr = sk_hdr(sk_new_chain_id, sk_iter_0) in
+  let g_mk = kdf_sk_msg(tag_sk_msg, sk_new_chain_key) in
+  let g_aad = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, gmsg_id, g_hdr) in
+  event AliceSentGroupMsg(alice_key_id, bob_key_id, group_id, group_msg_post_evict);
+  out(c, (gmsg_id, g_hdr, gmsg_nonce, aead_enc(group_msg_post_evict, g_mk, gmsg_nonce, g_aad))).
+
+let GroupBob(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  in(c, (hdr_g_a_rx: bitstring, env_g_a_sig_rx: bitstring));
+  let dr_step_hdr(dh_g_a_pub_rx: dh_pkey) = hdr_g_a_rx in
+  let hsig(ega_ml: bitstring, ega_ed: bitstring) = env_g_a_sig_rx in
+  let env_g_a_exp = envelope_payload(tag_peer_envelope, alice_key_id, bob_key_id, hdr_g_a_rx) in
+  let (=env_g_a_exp) = mldsa_verify(ega_ml, sa_mldsa_pub) in
+  let (=env_g_a_exp) = ed_verify(ega_ed, sa_ed_pub) in
+
+  new dh_g_b: dh_skey;
+  let hdr_g_b = dr_step_hdr(dh_pub(dh_g_b)) in
+  let env_g_b = envelope_payload(tag_peer_envelope, bob_key_id, alice_key_id, hdr_g_b) in
+  out(c, (hdr_g_b, hsign(env_g_b, sb_mldsa, sb_ed)));
+
+  let rk_g_b = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_g_a_pub_rx, dh_g_b)) in
+
+  in(c, (dist_id_rx: bitstring, hdr_dist_rx: bitstring, n_dist_rx: nonce, ct_dist_rx: bitstring));
+  let dr_step_hdr(dh_a3_pub_rx: dh_pkey) = hdr_dist_rx in
+  let ck_a3_b = kdf_dr_chain_init(tag_dr_root, rk_g_b, dh_agree(dh_a3_pub_rx, dh_g_b)) in
+  let mk_dist_b = kdf_dr_msg(tag_dr_msg, ck_a3_b) in
+  let aid = make_owner_id(dh_pub(derive_id_x25519(mk_alice)), kem_pk(derive_id_mlkem(mk_alice)), ed_pk(derive_id_ed(mk_alice))) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  let aad_dist_b = dr_aad(tag_dr_aad, suite_sk_dist, aid, bid, group_id, dist_id_rx, hdr_dist_rx) in
+  let sk_dist_payload(sk_new_cid_rx: bitstring, sk_new_ck_rx: symkey, =meta_ver_2, mk_new_rx: symkey) =
+    aead_dec(ct_dist_rx, mk_dist_b, n_dist_rx, aad_dist_b) in
+
+  in(c, (gmsg_id_rx: bitstring, g_hdr_rx: bitstring, gmsg_nonce_rx: nonce, gmsg_ct_rx: bitstring));
+  let sk_hdr(=sk_new_cid_rx, =sk_iter_0) = g_hdr_rx in
+  let g_mk_b = kdf_sk_msg(tag_sk_msg, sk_new_ck_rx) in
+  let g_aad_b = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, gmsg_id_rx, g_hdr_rx) in
+  let g_msg_rx = aead_dec(gmsg_ct_rx, g_mk_b, gmsg_nonce_rx, g_aad_b) in
+  event BobReceivedGroupMsg(alice_key_id, bob_key_id, group_id, g_msg_rx).
+
+(* Live pairwise session between Bob and evicted non-admin peer Eve. Eve can
+ * establish an authenticated pairwise channel with Bob and send sk-dist-v1
+ * payloads carrying arbitrary meta_key_version values, but Bob ignores
+ * metadata-key version bumps from non-admin peers. *)
+let GroupBobEveSession(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  se_mldsa_pub: pkey,
+  se_ed_pub: pkey
+) =
+  in(c, (hdr_g_e_rx: bitstring, env_g_e_sig_rx: bitstring));
+  let dr_step_hdr(dh_g_e_pub_rx: dh_pkey) = hdr_g_e_rx in
+  let hsig(ege_ml: bitstring, ege_ed: bitstring) = env_g_e_sig_rx in
+  let env_g_e_exp = envelope_payload(tag_peer_envelope, eve_key_id, bob_key_id, hdr_g_e_rx) in
+  let (=env_g_e_exp) = mldsa_verify(ege_ml, se_mldsa_pub) in
+  let (=env_g_e_exp) = ed_verify(ege_ed, se_ed_pub) in
+
+  new dh_g_be: dh_skey;
+  let hdr_g_be = dr_step_hdr(dh_pub(dh_g_be)) in
+  let env_g_be = envelope_payload(tag_peer_envelope, bob_key_id, eve_key_id, hdr_g_be) in
+  out(c, (hdr_g_be, hsign(env_g_be, sb_mldsa, sb_ed)));
+
+  let rk_g_be = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_g_e_pub_rx, dh_g_be)) in
+  in(c, (dist_id_e: bitstring, hdr_dist_e: bitstring, n_dist_e: nonce, ct_dist_e: bitstring));
+  let dr_step_hdr(dh_e3_pub_rx: dh_pkey) = hdr_dist_e in
+  let ck_e3_b = kdf_dr_chain_init(tag_dr_root, rk_g_be, dh_agree(dh_e3_pub_rx, dh_g_be)) in
+  let mk_dist_be = kdf_dr_msg(tag_dr_msg, ck_e3_b) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  let aad_dist_be = dr_aad(tag_dr_aad, suite_sk_dist, eve_owner_id, bid, group_id, dist_id_e, hdr_dist_e) in
+  let sk_dist_payload(sk_eve_cid: bitstring, sk_eve_ck: symkey, meta_ver_ignored: bitstring, mk_ignored: symkey) =
+    aead_dec(ct_dist_e, mk_dist_be, n_dist_e, aad_dist_be) in
+  0.
+
+(* 5. Dedicated PCS check: compromise prior root/chain keys, heal with fresh DH
+ * ratchet authenticated via server mldsa65-ed25519-v1 SignedEnvelope. *)
+let PcsAlice(
+  sa_mldsa: skey,
+  sa_ed: skey,
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  new rk_pcs_old: symkey;
+  out(c, rk_pcs_old);
+
+  new dh_pcs_a: dh_skey;
+  let hdr_pcs_a = dr_step_hdr(dh_pub(dh_pcs_a)) in
+  let env_a = envelope_payload(tag_peer_envelope, alice_key_id, bob_key_id, hdr_pcs_a) in
+  out(c, (hdr_pcs_a, hsign(env_a, sa_mldsa, sa_ed)));
+
+  in(c, (hdr_pcs_b_rx: bitstring, env_b_sig_rx: bitstring));
+  let dr_step_hdr(dh_pcs_b_pub_rx: dh_pkey) = hdr_pcs_b_rx in
+  let hsig(eb_ml: bitstring, eb_ed: bitstring) = env_b_sig_rx in
+  let env_b_exp = envelope_payload(tag_peer_envelope, bob_key_id, alice_key_id, hdr_pcs_b_rx) in
+  let (=env_b_exp) = mldsa_verify(eb_ml, sb_mldsa_pub) in
+  let (=env_b_exp) = ed_verify(eb_ed, sb_ed_pub) in
+  let ck_pcs_new = kdf_dr_chain_init(tag_dr_root, rk_pcs_old, dh_agree(dh_pcs_b_pub_rx, dh_pcs_a)) in
+  let mk_pcs = kdf_dr_msg(tag_dr_msg, ck_pcs_new) in
+  new msg_id_pcs: bitstring;
+  new n_pcs: nonce;
+  let aid = make_owner_id(dh_pub(derive_id_x25519(mk_alice)), kem_pk(derive_id_mlkem(mk_alice)), ed_pk(derive_id_ed(mk_alice))) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  let aad_pcs = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_pcs, msg_id_pcs, hdr_pcs_a) in
+  event PcsAliceSent(alice_key_id, bob_key_id, dm_msg_pcs);
+  out(c, (msg_id_pcs, hdr_pcs_a, n_pcs, aead_enc(dm_msg_pcs, mk_pcs, n_pcs, aad_pcs))).
+
+let PcsBob(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  in(c, (hdr_pcs_a_rx: bitstring, env_a_sig_rx: bitstring));
+  let dr_step_hdr(dh_pcs_a_pub_rx: dh_pkey) = hdr_pcs_a_rx in
+  let hsig(ea_ml: bitstring, ea_ed: bitstring) = env_a_sig_rx in
+  let env_a_exp = envelope_payload(tag_peer_envelope, alice_key_id, bob_key_id, hdr_pcs_a_rx) in
+  let (=env_a_exp) = mldsa_verify(ea_ml, sa_mldsa_pub) in
+  let (=env_a_exp) = ed_verify(ea_ed, sa_ed_pub) in
+  new dh_pcs_b: dh_skey;
+  let hdr_pcs_b = dr_step_hdr(dh_pub(dh_pcs_b)) in
+  let env_b = envelope_payload(tag_peer_envelope, bob_key_id, alice_key_id, hdr_pcs_b) in
+  out(c, (hdr_pcs_b, hsign(env_b, sb_mldsa, sb_ed)));
+
+  in(c, (msg_id_pcs_rx: bitstring, hdr_pcs_rx: bitstring, n_pcs_rx: nonce, ct_pcs_rx: bitstring));
+  let (=hdr_pcs_a_rx) = hdr_pcs_rx in
+  in(c, rk_pcs_old_rx: symkey);
+  let ck_pcs_new_b = kdf_dr_chain_init(tag_dr_root, rk_pcs_old_rx, dh_agree(dh_pcs_a_pub_rx, dh_pcs_b)) in
+  let mk_pcs_b = kdf_dr_msg(tag_dr_msg, ck_pcs_new_b) in
+  let aid = make_owner_id(dh_pub(derive_id_x25519(mk_alice)), kem_pk(derive_id_mlkem(mk_alice)), ed_pk(derive_id_ed(mk_alice))) in
+  let bid = make_owner_id(dh_pub(derive_id_x25519(mk_bob)), kem_pk(derive_id_mlkem(mk_bob)), ed_pk(derive_id_ed(mk_bob))) in
+  let aad_pcs_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_pcs, msg_id_pcs_rx, hdr_pcs_rx) in
+  let m_pcs_rx = aead_dec(ct_pcs_rx, mk_pcs_b, n_pcs_rx, aad_pcs_b) in
+  event PcsBobReceived(alice_key_id, bob_key_id, m_pcs_rx).
+
+(* 6. Partial prekey compromise scenarios (Bhargavan et al. PQXDH bounds):
+ *  - OpkComp: Bob leaks (opk_b_x, opk_b_kem); secrecy AND pure pqxdh-dr-v1
+ *    sender authentication hold via SPK + IKs.
+ *  - SpkComp: Bob leaks (spk_b_x, spk_b_kem); secrecy holds via OPK + IKs.
+ *    Pure pqxdh-dr-v1 allows KCI impersonation to Bob when SPK is leaked
+ *    (DH1 uses SPK_B_x). Wicket's DeliverMessage SignedEnvelope closes that
+ *    KCI attack, verified separately in wicket_e2ee_spk.pv. *)
+let AliceOpkComp(
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+
+  in(c, (
+    id_b_x_rx: dh_pkey,
+    id_b_kem_rx: kem_pkey,
+    id_b_ed_rx: pkey,
+    bind_b_sig_rx: bitstring,
+    spk_b_x_rx: dh_pkey,
+    spk_b_kem_rx: kem_pkey,
+    spk_b_sig_rx: bitstring,
+    opk_b_x_rx: dh_pkey,
+    opk_b_kem_rx: kem_pkey,
+    bundle_env_sig_rx: bitstring
+  ));
+  let hsig(env_ml: bitstring, env_ed: bitstring) = bundle_env_sig_rx in
+  let env_exp = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_opk_comp,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx, spk_b_sig_rx,
+    opk_b_x_rx, opk_b_kem_rx
+  ) in
+  let (=env_exp) = mldsa_verify(env_ml, sb_mldsa_pub) in
+  let (=env_exp) = ed_verify(env_ed, sb_ed_pub) in
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(b_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(b_ed, sb_ed_pub) in
+  let spk_b_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_b_exp) = ed_verify(spk_b_sig_rx, id_b_ed_rx) in
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  let ct_kem = kem_ct(opk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(opk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_rx, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let dh4 = dh_agree(opk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx,
+    opk_b_x_rx, opk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh(tag_pqxdh, dh1, dh2, dh3, dh4, ss_kem, ctx) in
+  new dh_a1: dh_skey;
+  let dh_a1_pub = dh_pub(dh_a1) in
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  new msg_id1: bitstring;
+  new n1: nonce;
+  let hdr1 = dr_init_hdr(dh_a1_pub, ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let aid = make_owner_id(id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let bid = make_owner_id(id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_opk_comp, msg_id1, hdr1) in
+  event OpkCompAliceSent(alice_key_id, bob_key_id, dm_msg_opk_comp);
+  out(c, (msg_id1, hdr1, n1, aead_enc(dm_msg_opk_comp, mk1, n1, aad1))).
+
+let BobOpkComp(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  event BobPublishedBinding(bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub);
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b = spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub) in
+  let spk_b_sig = ed_sign(spk_b, id_b_ed) in
+  new opk_b_x: dh_skey;
+  new opk_b_kem: kem_skey;
+  let opk_b_x_pub = dh_pub(opk_b_x) in
+  let opk_b_kem_pub = kem_pk(opk_b_kem) in
+  let bundle_env = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_opk_comp,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub
+  ) in
+  let bundle_env_sig = hsign(bundle_env, sb_mldsa, sb_ed) in
+  out(c, (
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub,
+    bundle_env_sig
+  ));
+
+  out(c, (opk_b_x, opk_b_kem));
+
+  in(c, (
+    id_a_x_rx: dh_pkey,
+    id_a_kem_rx: kem_pkey,
+    id_a_ed_rx: pkey,
+    bind_a_sig_rx: bitstring
+  ));
+  let hsig(a_ml: bitstring, a_ed: bitstring) = bind_a_sig_rx in
+  let bind_a_exp = binding_payload(tag_binding, alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let (=bind_a_exp) = mldsa_verify(a_ml, sa_mldsa_pub) in
+  let (=bind_a_exp) = ed_verify(a_ed, sa_ed_pub) in
+
+  in(c, (msg_id1_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring));
+  let dr_init_hdr(
+    dh_a1_pub_rx: dh_pkey,
+    ek_a_pub_rx: dh_pkey,
+    ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey,
+    id_a_kem_hdr: kem_pkey,
+    id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  let (=id_a_x_rx) = id_a_x_hdr in
+  let (=id_a_kem_rx) = id_a_kem_hdr in
+  let (=id_a_ed_rx) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, opk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_rx, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let dh4_b = dh_agree(ek_a_pub_rx, opk_b_x) in
+  let ctx_b = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_rx, id_a_kem_rx, id_a_ed_rx,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    opk_b_x_pub, opk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh(tag_pqxdh, dh1_b, dh2_b, dh3_b, dh4_b, ss_kem_b, ctx_b) in
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aid = make_owner_id(id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let bid = make_owner_id(id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_opk_comp, msg_id1_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event OpkCompBobReceived(alice_key_id, bob_key_id, m1_rx).
+
+let AliceSpkComp(
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+
+  in(c, (
+    id_b_x_rx: dh_pkey,
+    id_b_kem_rx: kem_pkey,
+    id_b_ed_rx: pkey,
+    bind_b_sig_rx: bitstring,
+    spk_b_x_rx: dh_pkey,
+    spk_b_kem_rx: kem_pkey,
+    spk_b_sig_rx: bitstring,
+    opk_b_x_rx: dh_pkey,
+    opk_b_kem_rx: kem_pkey,
+    bundle_env_sig_rx: bitstring
+  ));
+  let hsig(env_ml: bitstring, env_ed: bitstring) = bundle_env_sig_rx in
+  let env_exp = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_spk_comp,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx, spk_b_sig_rx,
+    opk_b_x_rx, opk_b_kem_rx
+  ) in
+  let (=env_exp) = mldsa_verify(env_ml, sb_mldsa_pub) in
+  let (=env_exp) = ed_verify(env_ed, sb_ed_pub) in
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(b_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(b_ed, sb_ed_pub) in
+  let spk_b_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_b_exp) = ed_verify(spk_b_sig_rx, id_b_ed_rx) in
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  let ct_kem = kem_ct(opk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(opk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_rx, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let dh4 = dh_agree(opk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx,
+    opk_b_x_rx, opk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh(tag_pqxdh, dh1, dh2, dh3, dh4, ss_kem, ctx) in
+  new dh_a1: dh_skey;
+  let dh_a1_pub = dh_pub(dh_a1) in
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  new msg_id1: bitstring;
+  new n1: nonce;
+  let hdr1 = dr_init_hdr(dh_a1_pub, ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let aid = make_owner_id(id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let bid = make_owner_id(id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_spk_comp, msg_id1, hdr1) in
+  event SpkCompAliceSent(alice_key_id, bob_key_id, dm_msg_spk_comp);
+  out(c, (msg_id1, hdr1, n1, aead_enc(dm_msg_spk_comp, mk1, n1, aad1))).
+
+let BobSpkComp(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  event BobPublishedBinding(bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub);
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b = spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub) in
+  let spk_b_sig = ed_sign(spk_b, id_b_ed) in
+  new opk_b_x: dh_skey;
+  new opk_b_kem: kem_skey;
+  let opk_b_x_pub = dh_pub(opk_b_x) in
+  let opk_b_kem_pub = kem_pk(opk_b_kem) in
+  let bundle_env = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_spk_comp,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub
+  ) in
+  let bundle_env_sig = hsign(bundle_env, sb_mldsa, sb_ed) in
+  out(c, (
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub,
+    bundle_env_sig
+  ));
+
+  out(c, (spk_b_x, spk_b_kem));
+
+  in(c, (
+    id_a_x_rx: dh_pkey,
+    id_a_kem_rx: kem_pkey,
+    id_a_ed_rx: pkey,
+    bind_a_sig_rx: bitstring
+  ));
+  let hsig(a_ml: bitstring, a_ed: bitstring) = bind_a_sig_rx in
+  let bind_a_exp = binding_payload(tag_binding, alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let (=bind_a_exp) = mldsa_verify(a_ml, sa_mldsa_pub) in
+  let (=bind_a_exp) = ed_verify(a_ed, sa_ed_pub) in
+
+  in(c, (msg_id1_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring));
+
+  let dr_init_hdr(
+    dh_a1_pub_rx: dh_pkey,
+    ek_a_pub_rx: dh_pkey,
+    ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey,
+    id_a_kem_hdr: kem_pkey,
+    id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  let (=id_a_x_rx) = id_a_x_hdr in
+  let (=id_a_kem_rx) = id_a_kem_hdr in
+  let (=id_a_ed_rx) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, opk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_rx, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let dh4_b = dh_agree(ek_a_pub_rx, opk_b_x) in
+  let ctx_b = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_rx, id_a_kem_rx, id_a_ed_rx,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    opk_b_x_pub, opk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh(tag_pqxdh, dh1_b, dh2_b, dh3_b, dh4_b, ss_kem_b, ctx_b) in
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aid = make_owner_id(id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let bid = make_owner_id(id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_spk_comp, msg_id1_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event SpkCompBobReceived(alice_key_id, bob_key_id, m1_rx).
+
+(* 7. Post-quantum adversary processes (used by wicket_e2ee_pq.pv and sanity).
+ * Leaks all classical X25519 DH and Ed25519 identity keys; relies on
+ * ML-DSA-65 SignedEnvelopes and ML-KEM-768 OPK encapsulation. *)
+let AlicePQ(
+  sa_mldsa: skey,
+  sa_ed: skey,
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+
+  (* Leak Alice's classical keys (Ed25519 + X25519) to quantum adversary *)
+  out(c, (id_a_x, id_a_ed));
+
+  in(c, (
+    id_b_x_rx: dh_pkey,
+    id_b_kem_rx: kem_pkey,
+    id_b_ed_rx: pkey,
+    bind_b_sig_rx: bitstring,
+    spk_b_x_rx: dh_pkey,
+    spk_b_kem_rx: kem_pkey,
+    spk_b_sig_rx: bitstring,
+    opk_b_x_rx: dh_pkey,
+    opk_b_kem_rx: kem_pkey,
+    opk_b_sig_rx: bitstring,
+    bundle_env_sig_rx: bitstring
+  ));
+  let hsig(env_ml: bitstring, env_ed: bitstring) = bundle_env_sig_rx in
+  let env_exp = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_id,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx, spk_b_sig_rx,
+    opk_b_x_rx, opk_b_kem_rx
+  ) in
+  let (=env_exp) = mldsa_verify(env_ml, sb_mldsa_pub) in
+  let (=env_exp) = ed_verify(env_ed, sb_ed_pub) in
+
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(b_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(b_ed, sb_ed_pub) in
+  let spk_b_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_b_exp) = ed_verify(spk_b_sig_rx, id_b_ed_rx) in
+  let opk_b_exp = opk_payload(tag_opk, opk_id_1, opk_b_x_rx, opk_b_kem_rx) in
+  let (=opk_b_exp) = ed_verify(opk_b_sig_rx, id_b_ed_rx) in
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  let ct_kem = kem_ct(opk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(opk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_rx, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let dh4 = dh_agree(opk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx,
+    opk_b_x_rx, opk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh(tag_pqxdh, dh1, dh2, dh3, dh4, ss_kem, ctx) in
+
+  new dh_a1: dh_skey;
+  let dh_a1_pub = dh_pub(dh_a1) in
+  (* Leak ephemeral X25519 DH exponents to quantum adversary *)
+  out(c, (ek_a, dh_a1));
+
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  new msg_id1: bitstring;
+  new n1: nonce;
+  let hdr1 = dr_init_hdr(dh_a1_pub, ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let aid = make_owner_id(id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let bid = make_owner_id(id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id1, hdr1) in
+  let ct1 = aead_enc(dm_msg_pq, mk1, n1, aad1) in
+  let dm_env = dm_env_payload(tag_dm_env, alice_key_id, bob_key_id, msg_id1, sha256((hdr1, n1, ct1))) in
+  let dm_env_sig = hsign(dm_env, sa_mldsa, sa_ed) in
+  event PqAliceSentDM(alice_key_id, bob_key_id, dm_msg_pq);
+  out(c, (msg_id1, hdr1, n1, ct1, dm_env_sig)).
+
+let BobPQ(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  event BobPublishedBinding(bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub);
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b = spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub) in
+  let spk_b_sig = ed_sign(spk_b, id_b_ed) in
+  new opk_b_x: dh_skey;
+  new opk_b_kem: kem_skey;
+  let opk_b_x_pub = dh_pub(opk_b_x) in
+  let opk_b_kem_pub = kem_pk(opk_b_kem) in
+  let bundle_env = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_id,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub
+  ) in
+  let bundle_env_sig = hsign(bundle_env, sb_mldsa, sb_ed) in
+
+  (* Leak ALL of Bob's classical keys (Ed25519 + X25519) to quantum adversary *)
+  out(c, (id_b_x, id_b_ed, spk_b_x, opk_b_x));
+
+  let opk_b = opk_payload(tag_opk, opk_id_1, opk_b_x_pub, opk_b_kem_pub) in
+  let opk_b_sig = ed_sign(opk_b, id_b_ed) in
+  out(c, (
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub, opk_b_sig,
+    bundle_env_sig
+  ));
+
+  in(c, (
+    id_a_x_rx: dh_pkey,
+    id_a_kem_rx: kem_pkey,
+    id_a_ed_rx: pkey,
+    bind_a_sig_rx: bitstring
+  ));
+  let hsig(a_ml: bitstring, a_ed: bitstring) = bind_a_sig_rx in
+  let bind_a_exp = binding_payload(tag_binding, alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let (=bind_a_exp) = mldsa_verify(a_ml, sa_mldsa_pub) in
+  let (=bind_a_exp) = ed_verify(a_ed, sa_ed_pub) in
+
+  in(c, (msg_id1_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring, dm_env_sig_rx: bitstring));
+  let hsig(dm_ml: bitstring, dm_ed: bitstring) = dm_env_sig_rx in
+  let dm_env_exp = dm_env_payload(tag_dm_env, alice_key_id, bob_key_id, msg_id1_rx, sha256((hdr1_rx, n1_rx, ct1_rx))) in
+  let (=dm_env_exp) = mldsa_verify(dm_ml, sa_mldsa_pub) in
+  let (=dm_env_exp) = ed_verify(dm_ed, sa_ed_pub) in
+
+  let dr_init_hdr(
+    dh_a1_pub_rx: dh_pkey,
+    ek_a_pub_rx: dh_pkey,
+    ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey,
+    id_a_kem_hdr: kem_pkey,
+    id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  let (=id_a_x_rx) = id_a_x_hdr in
+  let (=id_a_kem_rx) = id_a_kem_hdr in
+  let (=id_a_ed_rx) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, opk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_rx, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let dh4_b = dh_agree(ek_a_pub_rx, opk_b_x) in
+  let ctx_b = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_rx, id_a_kem_rx, id_a_ed_rx,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    opk_b_x_pub, opk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh(tag_pqxdh, dh1_b, dh2_b, dh3_b, dh4_b, ss_kem_b, ctx_b) in
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aid = make_owner_id(id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let bid = make_owner_id(id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id1_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event PqBobReceivedDM(alice_key_id, bob_key_id, m1_rx).
+
+(* 8. SPK-compromise KCI defense processes (used by wicket_e2ee_spk.pv and
+ * sanity). Wraps DeliverMessage in Alice's server SignedEnvelope. *)
+let AliceSpkEnv(
+  sa_mldsa: skey,
+  sa_ed: skey,
+  sb_mldsa_pub: pkey,
+  sb_ed_pub: pkey
+) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+
+  in(c, (
+    id_b_x_rx: dh_pkey,
+    id_b_kem_rx: kem_pkey,
+    id_b_ed_rx: pkey,
+    bind_b_sig_rx: bitstring,
+    spk_b_x_rx: dh_pkey,
+    spk_b_kem_rx: kem_pkey,
+    spk_b_sig_rx: bitstring,
+    opk_b_x_rx: dh_pkey,
+    opk_b_kem_rx: kem_pkey,
+    bundle_env_sig_rx: bitstring
+  ));
+  let hsig(env_ml: bitstring, env_ed: bitstring) = bundle_env_sig_rx in
+  let env_exp = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_spk_comp,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx, spk_b_sig_rx,
+    opk_b_x_rx, opk_b_kem_rx
+  ) in
+  let (=env_exp) = mldsa_verify(env_ml, sb_mldsa_pub) in
+  let (=env_exp) = ed_verify(env_ed, sb_ed_pub) in
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(b_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(b_ed, sb_ed_pub) in
+  let spk_b_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_b_exp) = ed_verify(spk_b_sig_rx, id_b_ed_rx) in
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  let ct_kem = kem_ct(opk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(opk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_rx, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let dh4 = dh_agree(opk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx,
+    opk_b_x_rx, opk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh(tag_pqxdh, dh1, dh2, dh3, dh4, ss_kem, ctx) in
+  new dh_a1: dh_skey;
+  let dh_a1_pub = dh_pub(dh_a1) in
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  new msg_id1: bitstring;
+  new n1: nonce;
+  let hdr1 = dr_init_hdr(dh_a1_pub, ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let aid = make_owner_id(id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let bid = make_owner_id(id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_spk_comp, msg_id1, hdr1) in
+  let ct1 = aead_enc(dm_msg_spk_env, mk1, n1, aad1) in
+  let dm_env = dm_env_payload(tag_dm_env, alice_key_id, bob_key_id, msg_id1, sha256((hdr1, n1, ct1))) in
+  let dm_env_sig = hsign(dm_env, sa_mldsa, sa_ed) in
+  event SpkEnvAliceSent(alice_key_id, bob_key_id, dm_msg_spk_env);
+  out(c, (msg_id1, hdr1, n1, ct1, dm_env_sig)).
+
+let BobSpkEnv(
+  sb_mldsa: skey,
+  sb_ed: skey,
+  sa_mldsa_pub: pkey,
+  sa_ed_pub: pkey
+) =
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  event BobPublishedBinding(bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub);
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b = spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub) in
+  let spk_b_sig = ed_sign(spk_b, id_b_ed) in
+  new opk_b_x: dh_skey;
+  new opk_b_kem: kem_skey;
+  let opk_b_x_pub = dh_pub(opk_b_x) in
+  let opk_b_kem_pub = kem_pk(opk_b_kem) in
+  let bundle_env = bundle_env_payload(
+    tag_bundle_env, bob_key_id, alice_key_id, dm_conv_spk_comp,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub
+  ) in
+  let bundle_env_sig = hsign(bundle_env, sb_mldsa, sb_ed) in
+  out(c, (
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub,
+    bundle_env_sig
+  ));
+
+  (* Leak SPK private keys to the attacker *)
+  out(c, (spk_b_x, spk_b_kem));
+
+  in(c, (
+    id_a_x_rx: dh_pkey,
+    id_a_kem_rx: kem_pkey,
+    id_a_ed_rx: pkey,
+    bind_a_sig_rx: bitstring
+  ));
+  let hsig(a_ml: bitstring, a_ed: bitstring) = bind_a_sig_rx in
+  let bind_a_exp = binding_payload(tag_binding, alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let (=bind_a_exp) = mldsa_verify(a_ml, sa_mldsa_pub) in
+  let (=bind_a_exp) = ed_verify(a_ed, sa_ed_pub) in
+
+  in(c, (msg_id1_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring, dm_env_sig_rx: bitstring));
+  let hsig(dm_ml: bitstring, dm_ed: bitstring) = dm_env_sig_rx in
+  let dm_env_exp = dm_env_payload(tag_dm_env, alice_key_id, bob_key_id, msg_id1_rx, sha256((hdr1_rx, n1_rx, ct1_rx))) in
+  let (=dm_env_exp) = mldsa_verify(dm_ml, sa_mldsa_pub) in
+  let (=dm_env_exp) = ed_verify(dm_ed, sa_ed_pub) in
+
+  let dr_init_hdr(
+    dh_a1_pub_rx: dh_pkey,
+    ek_a_pub_rx: dh_pkey,
+    ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey,
+    id_a_kem_hdr: kem_pkey,
+    id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  let (=id_a_x_rx) = id_a_x_hdr in
+  let (=id_a_kem_rx) = id_a_kem_hdr in
+  let (=id_a_ed_rx) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, opk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_rx, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let dh4_b = dh_agree(ek_a_pub_rx, opk_b_x) in
+  let ctx_b = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_rx, id_a_kem_rx, id_a_ed_rx,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    opk_b_x_pub, opk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh(tag_pqxdh, dh1_b, dh2_b, dh3_b, dh4_b, ss_kem_b, ctx_b) in
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aid = make_owner_id(id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let bid = make_owner_id(id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_spk_comp, msg_id1_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event SpkEnvBobReceived(alice_key_id, bob_key_id, m1_rx).
