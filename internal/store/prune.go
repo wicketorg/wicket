@@ -2,55 +2,80 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 const (
-	DefaultPruneInterval = 15 * time.Minute
-	DefaultEventMaxAge   = 24 * time.Hour
-	DefaultEventMinKeep  = int64(100)
-	DefaultEventMaxKeep  = int64(10_000)
+	DefaultPruneInterval          = 15 * time.Minute
+	DefaultEventMaxAge            = 24 * time.Hour
+	DefaultEventMinKeep           = int64(100)
+	DefaultEventMaxKeep           = int64(10_000)
+	DefaultPendingSKDistRetention = 30 * 24 * time.Hour
+	DefaultAckedSKDistRetention   = 14 * 24 * time.Hour
 )
 
 // PruneConfig controls how old or excess rows are pruned from the events table.
-// Each prune also deletes expired sessions.
+// Each prune also deletes expired sessions and stale sender key distributions.
 type PruneConfig struct {
-	Interval time.Duration
-	MaxAge   time.Duration
-	MinKeep  int64
-	MaxKeep  int64
-	Now      func() time.Time
-	OnError  func(error)
+	Interval               time.Duration
+	MaxAge                 time.Duration
+	MinKeep                int64
+	MaxKeep                int64
+	PendingSKDistRetention time.Duration
+	AckedSKDistRetention   time.Duration
+	Now                    func() time.Time
+	OnError                func(error)
 }
 
 // DefaultPruneConfig returns conservative defaults for periodic events pruning.
 func DefaultPruneConfig() PruneConfig {
 	return PruneConfig{
-		Interval: DefaultPruneInterval,
-		MaxAge:   DefaultEventMaxAge,
-		MinKeep:  DefaultEventMinKeep,
-		MaxKeep:  DefaultEventMaxKeep,
+		Interval:               DefaultPruneInterval,
+		MaxAge:                 DefaultEventMaxAge,
+		MinKeep:                DefaultEventMinKeep,
+		MaxKeep:                DefaultEventMaxKeep,
+		PendingSKDistRetention: DefaultPendingSKDistRetention,
+		AckedSKDistRetention:   DefaultAckedSKDistRetention,
 	}
 }
 
-// PruneEvents deletes expired and excess rows from the events table and expired
-// sessions in a single write transaction. It returns the number of deleted
-// event rows.
+// PruneEvents deletes expired and excess rows from the events table, expired
+// sessions, and acknowledged or expired sender key distributions in a single
+// write transaction. It returns the number of deleted event rows.
 func (s *Store) PruneEvents(ctx context.Context, cfg PruneConfig) (int64, error) {
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	skDistRetention := cfg.PendingSKDistRetention
+	if skDistRetention <= 0 {
+		skDistRetention = DefaultPendingSKDistRetention
+	}
+	ackedSKDistRetention := cfg.AckedSKDistRetention
+	if ackedSKDistRetention <= 0 {
+		ackedSKDistRetention = DefaultAckedSKDistRetention
+	}
 
 	var deleted int64
 	err := s.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		if _, err := q.DeleteExpiredSessions(ctx, nowFn().UnixMilli()); err != nil {
+		now := nowFn()
+		if _, err := q.DeleteExpiredSessions(ctx, now.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := q.PruneAckedPendingSenderKeyDistributions(ctx, sql.NullInt64{
+			Int64: now.Add(-ackedSKDistRetention).UnixMilli(),
+			Valid: true,
+		}); err != nil {
+			return err
+		}
+		if _, err := q.PruneExpiredPendingSenderKeyDistributions(ctx, now.Add(-skDistRetention).UnixMilli()); err != nil {
 			return err
 		}
 		if cfg.MaxAge > 0 {
-			cutoff := nowFn().Add(-cfg.MaxAge).UnixMilli()
+			cutoff := now.Add(-cfg.MaxAge).UnixMilli()
 			n, err := q.PruneEventsBefore(ctx, sqlcgen.PruneEventsBeforeParams{
 				CreatedAt: cutoff,
 				Limit:     max(0, cfg.MinKeep),

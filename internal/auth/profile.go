@@ -158,6 +158,14 @@ func (s *Service) FinishAddPasskey(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "challenge_id and credential_json are required")
 	}
 
+	name, nameErr := nameutil.Validate(req.GetName(), "passkey name")
+	if nameErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, nameErr.Error()).WithCause(nameErr)
+	}
+	if name == "" {
+		name = "Passkey"
+	}
+
 	entry, ok := s.challenges.consume(challengeID, challengeAddPasskey)
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired add-passkey challenge")
@@ -177,11 +185,6 @@ func (s *Service) FinishAddPasskey(
 	credJSON, err := json.Marshal(cred)
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInternal, "marshal credential: %v", err).WithCause(err)
-	}
-
-	name := strings.TrimSpace(req.GetName())
-	if name == "" {
-		name = "Passkey"
 	}
 
 	var row sqlcgen.Passkey

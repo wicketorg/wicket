@@ -5,6 +5,8 @@ import { Avatar } from "../components/Avatar";
 import { CheckIcon, CopyIcon } from "../components/Icons";
 import type { CreateInviteResponse } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import { useDecryptedContactNames } from "../lib/e2ee/hooks";
 import {
   extractInviteHost,
   formatConnectError,
@@ -13,6 +15,7 @@ import {
 
 export function ContactsPage() {
   const { client } = useWicketClients();
+  const e2ee = useE2EE();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
@@ -20,6 +23,9 @@ export function ContactsPage() {
     queryKey: queryKeys.contacts,
     queryFn: () => client.listContacts({}),
   });
+  const decryptedContactNames = useDecryptedContactNames(
+    contactsQuery.data?.contacts ?? [],
+  );
 
   const invitesQuery = useQuery({
     queryKey: queryKeys.invites,
@@ -44,6 +50,29 @@ export function ContactsPage() {
 
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [contactError, setContactError] = useState<string | null>(null);
+  const [editingNicknameId, setEditingNicknameId] = useState<string | null>(
+    null,
+  );
+  const [nicknameDraft, setNicknameDraft] = useState("");
+
+  const updateNicknameMutation = useMutation({
+    mutationFn: (vars: { contactId: string; nickname: string }) =>
+      e2ee.manager.updateContactNickname(vars.contactId, vars.nickname),
+    onSuccess: async () => {
+      setEditingNicknameId(null);
+      setNicknameDraft("");
+      setContactError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.contacts }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.conversations }),
+      ]);
+    },
+    onError: (err) => {
+      setContactError(
+        formatConnectError(err, "Could not update encrypted nickname."),
+      );
+    },
+  });
 
   const redeemMutation = useMutation({
     mutationFn: (rawInvite: string) =>
@@ -514,6 +543,9 @@ export function ContactsPage() {
         ) : (
           <ul className="mt-3 divide-y divide-wk-line rounded-xl border border-wk-line">
             {contacts.map((contact) => {
+              const displayLabel =
+                decryptedContactNames.get(contact.id) || contact.displayName;
+              const isEditingNickname = editingNicknameId === contact.id;
               const isConfirming = confirmRemoveId === contact.id;
               const isRemoving =
                 removeContactMutation.isPending &&
@@ -523,12 +555,52 @@ export function ContactsPage() {
                   key={contact.id}
                   className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <Avatar name={contact.displayName} size="md" />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-wk-text">
-                        <bdi>{contact.displayName}</bdi>
-                      </p>
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <Avatar name={displayLabel} size="md" />
+                    <div className="min-w-0 flex-1">
+                      {isEditingNickname ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            updateNicknameMutation.mutate({
+                              contactId: contact.id,
+                              nickname: nicknameDraft,
+                            });
+                          }}
+                          className="flex flex-wrap items-center gap-2"
+                        >
+                          <input
+                            type="text"
+                            aria-label="Encrypted nickname"
+                            value={nicknameDraft}
+                            onChange={(e) => setNicknameDraft(e.target.value)}
+                            disabled={updateNicknameMutation.isPending}
+                            placeholder={contact.displayName}
+                            className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-sm text-wk-text"
+                          />
+                          <button
+                            type="submit"
+                            disabled={updateNicknameMutation.isPending}
+                            className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-3 py-1.5 text-xs font-semibold text-wk-own-text disabled:opacity-60"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingNicknameId(null);
+                              setNicknameDraft("");
+                            }}
+                            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text"
+                          >
+                            Cancel
+                          </button>
+                        </form>
+                      ) : (
+                        <p className="truncate text-sm font-medium text-wk-text">
+                          <bdi>{displayLabel}</bdi>
+                        </p>
+                      )}
                       <p
                         translate="no"
                         className="truncate font-mono text-xs text-wk-muted"
@@ -538,6 +610,22 @@ export function ContactsPage() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {e2ee.status === "unlocked" && !isEditingNickname ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContactError(null);
+                          setEditingNicknameId(contact.id);
+                          setNicknameDraft(
+                            decryptedContactNames.get(contact.id) ??
+                              contact.displayName,
+                          );
+                        }}
+                        className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised"
+                      >
+                        Rename
+                      </button>
+                    ) : null}
                     <Link
                       to={`/chat/${encodeURIComponent(contact.conversationId)}`}
                       className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-soft px-3.5 py-2 text-xs font-semibold text-wk-soft-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"

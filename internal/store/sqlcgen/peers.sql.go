@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const deletePeerByID = `-- name: DeletePeerByID :execrows
@@ -61,20 +62,23 @@ func (q *Queries) DowngradePeerToGroupOnly(ctx context.Context, arg DowngradePee
 	return err
 }
 
-const getPeerByBaseURL = `-- name: GetPeerByBaseURL :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
+const getPeerByBaseURLBlindIndex = `-- name: GetPeerByBaseURLBlindIndex :one
+SELECT id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 FROM peers
-WHERE base_url = ?
+WHERE base_url_blind_index = ?
 `
 
-func (q *Queries) GetPeerByBaseURL(ctx context.Context, baseUrl string) (Peer, error) {
-	row := q.db.QueryRowContext(ctx, getPeerByBaseURL, baseUrl)
+func (q *Queries) GetPeerByBaseURLBlindIndex(ctx context.Context, baseUrlBlindIndex []byte) (Peer, error) {
+	row := q.db.QueryRowContext(ctx, getPeerByBaseURLBlindIndex, baseUrlBlindIndex)
 	var i Peer
 	err := row.Scan(
 		&i.ID,
 		&i.PublicID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -82,12 +86,13 @@ func (q *Queries) GetPeerByBaseURL(ctx context.Context, baseUrl string) (Peer, e
 		&i.ConsecutiveFailures,
 		&i.DisplayNameSelfAsserted,
 		&i.IsBlocked,
+		&i.EncryptedNickname,
 	)
 	return i, err
 }
 
 const getPeerByID = `-- name: GetPeerByID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
+SELECT id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 FROM peers
 WHERE id = ?
 `
@@ -98,8 +103,11 @@ func (q *Queries) GetPeerByID(ctx context.Context, id int64) (Peer, error) {
 	err := row.Scan(
 		&i.ID,
 		&i.PublicID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -107,12 +115,13 @@ func (q *Queries) GetPeerByID(ctx context.Context, id int64) (Peer, error) {
 		&i.ConsecutiveFailures,
 		&i.DisplayNameSelfAsserted,
 		&i.IsBlocked,
+		&i.EncryptedNickname,
 	)
 	return i, err
 }
 
 const getPeerByPublicID = `-- name: GetPeerByPublicID :one
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
+SELECT id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 FROM peers
 WHERE public_id = ?
 `
@@ -123,8 +132,11 @@ func (q *Queries) GetPeerByPublicID(ctx context.Context, publicID string) (Peer,
 	err := row.Scan(
 		&i.ID,
 		&i.PublicID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -132,12 +144,13 @@ func (q *Queries) GetPeerByPublicID(ctx context.Context, publicID string) (Peer,
 		&i.ConsecutiveFailures,
 		&i.DisplayNameSelfAsserted,
 		&i.IsBlocked,
+		&i.EncryptedNickname,
 	)
 	return i, err
 }
 
 const getPeerKeyByKeyID = `-- name: GetPeerKeyByKeyID :one
-SELECT id, peer_id, suite_id, key_id, public_key, created_at
+SELECT id, peer_id, suite_id, key_id, public_key, created_at, valid_until
 FROM peer_keys
 WHERE key_id = ?
 `
@@ -152,6 +165,7 @@ func (q *Queries) GetPeerKeyByKeyID(ctx context.Context, keyID string) (PeerKey,
 		&i.KeyID,
 		&i.PublicKey,
 		&i.CreatedAt,
+		&i.ValidUntil,
 	)
 	return i, err
 }
@@ -160,8 +174,12 @@ const getPeerWithKeyByKeyID = `-- name: GetPeerWithKeyByKeyID :one
 SELECT
     p.id AS peer_id,
     p.public_id AS peer_public_id,
-    p.base_url,
-    p.display_name,
+    p.base_url_ciphertext,
+    p.base_url_nonce,
+    p.base_url_blind_index,
+    p.display_name_ciphertext,
+    p.display_name_nonce,
+    p.encrypted_nickname,
     p.supported_suites,
     p.is_contact,
     p.display_name_self_asserted,
@@ -169,7 +187,8 @@ SELECT
     pk.id AS peer_key_id,
     pk.suite_id,
     pk.key_id,
-    pk.public_key
+    pk.public_key,
+    pk.valid_until
 FROM peer_keys pk
 JOIN peers p ON p.id = pk.peer_id
 WHERE pk.key_id = ?
@@ -178,8 +197,12 @@ WHERE pk.key_id = ?
 type GetPeerWithKeyByKeyIDRow struct {
 	PeerID                  int64
 	PeerPublicID            string
-	BaseUrl                 string
-	DisplayName             string
+	BaseUrlCiphertext       []byte
+	BaseUrlNonce            []byte
+	BaseUrlBlindIndex       []byte
+	DisplayNameCiphertext   []byte
+	DisplayNameNonce        []byte
+	EncryptedNickname       []byte
 	SupportedSuites         string
 	IsContact               int64
 	DisplayNameSelfAsserted int64
@@ -188,6 +211,7 @@ type GetPeerWithKeyByKeyIDRow struct {
 	SuiteID                 string
 	KeyID                   string
 	PublicKey               []byte
+	ValidUntil              sql.NullInt64
 }
 
 func (q *Queries) GetPeerWithKeyByKeyID(ctx context.Context, keyID string) (GetPeerWithKeyByKeyIDRow, error) {
@@ -196,8 +220,12 @@ func (q *Queries) GetPeerWithKeyByKeyID(ctx context.Context, keyID string) (GetP
 	err := row.Scan(
 		&i.PeerID,
 		&i.PeerPublicID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
+		&i.EncryptedNickname,
 		&i.SupportedSuites,
 		&i.IsContact,
 		&i.DisplayNameSelfAsserted,
@@ -206,6 +234,7 @@ func (q *Queries) GetPeerWithKeyByKeyID(ctx context.Context, keyID string) (GetP
 		&i.SuiteID,
 		&i.KeyID,
 		&i.PublicKey,
+		&i.ValidUntil,
 	)
 	return i, err
 }
@@ -227,15 +256,31 @@ func (q *Queries) IncrementPeerConsecutiveFailures(ctx context.Context, arg Incr
 }
 
 const insertVerifiedGroupPeer = `-- name: InsertVerifiedGroupPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, display_name_self_asserted, is_blocked, created_at, updated_at)
-VALUES (?, ?, ?, ?, 0, ?, 0, ?, ?)
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
+INSERT INTO peers (
+    public_id,
+    base_url_ciphertext,
+    base_url_nonce,
+    base_url_blind_index,
+    display_name_ciphertext,
+    display_name_nonce,
+    supported_suites,
+    is_contact,
+    display_name_self_asserted,
+    is_blocked,
+    created_at,
+    updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)
+RETURNING id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 `
 
 type InsertVerifiedGroupPeerParams struct {
 	PublicID                string
-	BaseUrl                 string
-	DisplayName             string
+	BaseUrlCiphertext       []byte
+	BaseUrlNonce            []byte
+	BaseUrlBlindIndex       []byte
+	DisplayNameCiphertext   []byte
+	DisplayNameNonce        []byte
 	SupportedSuites         string
 	DisplayNameSelfAsserted int64
 	CreatedAt               int64
@@ -245,8 +290,11 @@ type InsertVerifiedGroupPeerParams struct {
 func (q *Queries) InsertVerifiedGroupPeer(ctx context.Context, arg InsertVerifiedGroupPeerParams) (Peer, error) {
 	row := q.db.QueryRowContext(ctx, insertVerifiedGroupPeer,
 		arg.PublicID,
-		arg.BaseUrl,
-		arg.DisplayName,
+		arg.BaseUrlCiphertext,
+		arg.BaseUrlNonce,
+		arg.BaseUrlBlindIndex,
+		arg.DisplayNameCiphertext,
+		arg.DisplayNameNonce,
 		arg.SupportedSuites,
 		arg.DisplayNameSelfAsserted,
 		arg.CreatedAt,
@@ -256,8 +304,11 @@ func (q *Queries) InsertVerifiedGroupPeer(ctx context.Context, arg InsertVerifie
 	err := row.Scan(
 		&i.ID,
 		&i.PublicID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -265,6 +316,7 @@ func (q *Queries) InsertVerifiedGroupPeer(ctx context.Context, arg InsertVerifie
 		&i.ConsecutiveFailures,
 		&i.DisplayNameSelfAsserted,
 		&i.IsBlocked,
+		&i.EncryptedNickname,
 	)
 	return i, err
 }
@@ -285,12 +337,53 @@ func (q *Queries) IsPeerInAnyGroupConversation(ctx context.Context, peerID int64
 	return in_group, err
 }
 
+const listAllPeerKeys = `-- name: ListAllPeerKeys :many
+SELECT id, peer_id, suite_id, key_id, public_key, created_at, valid_until
+FROM peer_keys
+ORDER BY id ASC
+`
+
+func (q *Queries) ListAllPeerKeys(ctx context.Context) ([]PeerKey, error) {
+	rows, err := q.db.QueryContext(ctx, listAllPeerKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PeerKey{}
+	for rows.Next() {
+		var i PeerKey
+		if err := rows.Scan(
+			&i.ID,
+			&i.PeerID,
+			&i.SuiteID,
+			&i.KeyID,
+			&i.PublicKey,
+			&i.CreatedAt,
+			&i.ValidUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContacts = `-- name: ListContacts :many
 SELECT
     p.id,
     p.public_id,
-    p.base_url,
-    p.display_name,
+    p.base_url_ciphertext,
+    p.base_url_nonce,
+    p.base_url_blind_index,
+    p.display_name_ciphertext,
+    p.display_name_nonce,
+    p.encrypted_nickname,
     p.supported_suites,
     p.created_at,
     p.updated_at,
@@ -298,9 +391,23 @@ SELECT
         SELECT pk.key_id
         FROM peer_keys pk
         WHERE pk.peer_id = p.id
-        ORDER BY pk.id DESC
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
         LIMIT 1
     ), '') AS TEXT) AS key_id,
+    CAST(COALESCE((
+        SELECT pk.public_key
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), x'') AS BLOB) AS public_key,
+    CAST(COALESCE((
+        SELECT pk.suite_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS suite_id,
     CAST(COALESCE((
         SELECT c.public_id
         FROM conversations c
@@ -315,15 +422,21 @@ ORDER BY p.created_at DESC, p.id DESC
 `
 
 type ListContactsRow struct {
-	ID              int64
-	PublicID        string
-	BaseUrl         string
-	DisplayName     string
-	SupportedSuites string
-	CreatedAt       int64
-	UpdatedAt       int64
-	KeyID           string
-	ConversationID  string
+	ID                    int64
+	PublicID              string
+	BaseUrlCiphertext     []byte
+	BaseUrlNonce          []byte
+	BaseUrlBlindIndex     []byte
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	EncryptedNickname     []byte
+	SupportedSuites       string
+	CreatedAt             int64
+	UpdatedAt             int64
+	KeyID                 string
+	PublicKey             []byte
+	SuiteID               string
+	ConversationID        string
 }
 
 func (q *Queries) ListContacts(ctx context.Context) ([]ListContactsRow, error) {
@@ -338,12 +451,18 @@ func (q *Queries) ListContacts(ctx context.Context) ([]ListContactsRow, error) {
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicID,
-			&i.BaseUrl,
-			&i.DisplayName,
+			&i.BaseUrlCiphertext,
+			&i.BaseUrlNonce,
+			&i.BaseUrlBlindIndex,
+			&i.DisplayNameCiphertext,
+			&i.DisplayNameNonce,
+			&i.EncryptedNickname,
 			&i.SupportedSuites,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.KeyID,
+			&i.PublicKey,
+			&i.SuiteID,
 			&i.ConversationID,
 		); err != nil {
 			return nil, err
@@ -360,7 +479,7 @@ func (q *Queries) ListContacts(ctx context.Context) ([]ListContactsRow, error) {
 }
 
 const listPeerKeysByPeerID = `-- name: ListPeerKeysByPeerID :many
-SELECT id, peer_id, suite_id, key_id, public_key, created_at
+SELECT id, peer_id, suite_id, key_id, public_key, created_at, valid_until
 FROM peer_keys
 WHERE peer_id = ?
 ORDER BY id ASC
@@ -382,6 +501,7 @@ func (q *Queries) ListPeerKeysByPeerID(ctx context.Context, peerID int64) ([]Pee
 			&i.KeyID,
 			&i.PublicKey,
 			&i.CreatedAt,
+			&i.ValidUntil,
 		); err != nil {
 			return nil, err
 		}
@@ -397,7 +517,7 @@ func (q *Queries) ListPeerKeysByPeerID(ctx context.Context, peerID int64) ([]Pee
 }
 
 const listPeers = `-- name: ListPeers :many
-SELECT id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
+SELECT id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 FROM peers
 ORDER BY created_at DESC, id DESC
 `
@@ -414,8 +534,11 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 		if err := rows.Scan(
 			&i.ID,
 			&i.PublicID,
-			&i.BaseUrl,
-			&i.DisplayName,
+			&i.BaseUrlCiphertext,
+			&i.BaseUrlNonce,
+			&i.BaseUrlBlindIndex,
+			&i.DisplayNameCiphertext,
+			&i.DisplayNameNonce,
 			&i.SupportedSuites,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -423,6 +546,7 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 			&i.ConsecutiveFailures,
 			&i.DisplayNameSelfAsserted,
 			&i.IsBlocked,
+			&i.EncryptedNickname,
 		); err != nil {
 			return nil, err
 		}
@@ -486,67 +610,115 @@ func (q *Queries) SetPeerBlocked(ctx context.Context, arg SetPeerBlockedParams) 
 	return err
 }
 
+const setPeerKeyValidUntil = `-- name: SetPeerKeyValidUntil :exec
+UPDATE peer_keys
+SET valid_until = ?
+WHERE key_id = ? AND valid_until IS NULL
+`
+
+type SetPeerKeyValidUntilParams struct {
+	ValidUntil sql.NullInt64
+	KeyID      string
+}
+
+func (q *Queries) SetPeerKeyValidUntil(ctx context.Context, arg SetPeerKeyValidUntilParams) error {
+	_, err := q.db.ExecContext(ctx, setPeerKeyValidUntil, arg.ValidUntil, arg.KeyID)
+	return err
+}
+
 const setPeerSelfAssertedDisplayName = `-- name: SetPeerSelfAssertedDisplayName :exec
 UPDATE peers
-SET display_name = ?, display_name_self_asserted = 1, updated_at = ?
+SET display_name_ciphertext = ?, display_name_nonce = ?, display_name_self_asserted = 1, updated_at = ?
 WHERE id = ? AND is_contact = 0
 `
 
 type SetPeerSelfAssertedDisplayNameParams struct {
-	DisplayName string
-	UpdatedAt   int64
-	ID          int64
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	UpdatedAt             int64
+	ID                    int64
 }
 
 func (q *Queries) SetPeerSelfAssertedDisplayName(ctx context.Context, arg SetPeerSelfAssertedDisplayNameParams) error {
-	_, err := q.db.ExecContext(ctx, setPeerSelfAssertedDisplayName, arg.DisplayName, arg.UpdatedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, setPeerSelfAssertedDisplayName,
+		arg.DisplayNameCiphertext,
+		arg.DisplayNameNonce,
+		arg.UpdatedAt,
+		arg.ID,
+	)
 	return err
 }
 
 const updateGroupPeerDisplayName = `-- name: UpdateGroupPeerDisplayName :exec
 UPDATE peers
-SET display_name = ?, updated_at = ?
-WHERE id = ? AND is_contact = 0 AND display_name_self_asserted = 0 AND display_name = ''
+SET display_name_ciphertext = ?, display_name_nonce = ?, updated_at = ?
+WHERE id = ? AND is_contact = 0 AND display_name_self_asserted = 0 AND display_name_ciphertext IS NULL
 `
 
 type UpdateGroupPeerDisplayNameParams struct {
-	DisplayName string
-	UpdatedAt   int64
-	ID          int64
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	UpdatedAt             int64
+	ID                    int64
 }
 
 func (q *Queries) UpdateGroupPeerDisplayName(ctx context.Context, arg UpdateGroupPeerDisplayNameParams) error {
-	_, err := q.db.ExecContext(ctx, updateGroupPeerDisplayName, arg.DisplayName, arg.UpdatedAt, arg.ID)
+	_, err := q.db.ExecContext(ctx, updateGroupPeerDisplayName,
+		arg.DisplayNameCiphertext,
+		arg.DisplayNameNonce,
+		arg.UpdatedAt,
+		arg.ID,
+	)
 	return err
 }
 
 const upsertPeer = `-- name: UpsertPeer :one
-INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, display_name_self_asserted, is_blocked, created_at, updated_at)
-VALUES (?, ?, ?, ?, 1, 1, 0, ?, ?)
-ON CONFLICT (base_url) DO UPDATE SET
-    display_name = excluded.display_name,
+INSERT INTO peers (
+    public_id,
+    base_url_ciphertext,
+    base_url_nonce,
+    base_url_blind_index,
+    display_name_ciphertext,
+    display_name_nonce,
+    supported_suites,
+    is_contact,
+    display_name_self_asserted,
+    is_blocked,
+    created_at,
+    updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 0, ?, ?)
+ON CONFLICT (base_url_blind_index) DO UPDATE SET
+    display_name_ciphertext = excluded.display_name_ciphertext,
+    display_name_nonce = excluded.display_name_nonce,
     supported_suites = excluded.supported_suites,
     is_contact = 1,
     display_name_self_asserted = 1,
     is_blocked = 0,
     updated_at = excluded.updated_at
-RETURNING id, public_id, base_url, display_name, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked
+RETURNING id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 `
 
 type UpsertPeerParams struct {
-	PublicID        string
-	BaseUrl         string
-	DisplayName     string
-	SupportedSuites string
-	CreatedAt       int64
-	UpdatedAt       int64
+	PublicID              string
+	BaseUrlCiphertext     []byte
+	BaseUrlNonce          []byte
+	BaseUrlBlindIndex     []byte
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	SupportedSuites       string
+	CreatedAt             int64
+	UpdatedAt             int64
 }
 
 func (q *Queries) UpsertPeer(ctx context.Context, arg UpsertPeerParams) (Peer, error) {
 	row := q.db.QueryRowContext(ctx, upsertPeer,
 		arg.PublicID,
-		arg.BaseUrl,
-		arg.DisplayName,
+		arg.BaseUrlCiphertext,
+		arg.BaseUrlNonce,
+		arg.BaseUrlBlindIndex,
+		arg.DisplayNameCiphertext,
+		arg.DisplayNameNonce,
 		arg.SupportedSuites,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -555,8 +727,11 @@ func (q *Queries) UpsertPeer(ctx context.Context, arg UpsertPeerParams) (Peer, e
 	err := row.Scan(
 		&i.ID,
 		&i.PublicID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.SupportedSuites,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -564,6 +739,7 @@ func (q *Queries) UpsertPeer(ctx context.Context, arg UpsertPeerParams) (Peer, e
 		&i.ConsecutiveFailures,
 		&i.DisplayNameSelfAsserted,
 		&i.IsBlocked,
+		&i.EncryptedNickname,
 	)
 	return i, err
 }
@@ -575,7 +751,7 @@ ON CONFLICT (key_id) DO UPDATE SET
     suite_id = excluded.suite_id,
     public_key = excluded.public_key
 WHERE peer_keys.peer_id = excluded.peer_id
-RETURNING id, peer_id, suite_id, key_id, public_key, created_at
+RETURNING id, peer_id, suite_id, key_id, public_key, created_at, valid_until
 `
 
 type UpsertPeerKeyParams struct {
@@ -602,6 +778,7 @@ func (q *Queries) UpsertPeerKey(ctx context.Context, arg UpsertPeerKeyParams) (P
 		&i.KeyID,
 		&i.PublicKey,
 		&i.CreatedAt,
+		&i.ValidUntil,
 	)
 	return i, err
 }

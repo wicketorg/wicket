@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"uuid"
 
 	"google.golang.org/protobuf/proto"
 
@@ -13,16 +14,17 @@ import (
 )
 
 const (
-	TypeMessageCreated         = "message_created"
-	TypeMessageStatusChanged   = "message_status_changed"
-	TypeMessageDeliveryChanged = "message_delivery_changed"
-	TypeContactAdded           = "contact_added"
-	TypeContactRemoved         = "contact_removed"
-	TypeGroupUpdated           = "group_updated"
-	TypeGroupInviteReceived    = "group_invite_received"
-	TypeGroupInviteUpdated     = "group_invite_updated"
-	TypeDMRequestReceived      = "dm_request_received"
-	TypeDMRequestUpdated       = "dm_request_updated"
+	TypeMessageCreated                = "message_created"
+	TypeMessageStatusChanged          = "message_status_changed"
+	TypeMessageDeliveryChanged        = "message_delivery_changed"
+	TypeContactAdded                  = "contact_added"
+	TypeContactRemoved                = "contact_removed"
+	TypeGroupUpdated                  = "group_updated"
+	TypeGroupInviteReceived           = "group_invite_received"
+	TypeGroupInviteUpdated            = "group_invite_updated"
+	TypeDMRequestReceived             = "dm_request_received"
+	TypeDMRequestUpdated              = "dm_request_updated"
+	TypeSenderKeyDistributionReceived = "sender_key_distribution_received"
 )
 
 // MessageCreated builds a SubscribeEventsResponse for a newly created message.
@@ -149,6 +151,31 @@ func DMRequestUpdated(req *wicketv1.DMRequest) *wicketv1.SubscribeEventsResponse
 	}
 }
 
+// SenderKeyDistributionReceived builds a SubscribeEventsResponse for a newly received
+// pairwise Sender Key distribution payload.
+func SenderKeyDistributionReceived(dist *wicketv1.PendingSenderKeyDistribution) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_SenderKeyDistributionReceived{
+			SenderKeyDistributionReceived: &wicketv1.SenderKeyDistributionReceived{
+				Distribution: dist,
+			},
+		},
+	}
+}
+
+// PairingPayloadSubmitted builds a SubscribeEventsResponse for a sealed device
+// pairing payload submitted for an active ephemeral pairing session.
+func PairingPayloadSubmitted(sessionID string, sealedPayload []byte) *wicketv1.SubscribeEventsResponse {
+	return &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_PairingPayloadSubmitted{
+			PairingPayloadSubmitted: &wicketv1.PairingPayloadSubmitted{
+				SessionId:       sessionID,
+				SealedMkPayload: sealedPayload,
+			},
+		},
+	}
+}
+
 // Encode validates ev and returns its event_type label and canonical protobuf
 // payload (with event_id cleared so Decode stamps the SQLite row ID).
 func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
@@ -178,6 +205,10 @@ func Encode(ev *wicketv1.SubscribeEventsResponse) (string, []byte, error) {
 		eventType = TypeDMRequestReceived
 	case *wicketv1.SubscribeEventsResponse_DmRequestUpdated:
 		eventType = TypeDMRequestUpdated
+	case *wicketv1.SubscribeEventsResponse_SenderKeyDistributionReceived:
+		eventType = TypeSenderKeyDistributionReceived
+	case *wicketv1.SubscribeEventsResponse_PairingPayloadSubmitted:
+		return "", nil, errors.New("pairing_payload_submitted is ephemeral and must not be persisted")
 	default:
 		return "", nil, fmt.Errorf("unsupported event variant %T", ev.GetEvent())
 	}
@@ -205,17 +236,38 @@ func Decode(eventID int64, payload []byte) (*wicketv1.SubscribeEventsResponse, e
 	return &resp, nil
 }
 
-// InsertTx encodes ev and inserts it inside an active write transaction.
+// DecodeRow decrypts row.PayloadCiphertext using st's Server DEK, unmarshals
+// the stored event payload, and stamps row.ID onto it.
+func DecodeRow(st *store.Store, row sqlcgen.Event) (*wicketv1.SubscribeEventsResponse, error) {
+	payload, err := st.DecryptEventPayload(row.EventUid, row.PayloadCiphertext, row.PayloadNonce)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt event %d: %w", row.ID, err)
+	}
+	return Decode(row.ID, payload)
+}
+
+// InsertTx encodes ev, encrypts its payload under st's Server DEK bound to a
+// pre-insert event_uid, and inserts it inside an active write transaction.
+// Single-row AES-256-GCM seal/open with the cached in-memory DEK is permitted
+// inside BEGIN IMMEDIATE write transactions; asymmetric cryptography, KEK
+// wrapping, and multi-row decrypt loops must stay outside write transactions.
 // Callers must notify st.Broker().Notify(row.ID) after the transaction commits.
-func InsertTx(ctx context.Context, q *sqlcgen.Queries, ev *wicketv1.SubscribeEventsResponse, createdAtMs int64) (sqlcgen.Event, error) {
+func InsertTx(ctx context.Context, st *store.Store, q *sqlcgen.Queries, ev *wicketv1.SubscribeEventsResponse, createdAtMs int64) (sqlcgen.Event, error) {
 	eventType, payload, err := Encode(ev)
 	if err != nil {
 		return sqlcgen.Event{}, err
 	}
+	eventUID := uuid.NewV7().String()
+	ct, nonce, err := st.EncryptEventPayload(eventUID, payload)
+	if err != nil {
+		return sqlcgen.Event{}, fmt.Errorf("encrypt event %s payload: %w", eventType, err)
+	}
 	row, err := q.InsertEvent(ctx, sqlcgen.InsertEventParams{
-		EventType: eventType,
-		Payload:   payload,
-		CreatedAt: createdAtMs,
+		EventUid:          eventUID,
+		EventType:         eventType,
+		PayloadCiphertext: ct,
+		PayloadNonce:      nonce,
+		CreatedAt:         createdAtMs,
 	})
 	if err != nil {
 		return sqlcgen.Event{}, fmt.Errorf("insert event %s: %w", eventType, err)

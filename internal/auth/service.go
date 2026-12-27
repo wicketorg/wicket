@@ -234,29 +234,42 @@ func (s *Service) extractSessionToken(headers *connect.Header) (string, bool) {
 }
 
 func (s *Service) validateSession(ctx context.Context, headers *connect.Header) (bool, error) {
+	_, ok, err := s.validateSessionWithID(ctx, headers)
+	return ok, err
+}
+
+func (s *Service) validateSessionWithID(ctx context.Context, headers *connect.Header) (int64, bool, error) {
 	token, ok := s.extractSessionToken(headers)
 	if !ok {
-		return false, nil
+		return 0, false, nil
 	}
 
 	sess, err := s.store.Reader().GetSessionByTokenHash(ctx, hashToken(token))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
+			return 0, false, nil
 		}
-		return false, fmt.Errorf("lookup session: %w", err)
+		return 0, false, fmt.Errorf("lookup session: %w", err)
 	}
 
 	nowMs := s.now().UnixMilli()
 	if sess.ExpiresAt <= nowMs || nowMs-sess.LastSeenAt > sessionIdleMax.Milliseconds() {
-		return false, nil
+		return 0, false, nil
 	}
 
 	if nowMs-sess.LastSeenAt >= sessionTouchIntervalMs {
-		_ = s.store.Writer().TouchSession(ctx, storeTouchSessionParams(sess.ID, nowMs))
+		if touchErr := s.store.Writer().TouchSession(ctx, storeTouchSessionParams(sess.ID, nowMs)); touchErr != nil {
+			s.cfg.Logger.Warn("touch session failed", "session_id", sess.ID, "error", touchErr)
+		}
 	}
 
-	return true, nil
+	return sess.ID, true, nil
+}
+
+// RequireStepUp returns the caller's session ID if the session was created by
+// a passkey ceremony in the last stepUpMaxAge.
+func (s *Service) RequireStepUp(ctx context.Context) (int64, error) {
+	return s.requireStepUp(ctx, requestHeader(ctx))
 }
 
 // requireStepUp returns the caller's session ID if the session was created by

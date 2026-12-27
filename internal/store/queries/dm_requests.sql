@@ -29,8 +29,11 @@ SELECT
     dr.created_at,
     dr.updated_at,
     p.public_id AS peer_public_id,
-    p.display_name AS peer_display_name,
-    p.base_url AS peer_base_url
+    p.display_name_ciphertext AS peer_display_name_ciphertext,
+    p.display_name_nonce AS peer_display_name_nonce,
+    p.base_url_ciphertext AS peer_base_url_ciphertext,
+    p.base_url_nonce AS peer_base_url_nonce,
+    p.base_url_blind_index AS peer_base_url_blind_index
 FROM dm_requests dr
 JOIN peers p ON p.id = dr.peer_id
 ORDER BY dr.created_at DESC, dr.id DESC;
@@ -84,11 +87,11 @@ SELECT EXISTS (
       AND cm.peer_id = ?
 ) AS shared;
 
--- name: ListActiveSharedGroupNamesByPeerID :many
-SELECT c.name
+-- name: ListActiveSharedGroupIDsByPeerID :many
+SELECT c.public_id
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'group'
   AND c.left_at IS NULL
   AND cm.peer_id = ?
-ORDER BY c.name ASC, c.id ASC;
+ORDER BY c.id ASC;

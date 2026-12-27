@@ -1,6 +1,7 @@
 package events_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"uuid"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -100,7 +102,7 @@ func newTestEventServerWithTick(
 	t.Helper()
 
 	broker := events.NewBroker()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithEventBroker(broker))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithEventBroker(broker), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -356,9 +358,13 @@ func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
 			Id:             "msg-1",
 			ConversationId: "conv-1",
 			Direction:      wicketv1.MessageDirection_MESSAGE_DIRECTION_OUTGOING,
-			ContentType:    "text/plain",
-			Body:           "hello live",
 			Status:         wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+			TransitPayload: &wicketv1.EncryptedPayload{
+				CipherSuite: "pqxdh-dr-v1",
+				Header:      []byte{1, 2, 3},
+				Nonce:       make([]byte, 12),
+				Ciphertext:  make([]byte, 32),
+			},
 		}),
 		events.MessageStatusChanged("msg-1", "conv-1", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, ""),
 		events.ContactRemoved("peer-1", "conv-1"),
@@ -383,7 +389,7 @@ func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
 					t.Fatalf("event 0: unexpected ContactAdded: %v", got)
 				}
 			case 1:
-				if got.GetMessageCreated().GetMessage().GetBody() != "hello live" {
+				if got.GetMessageCreated().GetMessage().GetId() != "msg-1" || got.GetMessageCreated().GetMessage().GetTransitPayload().GetCipherSuite() != "pqxdh-dr-v1" {
 					t.Fatalf("event 1: unexpected MessageCreated: %v", got)
 				}
 			case 2:
@@ -602,10 +608,17 @@ func TestSubscribeEventsPrunedAfterEmptyTableStart(t *testing.T) {
 			if i >= 2 {
 				ts = recentMs + int64(i)
 			}
+			eventUID := uuid.NewV7().String()
+			payloadCT, payloadNonce, encErr := st.EncryptEventPayload(eventUID, payload)
+			if encErr != nil {
+				return encErr
+			}
 			if _, insertErr := q.InsertEvent(t.Context(), sqlcgen.InsertEventParams{
-				EventType: eventType,
-				Payload:   payload,
-				CreatedAt: ts,
+				EventUid:          eventUID,
+				EventType:         eventType,
+				PayloadCiphertext: payloadCT,
+				PayloadNonce:      payloadNonce,
+				CreatedAt:         ts,
 			}); insertErr != nil {
 				return insertErr
 			}

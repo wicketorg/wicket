@@ -90,6 +90,10 @@ dev-certs:
 	fi
 
 dev-backend:
+	@if [ -z "$$WICKET_KEY_ENCRYPTION_KEY" ] && [ -z "$$WICKET_KEY_ENCRYPTION_KEY_FILE" ]; then \
+		WICKET_KEY_ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; \
+		export WICKET_KEY_ENCRYPTION_KEY; \
+	fi; \
 	WICKET_PUBLIC_URL="$(WICKET_PUBLIC_URL)" WICKET_ALLOW_PRIVATE_PEERS="$${WICKET_ALLOW_PRIVATE_PEERS:-true}" go run ./cmd/wicket
 
 dev-frontend: dev-certs

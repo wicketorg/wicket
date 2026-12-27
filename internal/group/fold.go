@@ -3,18 +3,17 @@
 package group
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"slices"
-	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peercrypto"
-	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
 const (
@@ -68,14 +67,60 @@ type FoldedMember struct {
 // FoldedState is the deterministic result of folding base_snapshot + group_events.
 type FoldedState struct {
 	GroupID         string
-	Name            string
+	EncryptedName   []byte
 	Roster          map[string]*FoldedMember
+	KeyAliases      map[string]string
 	OwnRole         string
 	LeftAtUnixMs    int64
 	IncludedEvents  map[string]struct{}
 	ConsumedInvites map[string]struct{}
 	AppliedEvents   map[string]bool
 	latestRemovedAt map[string]int64
+}
+
+func canonicalKey(aliases map[string]string, keyID string) string {
+	if aliases != nil {
+		if mapped, ok := aliases[keyID]; ok && mapped != "" {
+			return mapped
+		}
+	}
+	return keyID
+}
+
+func rosterLookup(state *FoldedState, keyID string) (*FoldedMember, string, bool) {
+	if m, ok := state.Roster[keyID]; ok {
+		return m, keyID, true
+	}
+	canon := canonicalKey(state.KeyAliases, keyID)
+	if canon != keyID {
+		if m, ok := state.Roster[canon]; ok {
+			return m, canon, true
+		}
+	}
+	return nil, "", false
+}
+
+func sameRosterKey(state *FoldedState, a, b string) bool {
+	return canonicalKey(state.KeyAliases, a) == canonicalKey(state.KeyAliases, b)
+}
+
+// GroupEvent is the decrypted representation of a group_events row passed to Fold.
+type GroupEvent struct {
+	ID                int64
+	EventID           string
+	GroupID           string
+	EventType         string
+	ActorKeyID        string
+	TargetKeyID       string
+	TargetBaseUrl     string
+	TargetDisplayName string
+	EncryptedName     []byte
+	SuccessorKeyID    string
+	InviteID          string
+	InviteProof       []byte
+	EventSignature    []byte
+	TimestampUnixMs   int64
+	ReceivedAt        int64
 }
 
 // Fold deterministically computes group state from baseSnap and events ordered
@@ -90,9 +135,22 @@ type FoldedState struct {
 // removed members or revoked invites cannot be replayed.
 func Fold(
 	baseSnap *wicketv1.GroupSnapshot,
-	events []sqlcgen.GroupEvent,
+	events []GroupEvent,
 	ownKeyID string,
 	fallbackLeftAtMs int64,
+) (*FoldedState, error) {
+	return FoldWithAliases(baseSnap, events, ownKeyID, fallbackLeftAtMs, nil)
+}
+
+// FoldWithAliases behaves like Fold while resolving rotated server/peer key IDs
+// through keyAliases so events and proofs signed with rotated keys match the
+// member's roster entry even if baseSnap recorded an earlier key ID.
+func FoldWithAliases(
+	baseSnap *wicketv1.GroupSnapshot,
+	events []GroupEvent,
+	ownKeyID string,
+	fallbackLeftAtMs int64,
+	keyAliases map[string]string,
 ) (*FoldedState, error) {
 	if baseSnap == nil {
 		return nil, errors.New("base snapshot is required")
@@ -100,8 +158,9 @@ func Fold(
 
 	state := &FoldedState{
 		GroupID:         baseSnap.GetGroupId(),
-		Name:            nameutil.SanitizeTruncate(baseSnap.GetGroupName()),
+		EncryptedName:   slices.Clone(baseSnap.GetEncryptedName()),
 		Roster:          make(map[string]*FoldedMember, len(baseSnap.GetRoster())),
+		KeyAliases:      keyAliases,
 		IncludedEvents:  make(map[string]struct{}, len(baseSnap.GetIncludedEventIds())+len(events)),
 		ConsumedInvites: make(map[string]struct{}, len(baseSnap.GetConsumedInviteIds())),
 		AppliedEvents:   make(map[string]bool, len(events)),
@@ -140,7 +199,7 @@ func Fold(
 	}
 
 	ordered := slices.Clone(events)
-	slices.SortFunc(ordered, func(a, b sqlcgen.GroupEvent) int {
+	slices.SortFunc(ordered, func(a, b GroupEvent) int {
 		return cmp.Or(
 			cmp.Compare(a.TimestampUnixMs, b.TimestampUnixMs),
 			cmp.Compare(a.EventID, b.EventID),
@@ -166,17 +225,17 @@ func Fold(
 		switch ev.EventType {
 		case EventMemberJoined:
 			applied = applyMemberJoined(state, ev)
-			if applied && ev.ActorKeyID == ownKeyID {
+			if applied && sameRosterKey(state, ev.ActorKeyID, ownKeyID) {
 				leftAt = 0
 			}
 		case EventMemberRemoved:
 			applied = applyMemberRemoved(state, ev)
-			if applied && ev.TargetKeyID == ownKeyID {
+			if applied && sameRosterKey(state, ev.TargetKeyID, ownKeyID) {
 				leftAt = ev.TimestampUnixMs
 			}
 		case EventMemberLeft:
 			applied = applyMemberLeft(state, ev)
-			if applied && ev.ActorKeyID == ownKeyID {
+			if applied && sameRosterKey(state, ev.ActorKeyID, ownKeyID) {
 				leftAt = ev.TimestampUnixMs
 			}
 		case EventMemberPromoted:
@@ -193,7 +252,7 @@ func Fold(
 		state.AppliedEvents[ev.EventID] = applied
 	}
 
-	if self, ok := state.Roster[ownKeyID]; ok {
+	if self, _, ok := rosterLookup(state, ownKeyID); ok {
 		state.OwnRole = self.Role
 		state.LeftAtUnixMs = 0
 	} else {
@@ -217,21 +276,21 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		if proof == nil {
 			return errors.New("MEMBER_JOINED requires invite_proof")
 		}
-		inviter, ok := state.Roster[proof.GetInviterKeyId()]
+		inviter, _, ok := rosterLookup(state, proof.GetInviterKeyId())
 		if !ok || !isAdminOrOwner(inviter.Role) {
 			return errors.New("inviter is not an owner or admin of this group")
 		}
-		if removedAt := state.latestRemovedAt[evReq.GetActorKeyId()]; removedAt > 0 && proof.GetIssuedAtUnixMs() <= removedAt {
+		if removedAt := state.latestRemovedAt[canonicalKey(state.KeyAliases, evReq.GetActorKeyId())]; removedAt > 0 && proof.GetIssuedAtUnixMs() <= removedAt {
 			return errors.New("invite was issued before the member was removed")
 		}
 		return nil
 
 	case EventMemberRemoved:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		actor, _, ok := rosterLookup(state, evReq.GetActorKeyId())
 		if !ok || !isAdminOrOwner(actor.Role) {
 			return errors.New("only group owners or admins can remove members")
 		}
-		target, ok := state.Roster[evReq.GetTargetKeyId()]
+		target, _, ok := rosterLookup(state, evReq.GetTargetKeyId())
 		if !ok {
 			return errors.New("target is not an active member of this group")
 		}
@@ -244,17 +303,17 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		return nil
 
 	case EventMemberLeft:
-		if _, ok := state.Roster[evReq.GetActorKeyId()]; !ok {
+		if _, _, ok := rosterLookup(state, evReq.GetActorKeyId()); !ok {
 			return errors.New("actor is not an active member of this group")
 		}
 		return nil
 
 	case EventMemberPromoted:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		actor, _, ok := rosterLookup(state, evReq.GetActorKeyId())
 		if !ok || !isAdminOrOwner(actor.Role) {
 			return errors.New("only group owners or admins can promote members")
 		}
-		target, ok := state.Roster[evReq.GetTargetKeyId()]
+		target, _, ok := rosterLookup(state, evReq.GetTargetKeyId())
 		if !ok {
 			return errors.New("target is not an active member of this group")
 		}
@@ -264,11 +323,11 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		return nil
 
 	case EventAdminDemoted:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		actor, _, ok := rosterLookup(state, evReq.GetActorKeyId())
 		if !ok || actor.Role != RoleOwner {
 			return errors.New("only the group owner can demote admins")
 		}
-		target, ok := state.Roster[evReq.GetTargetKeyId()]
+		target, _, ok := rosterLookup(state, evReq.GetTargetKeyId())
 		if !ok {
 			return errors.New("target is not an active member of this group")
 		}
@@ -278,7 +337,7 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		return nil
 
 	case EventAdminSteppedDown:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		actor, _, ok := rosterLookup(state, evReq.GetActorKeyId())
 		if !ok || actor.Role != RoleAdmin {
 			return errors.New("only group admins can step down")
 		}
@@ -288,14 +347,14 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 		return nil
 
 	case EventGroupRenamed:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		actor, _, ok := rosterLookup(state, evReq.GetActorKeyId())
 		if !ok || !isAdminOrOwner(actor.Role) {
 			return errors.New("only group owners or admins can rename the group")
 		}
 		return nil
 
 	case EventInviteRevoked:
-		actor, ok := state.Roster[evReq.GetActorKeyId()]
+		actor, _, ok := rosterLookup(state, evReq.GetActorKeyId())
 		if !ok || !isAdminOrOwner(actor.Role) {
 			return errors.New("only group owners or admins can revoke invites")
 		}
@@ -309,7 +368,7 @@ func authorizeEvent(state *FoldedState, evReq *wicketv1.DeliverGroupEventRequest
 	}
 }
 
-func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
+func applyMemberJoined(state *FoldedState, ev GroupEvent) bool {
 	if len(ev.InviteProof) == 0 {
 		return false
 	}
@@ -327,18 +386,19 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	if _, used := state.ConsumedInvites[inviteID]; used {
 		return false
 	}
-	if removedAt := state.latestRemovedAt[ev.ActorKeyID]; removedAt > 0 && proof.GetIssuedAtUnixMs() <= removedAt {
+	actorCanon := canonicalKey(state.KeyAliases, ev.ActorKeyID)
+	if removedAt := state.latestRemovedAt[actorCanon]; removedAt > 0 && proof.GetIssuedAtUnixMs() <= removedAt {
 		return false
 	}
-	if proof.GetInviteeKeyId() != ev.ActorKeyID {
+	if !sameRosterKey(state, proof.GetInviteeKeyId(), ev.ActorKeyID) {
 		return false
 	}
-	inviter, ok := state.Roster[proof.GetInviterKeyId()]
+	inviter, _, ok := rosterLookup(state, proof.GetInviterKeyId())
 	if !ok || !isAdminOrOwner(inviter.Role) {
 		return false
 	}
 
-	if _, already := state.Roster[ev.ActorKeyID]; already {
+	if _, _, already := rosterLookup(state, ev.ActorKeyID); already {
 		state.ConsumedInvites[inviteID] = struct{}{}
 		return false
 	}
@@ -346,8 +406,8 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		return false
 	}
 
-	state.Roster[ev.ActorKeyID] = &FoldedMember{
-		KeyID:       ev.ActorKeyID,
+	state.Roster[actorCanon] = &FoldedMember{
+		KeyID:       actorCanon,
 		BaseURL:     cmp.Or(proof.GetInviteeBaseUrl(), ev.TargetBaseUrl),
 		DisplayName: nameutil.SanitizeTruncate(ev.TargetDisplayName),
 		Role:        RoleMember,
@@ -357,32 +417,32 @@ func applyMemberJoined(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	return true
 }
 
-func applyMemberRemoved(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyMemberRemoved(state *FoldedState, ev GroupEvent) bool {
+	actor, _, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
-	target, ok := state.Roster[ev.TargetKeyID]
+	target, targetCanon, ok := rosterLookup(state, ev.TargetKeyID)
 	if !ok || target.Role == RoleOwner {
 		return false
 	}
 	if target.Role == RoleAdmin && actor.Role != RoleOwner {
 		return false
 	}
-	delete(state.Roster, ev.TargetKeyID)
-	if ev.TimestampUnixMs > state.latestRemovedAt[ev.TargetKeyID] {
-		state.latestRemovedAt[ev.TargetKeyID] = ev.TimestampUnixMs
+	delete(state.Roster, targetCanon)
+	if ev.TimestampUnixMs > state.latestRemovedAt[targetCanon] {
+		state.latestRemovedAt[targetCanon] = ev.TimestampUnixMs
 	}
 	return true
 }
 
-func applyMemberLeft(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyMemberLeft(state *FoldedState, ev GroupEvent) bool {
+	actor, actorCanon, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok {
 		return false
 	}
 	actorRole := actor.Role
-	delete(state.Roster, ev.ActorKeyID)
+	delete(state.Roster, actorCanon)
 
 	if len(state.Roster) == 0 {
 		return true
@@ -395,7 +455,7 @@ func applyMemberLeft(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 		if needOwner {
 			promoRole = RoleOwner
 		}
-		succ, succOK := state.Roster[ev.SuccessorKeyID]
+		succ, _, succOK := rosterLookup(state, ev.SuccessorKeyID)
 		if !succOK {
 			succ = selectFallbackSuccessor(state.Roster)
 		}
@@ -418,12 +478,12 @@ func selectFallbackSuccessor(roster map[string]*FoldedMember) *FoldedMember {
 	return best
 }
 
-func applyMemberPromoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyMemberPromoted(state *FoldedState, ev GroupEvent) bool {
+	actor, _, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
-	target, ok := state.Roster[ev.TargetKeyID]
+	target, _, ok := rosterLookup(state, ev.TargetKeyID)
 	if !ok || target.Role != RoleMember {
 		return false
 	}
@@ -431,12 +491,12 @@ func applyMemberPromoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	return true
 }
 
-func applyAdminDemoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyAdminDemoted(state *FoldedState, ev GroupEvent) bool {
+	actor, _, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok || actor.Role != RoleOwner {
 		return false
 	}
-	target, ok := state.Roster[ev.TargetKeyID]
+	target, _, ok := rosterLookup(state, ev.TargetKeyID)
 	if !ok || target.Role != RoleAdmin {
 		return false
 	}
@@ -444,8 +504,8 @@ func applyAdminDemoted(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	return true
 }
 
-func applyAdminSteppedDown(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyAdminSteppedDown(state *FoldedState, ev GroupEvent) bool {
+	actor, _, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok || actor.Role != RoleAdmin {
 		return false
 	}
@@ -456,21 +516,20 @@ func applyAdminSteppedDown(state *FoldedState, ev sqlcgen.GroupEvent) bool {
 	return true
 }
 
-func applyGroupRenamed(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyGroupRenamed(state *FoldedState, ev GroupEvent) bool {
+	actor, _, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
-	name := nameutil.Sanitize(ev.GroupName)
-	if name == "" || utf8.RuneCountInString(name) > MaxGroupNameLen || state.Name == name {
+	if len(ev.EncryptedName) == 0 || bytes.Equal(state.EncryptedName, ev.EncryptedName) {
 		return false
 	}
-	state.Name = name
+	state.EncryptedName = slices.Clone(ev.EncryptedName)
 	return true
 }
 
-func applyInviteRevoked(state *FoldedState, ev sqlcgen.GroupEvent) bool {
-	actor, ok := state.Roster[ev.ActorKeyID]
+func applyInviteRevoked(state *FoldedState, ev GroupEvent) bool {
+	actor, _, ok := rosterLookup(state, ev.ActorKeyID)
 	if !ok || !isAdminOrOwner(actor.Role) {
 		return false
 	}
@@ -502,8 +561,4 @@ func countAdminsOrOwners(roster map[string]*FoldedMember) int {
 		}
 	}
 	return n
-}
-
-func validateGroupName(raw string) (string, error) {
-	return nameutil.ValidateRequired(raw, "group name")
 }

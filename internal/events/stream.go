@@ -69,6 +69,8 @@ func (s *Service) SubscribeEvents(
 	// Subscribe before reading bounds so no events committed concurrently are missed.
 	notifyCh, unsubscribe := s.broker.Subscribe()
 	defer unsubscribe()
+	ephemeralCh, unsubEphemeral := s.broker.SubscribeEphemeral()
+	defer unsubEphemeral()
 
 	// Subscribe to session changes before SendHeaders so a revocation right
 	// after open is never missed.
@@ -157,6 +159,22 @@ func (s *Service) SubscribeEvents(
 				return nil
 			case <-notifyCh:
 				break wait
+			case ev := <-ephemeralCh:
+				if sessionChangeCh != nil {
+					select {
+					case <-sessionChangeCh:
+						if err := check(ctx); err != nil {
+							return nilIfCanceled(ctx, err)
+						}
+					default:
+					}
+				}
+				if sendErr := stream.Send(ev); sendErr != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					return sendErr
+				}
 			case <-sessionChangeCh:
 				if err := check(ctx); err != nil {
 					return nilIfCanceled(ctx, err)
@@ -211,7 +229,7 @@ func (s *Service) drainEvents(
 		}
 
 		for _, row := range rows {
-			ev, decodeErr := Decode(row.ID, row.Payload)
+			ev, decodeErr := DecodeRow(s.store, row)
 			if decodeErr != nil {
 				return cursor, connect.NewError(connect.CodeInternal, decodeErr.Error()).WithCause(decodeErr)
 			}

@@ -8,9 +8,11 @@ import { GetAuthStatusResponseSchema } from "./gen/wicket/v1/auth_pb";
 import {
   ContactSchema,
   ConversationSchema,
+  GetKeyVaultResponseSchema,
   ListConversationsResponseSchema,
   type SubscribeEventsResponse,
 } from "./gen/wicket/v1/client_pb";
+import { createMemoryKeyCache } from "./lib/e2ee/storage";
 import { createMockClients, renderApp } from "./test/mockClients";
 
 function BrokenRoute(): never {
@@ -229,5 +231,49 @@ describe("WicketApp handleUnauthenticated", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Bob")).not.toBeInTheDocument();
     expect(getStreamCount()).toBe(1);
+  });
+
+  it("shows a Sign out button on the E2EE setup error screen and signs out", async () => {
+    const user = userEvent.setup();
+    const { clients, client, auth } = createMockClients();
+    client.getKeyVault.mockResolvedValue(
+      create(GetKeyVaultResponseSchema, { exists: false }),
+    );
+    client.putKeyVault.mockRejectedValue(
+      new ConnectError("vault write failed", Code.Internal),
+    );
+    auth.getAuthStatus
+      .mockResolvedValueOnce(
+        create(GetAuthStatusResponseSchema, {
+          needsSetup: false,
+          recoveryAvailable: false,
+          authenticated: true,
+        }),
+      )
+      .mockResolvedValue(
+        create(GetAuthStatusResponseSchema, {
+          needsSetup: false,
+          recoveryAvailable: false,
+          authenticated: false,
+        }),
+      );
+
+    renderApp(clients, "/chats", undefined, {
+      keyCache: createMemoryKeyCache(),
+    });
+
+    expect(await screen.findByText(/vault write failed/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Try again" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+
+    await waitFor(() => {
+      expect(auth.logout).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Sign in to Wicket" }),
+    ).toBeInTheDocument();
   });
 });

@@ -1,6 +1,7 @@
 package group_test
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"net/http"
@@ -36,8 +37,11 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 	bobCharlieID := linkContacts(t, bob, charlie)
 
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       groupName,
-		ContactIds: []string{aliceBobID},
+		EncryptedName: testEncName(groupName),
+		ContactIds:    []string{aliceBobID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: aliceBobID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -46,7 +50,7 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 
 	// Bob accepts Alice's invite.
 	var bobInviteID string
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -62,7 +66,7 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 		t.Fatalf("Bob RespondGroupInvite: %v", err)
 	}
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -77,21 +81,22 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 		t.Fatalf("Alice PromoteGroupMember(Bob): %v", err)
 	}
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		conv, convErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
 		return convErr == nil && conv.OwnRole == group.RoleAdmin
 	}, "Bob to become group admin")
 
 	// Bob invites Charlie.
 	if _, err = bob.groupSvc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
-		ConversationId: groupID,
-		ContactId:      bobCharlieID,
+		ConversationId:       groupID,
+		ContactId:            bobCharlieID,
+		EncryptedMetadataKey: testMetaKey(),
 	}); err != nil {
 		t.Fatalf("Bob InviteToGroup(Charlie): %v", err)
 	}
 
 	var charlieInviteID string
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := charlie.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -107,9 +112,11 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 		t.Fatalf("Charlie RespondGroupInvite: %v", err)
 	}
 
-	// Wait for Alice and Charlie to see all 3 members and verify each other's keys.
-	waitFor(t, 5*time.Second, func() bool {
-		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	// Wait for Alice and Charlie to verify each other's keys and for all three
+	// nodes to drain their control_outbox queues so setup events do not race
+	// subsequent assertions.
+	waitFor(t, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 		if pErr != nil {
 			return false
 		}
@@ -117,13 +124,22 @@ func setupThreePeerSharedGroup(t *testing.T, router *meshRouter, groupName strin
 		if k1Err != nil || len(k1) == 0 {
 			return false
 		}
-		p2, p2Err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+		p2, p2Err := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 		if p2Err != nil {
 			return false
 		}
 		k2, k2Err := charlie.store.Reader().ListPeerKeysByPeerID(t.Context(), p2.ID)
-		return k2Err == nil && len(k2) > 0
-	}, "Alice and Charlie to verify each other's keys via group membership")
+		if k2Err != nil || len(k2) == 0 {
+			return false
+		}
+		for _, n := range []*testNode{alice, bob, charlie} {
+			cnt, cntErr := n.store.Reader().CountControlOutbox(t.Context())
+			if cntErr != nil || cnt != 0 {
+				return false
+			}
+		}
+		return true
+	}, "Alice and Charlie to verify each other's keys and drain control_outbox")
 
 	return alice, bob, charlie, groupID
 }
@@ -134,7 +150,7 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 	router := newMeshRouter()
 	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Design")
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie peer: %v", err)
 	}
@@ -172,7 +188,7 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 
 	// Charlie receives RequestDirectMessage and sees it in ListDMRequests.
 	var incoming *wicketv1.DMRequest
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		listResp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 		if listErr != nil || len(listResp.GetRequests()) == 0 {
 			return false
@@ -187,8 +203,8 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 	if incoming.GetDirection() != "incoming" || incoming.GetStatus() != group.DMRequestStatusPending {
 		t.Fatalf("unexpected incoming request: %+v", incoming)
 	}
-	if len(incoming.GetSharedGroupNames()) != 1 || incoming.GetSharedGroupNames()[0] != "Design" {
-		t.Fatalf("shared_group_names = %v, want [Design]", incoming.GetSharedGroupNames())
+	if len(incoming.GetSharedGroupIds()) != 1 || incoming.GetSharedGroupIds()[0] != groupID {
+		t.Fatalf("shared_group_ids = %v, want [%s]", incoming.GetSharedGroupIds(), groupID)
 	}
 	if !hasEventType(t, charlie.store, events.TypeDMRequestReceived) {
 		t.Fatalf("expected dm_request_received event on Charlie")
@@ -213,8 +229,8 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 	}
 
 	// Alice receives RespondDirectMessage and promotes Charlie to contact + DM conversation.
-	waitFor(t, 5*time.Second, func() bool {
-		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	waitFor(t, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 		return pErr == nil && p.IsContact == 1
 	}, "Alice to promote Charlie to contact")
 
@@ -222,7 +238,7 @@ func TestDMRequestEndToEndAccept(t *testing.T) {
 	if err != nil || aliceDM.Kind != "dm" {
 		t.Fatalf("expected DM conversation on Alice for Charlie, err=%v", err)
 	}
-	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 	if err != nil || charlieAlicePeer.IsContact != 1 {
 		t.Fatalf("expected Alice to be contact on Charlie, err=%v", err)
 	}
@@ -241,7 +257,7 @@ func TestDMRequestSharedGroupEnforcement(t *testing.T) {
 	router := newMeshRouter()
 	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Engineering")
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
@@ -291,7 +307,7 @@ func TestDMRequestSharedGroupEnforcement(t *testing.T) {
 		t.Fatalf("Charlie LeaveGroup: %v", err)
 	}
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -342,11 +358,11 @@ func TestDMRequestSimultaneousMutualAutoAccept(t *testing.T) {
 	inner.handlers[charlie.baseURL] = wrapHandler(inner.handlers[charlie.baseURL])
 	inner.mu.Unlock()
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
-	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 	if err != nil {
 		t.Fatalf("Charlie lookup Alice: %v", err)
 	}
@@ -372,9 +388,9 @@ func TestDMRequestSimultaneousMutualAutoAccept(t *testing.T) {
 	alice.controlOutbox.Wake()
 	charlie.controlOutbox.Wake()
 
-	waitFor(t, 5*time.Second, func() bool {
-		pA, errA := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
-		pC, errC := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	waitFor(t, func() bool {
+		pA, errA := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
+		pC, errC := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 		if errA != nil || errC != nil {
 			return false
 		}
@@ -415,7 +431,7 @@ func TestDMRequestSilentDeclineBlocksRepeat(t *testing.T) {
 	})
 	router.mu.Unlock()
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
@@ -429,7 +445,7 @@ func TestDMRequestSilentDeclineBlocksRepeat(t *testing.T) {
 	}
 	reqID := sendResp.GetRequest().GetRequestId()
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 		return listErr == nil && len(resp.GetRequests()) == 1
 	}, "Charlie to receive DM request")
@@ -526,13 +542,24 @@ func TestLocalContactDisplayNameNeverOverwritten(t *testing.T) {
 
 	// Override Bob's local contact display_name on Alice.
 	const customName = "Bob (Local Custom Name)"
+	bobURLCt, bobURLNonce, bobURLIdx, encErr := alice.store.EncryptPeerBaseURL(bob.baseURL)
+	if encErr != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", encErr)
+	}
+	bobNameCt, bobNameNonce, encErr := alice.store.EncryptPeerDisplayName(bobURLIdx, customName)
+	if encErr != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", encErr)
+	}
 	if _, err := alice.store.Writer().UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-		PublicID:        "contact-Bob",
-		BaseUrl:         bob.baseURL,
-		DisplayName:     customName,
-		SupportedSuites: bob.key.SuiteID,
-		CreatedAt:       time.Now().UnixMilli(),
-		UpdatedAt:       time.Now().UnixMilli(),
+		PublicID:              "contact-Bob",
+		BaseUrlCiphertext:     bobURLCt,
+		BaseUrlNonce:          bobURLNonce,
+		BaseUrlBlindIndex:     bobURLIdx,
+		DisplayNameCiphertext: bobNameCt,
+		DisplayNameNonce:      bobNameNonce,
+		SupportedSuites:       bob.key.SuiteID,
+		CreatedAt:             time.Now().UnixMilli(),
+		UpdatedAt:             time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("set custom local contact name: %v", err)
 	}
@@ -563,21 +590,25 @@ func TestLocalContactDisplayNameNeverOverwritten(t *testing.T) {
 	// Also verify a group event/rename fold does not overwrite Bob's contact display_name.
 	if _, err = bob.groupSvc.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: groupID,
-		Name:           "Ops Renamed",
+		EncryptedName:  testEncName("Ops Renamed"),
 	}); err != nil {
 		t.Fatalf("Bob RenameGroup: %v", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, cErr := alice.store.Reader().GetConversationByPublicID(t.Context(), groupID)
-		return cErr == nil && c.Name == "Ops Renamed"
+		return cErr == nil && bytes.Equal(c.EncryptedName, testEncName("Ops Renamed"))
 	}, "Alice to fold group rename")
 
-	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.baseURL)
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Bob: %v", err)
 	}
-	if bobPeer.DisplayName != customName {
-		t.Fatalf("local contact display_name = %q, want %q", bobPeer.DisplayName, customName)
+	bobName, decErr := alice.store.DecryptPeerDisplayName(bobPeer.BaseUrlBlindIndex, bobPeer.DisplayNameCiphertext, bobPeer.DisplayNameNonce)
+	if decErr != nil {
+		t.Fatalf("DecryptPeerDisplayName: %v", decErr)
+	}
+	if bobName != customName {
+		t.Fatalf("local contact display_name = %q, want %q", bobName, customName)
 	}
 }
 
@@ -587,7 +618,7 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 	router := newMeshRouter()
 	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Core")
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
@@ -601,7 +632,7 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 	}
 	reqID := sendResp.GetRequest().GetRequestId()
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 		return listErr == nil && len(resp.GetRequests()) == 1
 	}, "Charlie to receive DM request")
@@ -613,8 +644,8 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 		t.Fatalf("Charlie RespondDMRequest: %v", err)
 	}
 
-	waitFor(t, 5*time.Second, func() bool {
-		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	waitFor(t, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 		return pErr == nil && p.IsContact == 1
 	}, "Alice to promote Charlie to contact")
 
@@ -624,7 +655,7 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 	}); err != nil {
 		t.Fatalf("Alice RemoveContact(Charlie): %v", err)
 	}
-	downgraded, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	downgraded, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil || downgraded.IsContact != 0 {
 		t.Fatalf("expected Charlie to be downgraded to is_contact=0 on Alice, got %+v (err=%v)", downgraded, err)
 	}
@@ -651,7 +682,7 @@ func TestRespondDirectMessageReplayAfterRemoveContactDoesNotRepromote(t *testing
 		t.Fatalf("RespondDirectMessage replay should return OK no-op, got: %v", err)
 	}
 
-	afterReplay, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	afterReplay, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice reload Charlie: %v", err)
 	}
@@ -692,7 +723,7 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	nowMs := time.Now().UnixMilli()
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          "grp-stage1",
-		GroupName:        "Stage1 Group",
+		EncryptedName:    testEncName("Stage1 Group"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          alice.key.SuiteID,
 		SignerKeyId:      alice.key.KeyID,
@@ -708,24 +739,39 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proto.Marshal(snap): %v", err)
 	}
+	snapCt, snapNonce, err := alice.store.EncryptConversationBaseSnapshot("grp-stage1", snapBytes)
+	if err != nil {
+		t.Fatalf("EncryptConversationBaseSnapshot(Alice): %v", err)
+	}
 	conv, err := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-		PublicID:     "grp-stage1",
-		Name:         "Stage1 Group",
-		OwnRole:      group.RoleAdmin,
-		BaseSnapshot: snapBytes,
-		CreatedAt:    nowMs,
-		UpdatedAt:    nowMs,
+		PublicID:               "grp-stage1",
+		OwnRole:                group.RoleAdmin,
+		BaseSnapshotCiphertext: snapCt,
+		BaseSnapshotNonce:      snapNonce,
+		CreatedAt:              nowMs,
+		UpdatedAt:              nowMs,
 	})
 	if err != nil {
 		t.Fatalf("InsertGroupConversation: %v", err)
 	}
+	pendingBobURLCt, pendingBobURLNonce, pendingBobURLIdx, err := alice.store.EncryptPendingPeerBaseURL(conv.ID, bob.key.KeyID, bob.baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerBaseURL(Bob): %v", err)
+	}
+	pendingBobNameCt, pendingBobNameNonce, err := alice.store.EncryptPendingPeerDisplayName(conv.ID, bob.key.KeyID, bob.displayName)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerDisplayName(Bob): %v", err)
+	}
 	if _, err = alice.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  bob.key.KeyID,
-		BaseUrl:        bob.baseURL,
-		DisplayName:    bob.displayName,
-		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
-		CreatedAt:      nowMs,
+		ConversationID:        conv.ID,
+		ExpectedKeyID:         bob.key.KeyID,
+		BaseUrlCiphertext:     pendingBobURLCt,
+		BaseUrlNonce:          pendingBobURLNonce,
+		BaseUrlBlindIndex:     pendingBobURLIdx,
+		DisplayNameCiphertext: pendingBobNameCt,
+		DisplayNameNonce:      pendingBobNameNonce,
+		NextAttemptAt:         nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:             nowMs,
 	}); err != nil {
 		t.Fatalf("UpsertGroupPendingPeer(Bob): %v", err)
 	}
@@ -751,7 +797,7 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	if _, err = alice.groupSvc.RequestDirectMessage(t.Context(), reqEnv); err != nil {
 		t.Fatalf("RequestDirectMessage from pending peer should promote on demand, got: %v", err)
 	}
-	if _, err = alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.baseURL); err != nil {
+	if _, err = alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.baseURL)); err != nil {
 		t.Fatalf("expected Bob to be promoted into peers on Alice, err=%v", err)
 	}
 	if _, err = alice.store.Reader().GetGroupPendingPeer(t.Context(), sqlcgen.GetGroupPendingPeerParams{
@@ -764,24 +810,39 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	// Now test RespondDirectMessage on-demand promotion: insert Alice on Bob as a
 	// pending group peer; RespondDirectMessage must promote Alice on-demand before
 	// checking the DM request (returning NotFound rather than Unauthenticated).
+	bobSnapCt, bobSnapNonce, err := bob.store.EncryptConversationBaseSnapshot("grp-stage1", snapBytes)
+	if err != nil {
+		t.Fatalf("EncryptConversationBaseSnapshot(Bob): %v", err)
+	}
 	bobConv, err := bob.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-		PublicID:     "grp-stage1",
-		Name:         "Stage1 Group",
-		OwnRole:      group.RoleMember,
-		BaseSnapshot: snapBytes,
-		CreatedAt:    nowMs,
-		UpdatedAt:    nowMs,
+		PublicID:               "grp-stage1",
+		OwnRole:                group.RoleMember,
+		BaseSnapshotCiphertext: bobSnapCt,
+		BaseSnapshotNonce:      bobSnapNonce,
+		CreatedAt:              nowMs,
+		UpdatedAt:              nowMs,
 	})
 	if err != nil {
 		t.Fatalf("InsertGroupConversation(Bob): %v", err)
 	}
+	pendingAliceURLCt, pendingAliceURLNonce, pendingAliceURLIdx, err := bob.store.EncryptPendingPeerBaseURL(bobConv.ID, alice.key.KeyID, alice.baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerBaseURL(Alice): %v", err)
+	}
+	pendingAliceNameCt, pendingAliceNameNonce, err := bob.store.EncryptPendingPeerDisplayName(bobConv.ID, alice.key.KeyID, alice.displayName)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerDisplayName(Alice): %v", err)
+	}
 	if _, err = bob.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: bobConv.ID,
-		ExpectedKeyID:  alice.key.KeyID,
-		BaseUrl:        alice.baseURL,
-		DisplayName:    alice.displayName,
-		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
-		CreatedAt:      nowMs,
+		ConversationID:        bobConv.ID,
+		ExpectedKeyID:         alice.key.KeyID,
+		BaseUrlCiphertext:     pendingAliceURLCt,
+		BaseUrlNonce:          pendingAliceURLNonce,
+		BaseUrlBlindIndex:     pendingAliceURLIdx,
+		DisplayNameCiphertext: pendingAliceNameCt,
+		DisplayNameNonce:      pendingAliceNameNonce,
+		NextAttemptAt:         nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:             nowMs,
 	}); err != nil {
 		t.Fatalf("UpsertGroupPendingPeer(Alice): %v", err)
 	}
@@ -805,7 +866,7 @@ func TestDMRequestUnknownAndStage1KeyVerification(t *testing.T) {
 	if _, err = bob.groupSvc.RespondDirectMessage(t.Context(), respEnv); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("RespondDirectMessage from pending peer code = %v, want NotFound (err=%v)", connect.CodeOf(err), err)
 	}
-	if _, err = bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL); err != nil {
+	if _, err = bob.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), bob.store.PeerBaseURLBlindIndex(alice.baseURL)); err != nil {
 		t.Fatalf("expected Alice to be promoted into peers on Bob, err=%v", err)
 	}
 }
@@ -818,13 +879,24 @@ func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
 	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
 
 	nowMs := time.Now().UnixMilli()
+	bobURLCt, bobURLNonce, bobURLIdx, err := alice.store.EncryptPeerBaseURL(bob.baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	bobNameCt, bobNameNonce, err := alice.store.EncryptPeerDisplayName(bobURLIdx, bob.displayName)
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	bobPeer, err := alice.store.Writer().InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
-		PublicID:        "peer-bob",
-		BaseUrl:         bob.baseURL,
-		DisplayName:     bob.displayName,
-		SupportedSuites: bob.key.SuiteID,
-		CreatedAt:       nowMs,
-		UpdatedAt:       nowMs,
+		PublicID:              "peer-bob",
+		BaseUrlCiphertext:     bobURLCt,
+		BaseUrlNonce:          bobURLNonce,
+		BaseUrlBlindIndex:     bobURLIdx,
+		DisplayNameCiphertext: bobNameCt,
+		DisplayNameNonce:      bobNameNonce,
+		SupportedSuites:       bob.key.SuiteID,
+		CreatedAt:             nowMs,
+		UpdatedAt:             nowMs,
 	})
 	if err != nil {
 		t.Fatalf("InsertVerifiedGroupPeer: %v", err)
@@ -846,7 +918,6 @@ func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
 		}
 		conv, insErr := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:  g.id,
-			Name:      g.name,
 			OwnRole:   group.RoleMember,
 			LeftAt:    leftAt,
 			CreatedAt: nowMs,
@@ -884,10 +955,10 @@ func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
 	if len(listResp.GetRequests()) != 1 {
 		t.Fatalf("got %d requests, want 1", len(listResp.GetRequests()))
 	}
-	wantNames := []string{"Alpha", "Zeta"}
-	gotNames := listResp.GetRequests()[0].GetSharedGroupNames()
-	if !slices.Equal(gotNames, wantNames) {
-		t.Fatalf("shared_group_names = %v, want %v", gotNames, wantNames)
+	wantIDs := []string{"grp-zeta", "grp-alpha"}
+	gotIDs := listResp.GetRequests()[0].GetSharedGroupIds()
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("shared_group_ids = %v, want %v", gotIDs, wantIDs)
 	}
 }
 
@@ -911,7 +982,7 @@ func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
 	})
 	router.mu.Unlock()
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
@@ -926,7 +997,7 @@ func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
 	firstReqID := firstResp.GetRequest().GetRequestId()
 
 	// Wait for control_outbox permanent failure callback to transition the outgoing request to declined.
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		row, getErr := alice.store.Reader().GetDMRequestByRequestID(t.Context(), firstReqID)
 		return getErr == nil && row.Status == group.DMRequestStatusDeclined
 	}, "permanent failure to transition outgoing DM request to declined")
@@ -948,7 +1019,7 @@ func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
 		t.Fatalf("expected new request_id after permanent failure, got same %q", secondReqID)
 	}
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 		return listErr == nil && len(resp.GetRequests()) == 1 && resp.GetRequests()[0].GetRequestId() == secondReqID
 	}, "Charlie to receive retried DM request")
@@ -960,11 +1031,11 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	router := newMeshRouter()
 	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "MutualAfterDecline")
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice lookup Charlie: %v", err)
 	}
-	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 	if err != nil {
 		t.Fatalf("Charlie lookup Alice: %v", err)
 	}
@@ -979,7 +1050,7 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	}
 	firstReqID := firstResp.GetRequest().GetRequestId()
 
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := charlie.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
 		return listErr == nil && len(resp.GetRequests()) == 1
 	}, "Charlie to receive Alice's first DM request")
@@ -1052,7 +1123,7 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	charlie.controlOutbox.Wake()
 
 	// Assert Charlie auto-accepted: Alice is promoted to contact and Charlie's outgoing request is accepted.
-	charlieAliceAfter, err := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	charlieAliceAfter, err := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 	if err != nil || charlieAliceAfter.IsContact != 1 {
 		t.Fatalf("expected Charlie to auto-accept and promote Alice to is_contact=1, got %+v (err=%v)", charlieAliceAfter, err)
 	}
@@ -1062,8 +1133,8 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 	}
 
 	// And Alice receives the RespondDirectMessage(firstReqID, accepted=true) and promotes Charlie.
-	waitFor(t, 5*time.Second, func() bool {
-		p, pErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	waitFor(t, func() bool {
+		p, pErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 		return pErr == nil && p.IsContact == 1
 	}, "Alice to promote Charlie after mutual auto-accept")
 }

@@ -29,31 +29,41 @@ func (q *Queries) GetEventBounds(ctx context.Context) (GetEventBoundsRow, error)
 }
 
 const insertEvent = `-- name: InsertEvent :one
-INSERT INTO events (event_type, payload, created_at)
-VALUES (?, ?, ?)
-RETURNING id, event_type, payload, created_at
+INSERT INTO events (event_uid, event_type, payload_ciphertext, payload_nonce, created_at)
+VALUES (?, ?, ?, ?, ?)
+RETURNING id, event_uid, event_type, payload_ciphertext, payload_nonce, created_at
 `
 
 type InsertEventParams struct {
-	EventType string
-	Payload   []byte
-	CreatedAt int64
+	EventUid          string
+	EventType         string
+	PayloadCiphertext []byte
+	PayloadNonce      []byte
+	CreatedAt         int64
 }
 
 func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (Event, error) {
-	row := q.db.QueryRowContext(ctx, insertEvent, arg.EventType, arg.Payload, arg.CreatedAt)
+	row := q.db.QueryRowContext(ctx, insertEvent,
+		arg.EventUid,
+		arg.EventType,
+		arg.PayloadCiphertext,
+		arg.PayloadNonce,
+		arg.CreatedAt,
+	)
 	var i Event
 	err := row.Scan(
 		&i.ID,
+		&i.EventUid,
 		&i.EventType,
-		&i.Payload,
+		&i.PayloadCiphertext,
+		&i.PayloadNonce,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
 const listEventsAfter = `-- name: ListEventsAfter :many
-SELECT id, event_type, payload, created_at
+SELECT id, event_uid, event_type, payload_ciphertext, payload_nonce, created_at
 FROM events
 WHERE id > ?
 ORDER BY id ASC
@@ -76,8 +86,10 @@ func (q *Queries) ListEventsAfter(ctx context.Context, arg ListEventsAfterParams
 		var i Event
 		if err := rows.Scan(
 			&i.ID,
+			&i.EventUid,
 			&i.EventType,
-			&i.Payload,
+			&i.PayloadCiphertext,
+			&i.PayloadNonce,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err

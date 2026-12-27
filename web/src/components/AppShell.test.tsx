@@ -15,11 +15,18 @@ import {
   MessageStatus,
 } from "../gen/wicket/v1/client_pb";
 import { ApiProvider, type WicketClients } from "../lib/api";
+import { createMemoryKeyCache } from "../lib/e2ee";
+import { E2EEProvider } from "../lib/e2ee/context";
 import {
   type EventStreamStatus,
   EventStreamStatusContext,
 } from "../lib/events";
-import { createMockClients, renderApp } from "../test/mockClients";
+import {
+  createMockClients,
+  encryptTestVaultBody,
+  renderApp,
+  TEST_MASTER_KEY,
+} from "../test/mockClients";
 import { AppShell } from "./AppShell";
 
 function renderShell(
@@ -35,11 +42,15 @@ function renderShell(
   return render(
     <ApiProvider clients={clients}>
       <QueryClientProvider client={queryClient}>
-        <EventStreamStatusContext value={streamStatus}>
-          <MemoryRouter initialEntries={[initialEntry]}>
-            <AppShell>{children}</AppShell>
-          </MemoryRouter>
-        </EventStreamStatusContext>
+        <E2EEProvider
+          options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+        >
+          <EventStreamStatusContext value={streamStatus}>
+            <MemoryRouter initialEntries={[initialEntry]}>
+              <AppShell>{children}</AppShell>
+            </MemoryRouter>
+          </EventStreamStatusContext>
+        </E2EEProvider>
       </QueryClientProvider>
     </ApiProvider>,
   );
@@ -73,6 +84,11 @@ describe("AppShell", () => {
         keyId: "key-fp-1",
       }),
     );
+    const vault = await encryptTestVaultBody(
+      "conv-maya",
+      "msg-1",
+      "Here is the route file.",
+    );
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
         conversations: [
@@ -89,7 +105,7 @@ describe("AppShell", () => {
               id: "msg-1",
               conversationId: "conv-maya",
               direction: MessageDirection.INCOMING,
-              body: "Here is the route file.",
+              ...vault,
               status: MessageStatus.RECEIVED,
               createdAtUnixMs: 1700000300000n,
             }),
@@ -159,15 +175,19 @@ describe("AppShell", () => {
     const { unmount } = render(
       <ApiProvider clients={clients}>
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/contacts"]}>
-            <AppShell>
-              <Routes>
-                <Route path="/chats" element={<h1>Chats home</h1>} />
-                <Route path="/contacts" element={<h1>Contacts view</h1>} />
-                <Route path="/settings" element={<h1>Settings view</h1>} />
-              </Routes>
-            </AppShell>
-          </MemoryRouter>
+          <E2EEProvider
+            options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+          >
+            <MemoryRouter initialEntries={["/contacts"]}>
+              <AppShell>
+                <Routes>
+                  <Route path="/chats" element={<h1>Chats home</h1>} />
+                  <Route path="/contacts" element={<h1>Contacts view</h1>} />
+                  <Route path="/settings" element={<h1>Settings view</h1>} />
+                </Routes>
+              </AppShell>
+            </MemoryRouter>
+          </E2EEProvider>
         </QueryClientProvider>
       </ApiProvider>,
     );
@@ -189,14 +209,18 @@ describe("AppShell", () => {
     render(
       <ApiProvider clients={clients}>
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/settings"]}>
-            <AppShell>
-              <Routes>
-                <Route path="/chats" element={<h1>Chats home</h1>} />
-                <Route path="/settings" element={<h1>Settings view</h1>} />
-              </Routes>
-            </AppShell>
-          </MemoryRouter>
+          <E2EEProvider
+            options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+          >
+            <MemoryRouter initialEntries={["/settings"]}>
+              <AppShell>
+                <Routes>
+                  <Route path="/chats" element={<h1>Chats home</h1>} />
+                  <Route path="/settings" element={<h1>Settings view</h1>} />
+                </Routes>
+              </AppShell>
+            </MemoryRouter>
+          </E2EEProvider>
         </QueryClientProvider>
       </ApiProvider>,
     );

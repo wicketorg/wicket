@@ -22,8 +22,12 @@ import (
 
 	"golang.org/x/crypto/acme/autocert"
 
+	"github.com/wicketorg/wicket/internal/atrest"
 	"github.com/wicketorg/wicket/internal/auth"
+	"github.com/wicketorg/wicket/internal/e2eeserver"
+	"github.com/wicketorg/wicket/internal/peer"
 	"github.com/wicketorg/wicket/internal/peerclient"
+	"github.com/wicketorg/wicket/internal/peercrypto"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/version"
 )
@@ -64,9 +68,10 @@ type CLIOptions struct {
 	OnReady         func(addr string)
 }
 
-// RunCLI executes the Wicket CLI (`serve` by default, `recover`, `healthcheck`, or `version`).
+// RunCLI executes the Wicket CLI (`serve` by default, `recover`, `keygen`,
+// `rotate-kek`, `rotate-key`, `healthcheck`, or `version`).
 // Wicket uses Go stdlib flag plus a WICKET_* env helper rather than cobra/viper
-// because four subcommands and eight flags need no config file or heavy
+// because seven subcommands and ten flags need no config file or heavy
 // dependency tree.
 func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 	if opts.Getenv == nil {
@@ -98,12 +103,18 @@ func RunCLI(ctx context.Context, args []string, opts CLIOptions) error {
 		return runServe(ctx, args[1:], opts)
 	case "recover":
 		return runRecover(ctx, args[1:], opts)
+	case "keygen":
+		return runKeygen(args[1:], opts)
+	case "rotate-kek":
+		return runRotateKEK(ctx, args[1:], opts)
+	case "rotate-key":
+		return runRotateKey(ctx, args[1:], opts)
 	case "healthcheck":
 		return runHealthcheck(ctx, args[1:], opts)
 	case "version":
 		return runVersion(args[1:], opts)
 	default:
-		return fmt.Errorf("unknown subcommand %q (expected \"serve\", \"recover\", \"healthcheck\", or \"version\")", args[0])
+		return fmt.Errorf("unknown subcommand %q (expected \"serve\", \"recover\", \"keygen\", \"rotate-kek\", \"rotate-key\", \"healthcheck\", or \"version\")", args[0])
 	}
 }
 
@@ -252,14 +263,43 @@ func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
+func loadKEKForCLI(opts CLIOptions) ([]byte, error) {
+	kek, err := atrest.LoadKEKFromEnvOrFile(opts.Getenv)
+	if err != nil {
+		reason := "load_failed"
+		switch {
+		case errors.Is(err, atrest.ErrMissingKEK):
+			reason = "missing"
+		case errors.Is(err, atrest.ErrConflictingKEK):
+			reason = "conflicting"
+		case errors.Is(err, atrest.ErrInvalidKEK):
+			reason = "malformed"
+		}
+		opts.Logger.Error("kek_startup_error", "reason", reason)
+		return nil, err
+	}
+	return kek, nil
+}
+
 func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 	cfg, err := ParseServeConfig(args, opts.Getenv, opts.Stderr)
 	if err != nil {
 		return err
 	}
+	kek, err := loadKEKForCLI(opts)
+	if err != nil {
+		return err
+	}
+	prevKEK, err := atrest.LoadPreviousKEKFromEnvOrFile(opts.Getenv)
+	if err != nil {
+		opts.Logger.Error("kek_startup_error", "reason", "previous_load_failed")
+		return err
+	}
 
 	app, err := NewApp(ctx, AppConfig{
 		DataDir:           cfg.DataDir,
+		KEK:               kek,
+		PreviousKEK:       prevKEK,
 		PublicURL:         cfg.PublicURL,
 		AllowPrivatePeers: cfg.AllowPrivatePeers,
 		SetupToken:        cfg.SetupToken,
@@ -508,7 +548,12 @@ func runRecover(ctx context.Context, args []string, opts CLIOptions) error {
 		return fmt.Errorf("stat database: %w", err)
 	}
 
-	st, err := store.Open(ctx, dbPath)
+	kek, err := loadKEKForCLI(opts)
+	if err != nil {
+		return err
+	}
+
+	st, err := store.Open(ctx, dbPath, store.WithKEK(kek), store.WithLogger(opts.Logger))
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -523,6 +568,107 @@ func runRecover(ctx context.Context, args []string, opts CLIOptions) error {
 
 	_, _ = fmt.Fprintf(opts.Stdout, "Recovery token: %s\nExpires at:     %s\n", token, expiresAt.UTC().Format(time.RFC3339))
 	return nil
+}
+
+func runKeygen(args []string, opts CLIOptions) error {
+	fs := flag.NewFlagSet("wicket keygen", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(fs.Output(), "Usage:\n  wicket keygen\nPrints a fresh 64-character hex key encryption key (32 bytes).\n")
+	}
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	kekHex, err := atrest.GenerateKEKHex()
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(opts.Stdout, kekHex)
+	return err
+}
+
+func runRotateKEK(ctx context.Context, args []string, opts CLIOptions) error {
+	var dbPath, oldKeyFile, newKeyFile string
+	fs := flag.NewFlagSet("wicket rotate-kek", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+	fs.StringVar(&dbPath, "db", "", "path to wicket.db")
+	fs.StringVar(&oldKeyFile, "old-key-file", "", "path to file containing the current 64-hex-char KEK")
+	fs.StringVar(&newKeyFile, "new-key-file", "", "path to file containing the new 64-hex-char KEK")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	dbPath = strings.TrimSpace(dbPath)
+	oldKeyFile = strings.TrimSpace(oldKeyFile)
+	newKeyFile = strings.TrimSpace(newKeyFile)
+	if dbPath == "" || oldKeyFile == "" || newKeyFile == "" {
+		return errors.New("--db, --old-key-file, and --new-key-file are required")
+	}
+
+	oldKEK, err := atrest.LoadKEKFromFile(oldKeyFile)
+	if err != nil {
+		return fmt.Errorf("load --old-key-file: %w", err)
+	}
+	newKEK, err := atrest.LoadKEKFromFile(newKeyFile)
+	if err != nil {
+		return fmt.Errorf("load --new-key-file: %w", err)
+	}
+	if err = store.RotateKEK(ctx, dbPath, oldKEK, newKEK); err != nil {
+		return fmt.Errorf("rotate KEK: %w", err)
+	}
+	_, err = fmt.Fprintln(opts.Stdout, "KEK rotated successfully.")
+	return err
+}
+
+func runRotateKey(ctx context.Context, args []string, opts CLIOptions) error {
+	var dbPath string
+	fs := flag.NewFlagSet("wicket rotate-key", flag.ContinueOnError)
+	fs.SetOutput(opts.Stderr)
+	fs.StringVar(&dbPath, "db", "", "path to wicket.db")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	dbPath = strings.TrimSpace(dbPath)
+	if dbPath == "" {
+		return errors.New("--db is required")
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("database not found at %s", dbPath)
+		}
+		return fmt.Errorf("stat database: %w", err)
+	}
+
+	kek, err := loadKEKForCLI(opts)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(ctx, dbPath, store.WithKEK(kek), store.WithLogger(opts.Logger))
+	if err != nil {
+		return fmt.Errorf("open store: %w", err)
+	}
+	defer func() {
+		_ = st.Close()
+	}()
+
+	res, err := peer.RotateServerKey(ctx, st, peer.RotateServerKeyOptions{
+		ResignBinding: e2eeserver.ResignOwnerE2EEBindingFunc(peercrypto.DefaultRegistry()),
+		Logger:        opts.Logger,
+	})
+	if err != nil {
+		return fmt.Errorf("rotate server key: %w", err)
+	}
+	_, err = fmt.Fprintf(opts.Stdout, "Server key rotated: %s -> %s (queued %d peer notification(s))\n", res.OldKeyID, res.NewKeyID, res.NotifiedPeerCount)
+	return err
 }
 
 // runHealthcheck calls /healthz on the local listener. It takes the `serve`

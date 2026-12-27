@@ -30,10 +30,48 @@ import {
   SystemEventSchema,
 } from "../gen/wicket/v1/client_pb";
 import { ApiProvider } from "../lib/api";
+import { createMemoryKeyCache } from "../lib/e2ee";
+import { E2EEProvider } from "../lib/e2ee/context";
 import { formatTimestamp } from "../lib/errors";
 import { upsertMessageInCache } from "../lib/messages";
-import { createMockClients, renderApp } from "../test/mockClients";
+import {
+  createMockClients,
+  createTestPeerPreKeyBundle,
+  encryptTestContactNickname,
+  encryptTestGroupName,
+  encryptTestVaultBody,
+  renderApp,
+  seedTestGroupMetaState,
+  TEST_MASTER_KEY,
+} from "../test/mockClients";
 import { ChatPage } from "./ChatPage";
+
+async function vaultMsg(
+  id: string,
+  conversationId: string,
+  body: string,
+  extra: {
+    direction?: MessageDirection;
+    status?: MessageStatus;
+    errorMessage?: string;
+    createdAtUnixMs?: bigint;
+    senderPeerId?: string;
+    senderDisplayName?: string;
+    senderBaseUrl?: string;
+    isSystem?: boolean;
+    deliveredCount?: number;
+    pendingCount?: number;
+    failedCount?: number;
+  } = {},
+) {
+  const vault = await encryptTestVaultBody(conversationId, id, body);
+  return create(MessageSchema, {
+    ...extra,
+    id,
+    conversationId,
+    ...vault,
+  });
+}
 
 function makeConversation(id = "conv-1", displayName = "Bob") {
   return create(ConversationSchema, {
@@ -60,50 +98,39 @@ describe("ChatPage", () => {
       }),
     );
 
+    const [m4, m3, m2, m1] = await Promise.all([
+      vaultMsg("msg-4", "conv-1", "Fourth message", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+        createdAtUnixMs: 1700000400000n,
+      }),
+      vaultMsg("msg-3", "conv-1", "Third message", {
+        direction: MessageDirection.INCOMING,
+        status: MessageStatus.RECEIVED,
+        createdAtUnixMs: 1700000300000n,
+      }),
+      vaultMsg("msg-2", "conv-1", "Second message", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+        createdAtUnixMs: 1700000200000n,
+      }),
+      vaultMsg("msg-1", "conv-1", "First message", {
+        direction: MessageDirection.INCOMING,
+        status: MessageStatus.RECEIVED,
+        createdAtUnixMs: 1700000100000n,
+      }),
+    ]);
+
     client.listMessages.mockImplementation(async (req) => {
       if (!req.beforeId) {
         return create(ListMessagesResponseSchema, {
-          messages: [
-            create(MessageSchema, {
-              id: "msg-4",
-              conversationId: "conv-1",
-              direction: MessageDirection.OUTGOING,
-              body: "Fourth message",
-              status: MessageStatus.SENT,
-              createdAtUnixMs: 1700000400000n,
-            }),
-            create(MessageSchema, {
-              id: "msg-3",
-              conversationId: "conv-1",
-              direction: MessageDirection.INCOMING,
-              body: "Third message",
-              status: MessageStatus.RECEIVED,
-              createdAtUnixMs: 1700000300000n,
-            }),
-          ],
+          messages: [m4, m3],
           hasMore: true,
         });
       }
       if (req.beforeId === "msg-3") {
         return create(ListMessagesResponseSchema, {
-          messages: [
-            create(MessageSchema, {
-              id: "msg-2",
-              conversationId: "conv-1",
-              direction: MessageDirection.OUTGOING,
-              body: "Second message",
-              status: MessageStatus.SENT,
-              createdAtUnixMs: 1700000200000n,
-            }),
-            create(MessageSchema, {
-              id: "msg-1",
-              conversationId: "conv-1",
-              direction: MessageDirection.INCOMING,
-              body: "First message",
-              status: MessageStatus.RECEIVED,
-              createdAtUnixMs: 1700000100000n,
-            }),
-          ],
+          messages: [m2, m1],
           hasMore: false,
         });
       }
@@ -148,6 +175,22 @@ describe("ChatPage", () => {
   it("sends a message on Enter, allows Shift+Enter newlines, and enforces the 64 KB UTF-8 cap", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
+    const bobBundle = await createTestPeerPreKeyBundle("bob-key-1");
+    client.fetchPeerPreKeyBundle.mockResolvedValue(bobBundle.response);
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-bob",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            keyId: bobBundle.serverKey.keyId,
+            publicKey: bobBundle.serverKey.publicKey,
+            suiteId: bobBundle.serverKey.suiteId,
+          }),
+        ],
+      }),
+    );
 
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
@@ -160,11 +203,12 @@ describe("ChatPage", () => {
     client.sendMessage.mockImplementation(async (req) =>
       create(SendMessageResponseSchema, {
         message: create(MessageSchema, {
-          id: "msg-sent-1",
+          id: req.messageId || "msg-sent-1",
           conversationId: req.conversationId ?? "conv-1",
           direction: MessageDirection.OUTGOING,
-          contentType: req.contentType ?? "text/plain",
-          body: req.body ?? "",
+          transitPayload: req.transitPayload,
+          vaultNonce: req.vaultNonce ?? new Uint8Array(0),
+          vaultCiphertext: req.vaultCiphertext ?? new Uint8Array(0),
           status: MessageStatus.PENDING,
           createdAtUnixMs: 1700000500000n,
         }),
@@ -174,6 +218,9 @@ describe("ChatPage", () => {
     renderApp(clients, "/chat/conv-1");
 
     const composer = await screen.findByRole("textbox", { name: /message/i });
+    await waitFor(() => {
+      expect(composer).toBeEnabled();
+    });
     const sendButton = screen.getByRole("button", { name: /^send$/i });
     expect(sendButton).toBeDisabled();
 
@@ -183,14 +230,17 @@ describe("ChatPage", () => {
     await user.keyboard("{Enter}");
 
     await waitFor(() => {
-      expect(client.sendMessage).toHaveBeenCalledWith({
-        conversationId: "conv-1",
-        contentType: "text/plain",
-        body: "Line one\nLine two",
-      });
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
     });
+    const sentReq = client.sendMessage.mock.calls[0]?.[0];
+    expect(sentReq?.conversationId).toBe("conv-1");
+    expect(sentReq?.messageId).toBeTruthy();
+    expect(sentReq?.transitPayload?.cipherSuite).toBe("pqxdh-dr-v1");
+    expect(sentReq?.vaultCiphertext?.byteLength).toBeGreaterThan(0);
 
-    expect(composer).toHaveValue("");
+    await waitFor(() => {
+      expect(composer).toHaveValue("");
+    });
     expect(await screen.findByText(/Line one/)).toBeInTheDocument();
     expect(screen.getByText("Pending")).toBeInTheDocument();
 
@@ -212,49 +262,39 @@ describe("ChatPage", () => {
         conversations: [makeConversation("conv-1", "Bob")],
       }),
     );
+    const [msgFailed, msgSent, msgPending, msgRetried] = await Promise.all([
+      vaultMsg("msg-failed", "conv-1", "Offline message", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.FAILED,
+        errorMessage: "Peer server is currently unavailable.",
+        createdAtUnixMs: 1700000300000n,
+      }),
+      vaultMsg("msg-sent", "conv-1", "Delivered message", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+        createdAtUnixMs: 1700000200000n,
+      }),
+      vaultMsg("msg-pending", "conv-1", "Queued message", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.PENDING,
+        createdAtUnixMs: 1700000100000n,
+      }),
+      vaultMsg("msg-failed", "conv-1", "Offline message", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.PENDING,
+        errorMessage: "",
+        createdAtUnixMs: 1700000300000n,
+      }),
+    ]);
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
-        messages: [
-          create(MessageSchema, {
-            id: "msg-failed",
-            conversationId: "conv-1",
-            direction: MessageDirection.OUTGOING,
-            body: "Offline message",
-            status: MessageStatus.FAILED,
-            errorMessage: "Peer server is currently unavailable.",
-            createdAtUnixMs: 1700000300000n,
-          }),
-          create(MessageSchema, {
-            id: "msg-sent",
-            conversationId: "conv-1",
-            direction: MessageDirection.OUTGOING,
-            body: "Delivered message",
-            status: MessageStatus.SENT,
-            createdAtUnixMs: 1700000200000n,
-          }),
-          create(MessageSchema, {
-            id: "msg-pending",
-            conversationId: "conv-1",
-            direction: MessageDirection.OUTGOING,
-            body: "Queued message",
-            status: MessageStatus.PENDING,
-            createdAtUnixMs: 1700000100000n,
-          }),
-        ],
+        messages: [msgFailed, msgSent, msgPending],
         hasMore: false,
       }),
     );
     client.retryMessage.mockResolvedValue(
       create(RetryMessageResponseSchema, {
-        message: create(MessageSchema, {
-          id: "msg-failed",
-          conversationId: "conv-1",
-          direction: MessageDirection.OUTGOING,
-          body: "Offline message",
-          status: MessageStatus.PENDING,
-          errorMessage: "",
-          createdAtUnixMs: 1700000300000n,
-        }),
+        message: msgRetried,
       }),
     );
 
@@ -294,20 +334,23 @@ describe("ChatPage", () => {
       }),
     );
 
+    const [latestMsg, earlierMsg] = await Promise.all([
+      vaultMsg("msg-2", "conv-1", "Latest message", {
+        direction: MessageDirection.INCOMING,
+        status: MessageStatus.RECEIVED,
+        createdAtUnixMs: 1700000200000n,
+      }),
+      vaultMsg("msg-1", "conv-1", "Earlier message", {
+        direction: MessageDirection.INCOMING,
+        status: MessageStatus.RECEIVED,
+        createdAtUnixMs: 1700000100000n,
+      }),
+    ]);
     let failSecondPage = true;
     client.listMessages.mockImplementation(async (req) => {
       if (!req.beforeId) {
         return create(ListMessagesResponseSchema, {
-          messages: [
-            create(MessageSchema, {
-              id: "msg-2",
-              conversationId: "conv-1",
-              direction: MessageDirection.INCOMING,
-              body: "Latest message",
-              status: MessageStatus.RECEIVED,
-              createdAtUnixMs: 1700000200000n,
-            }),
-          ],
+          messages: [latestMsg],
           hasMore: true,
         });
       }
@@ -315,16 +358,7 @@ describe("ChatPage", () => {
         throw new ConnectError("could not load page", Code.FailedPrecondition);
       }
       return create(ListMessagesResponseSchema, {
-        messages: [
-          create(MessageSchema, {
-            id: "msg-1",
-            conversationId: "conv-1",
-            direction: MessageDirection.INCOMING,
-            body: "Earlier message",
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000100000n,
-          }),
-        ],
+        messages: [earlierMsg],
         hasMore: false,
       });
     });
@@ -379,11 +413,8 @@ describe("ChatPage", () => {
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
         messages: [
-          create(MessageSchema, {
-            id: "msg-1",
-            conversationId: "conv-1",
+          await vaultMsg("msg-1", "conv-1", "Hello Bob", {
             direction: MessageDirection.INCOMING,
-            body: "Hello Bob",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000100000n,
           }),
@@ -404,6 +435,9 @@ describe("ChatPage", () => {
     expect(peerUrl).toHaveAttribute("translate", "no");
 
     const composer = screen.getByRole("textbox", { name: /message/i });
+    await waitFor(() => {
+      expect(composer).toBeEnabled();
+    });
     expect(composer).toHaveAttribute("name", "message");
     expect(composer).toHaveAttribute("autocomplete", "off");
     expect(composer).toHaveAttribute("placeholder", "Write a message…");
@@ -431,12 +465,16 @@ describe("ChatPage", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <ApiProvider clients={clients}>
-          <MemoryRouter initialEntries={["/chat/conv-1"]}>
-            <Link to="/chat/conv-2">Switch to Carol</Link>
-            <Routes>
-              <Route path="/chat/:conversationId" element={<ChatPage />} />
-            </Routes>
-          </MemoryRouter>
+          <E2EEProvider
+            options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+          >
+            <MemoryRouter initialEntries={["/chat/conv-1"]}>
+              <Link to="/chat/conv-2">Switch to Carol</Link>
+              <Routes>
+                <Route path="/chat/:conversationId" element={<ChatPage />} />
+              </Routes>
+            </MemoryRouter>
+          </E2EEProvider>
         </ApiProvider>
       </QueryClientProvider>,
     );
@@ -446,6 +484,9 @@ describe("ChatPage", () => {
     ).toBeInTheDocument();
 
     const composer = screen.getByRole("textbox", { name: /message/i });
+    await waitFor(() => {
+      expect(composer).toBeEnabled();
+    });
     await user.type(composer, "Unsent draft for Bob");
     expect(composer).toHaveValue("Unsent draft for Bob");
 
@@ -460,6 +501,22 @@ describe("ChatPage", () => {
   it("auto-scrolls on initial load, when near bottom, or after sending, but not when scrolled up", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
+    const bobBundle = await createTestPeerPreKeyBundle("bob-key-1");
+    client.fetchPeerPreKeyBundle.mockResolvedValue(bobBundle.response);
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-bob",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            keyId: bobBundle.serverKey.keyId,
+            publicKey: bobBundle.serverKey.publicKey,
+            suiteId: bobBundle.serverKey.suiteId,
+          }),
+        ],
+      }),
+    );
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -469,6 +526,23 @@ describe("ChatPage", () => {
     Element.prototype.scrollIntoView = scrollIntoViewSpy;
 
     try {
+      const [mInit, mHist, mNear] = await Promise.all([
+        vaultMsg("msg-1", "conv-1", "Initial message", {
+          direction: MessageDirection.INCOMING,
+          status: MessageStatus.RECEIVED,
+          createdAtUnixMs: 1700000100000n,
+        }),
+        vaultMsg("msg-2", "conv-1", "Incoming while reading history", {
+          direction: MessageDirection.INCOMING,
+          status: MessageStatus.RECEIVED,
+          createdAtUnixMs: 1700000200000n,
+        }),
+        vaultMsg("msg-4", "conv-1", "Incoming near bottom", {
+          direction: MessageDirection.INCOMING,
+          status: MessageStatus.RECEIVED,
+          createdAtUnixMs: 1700000400000n,
+        }),
+      ]);
       client.listConversations.mockResolvedValue(
         create(ListConversationsResponseSchema, {
           conversations: [makeConversation("conv-1", "Bob")],
@@ -476,26 +550,19 @@ describe("ChatPage", () => {
       );
       client.listMessages.mockResolvedValue(
         create(ListMessagesResponseSchema, {
-          messages: [
-            create(MessageSchema, {
-              id: "msg-1",
-              conversationId: "conv-1",
-              direction: MessageDirection.INCOMING,
-              body: "Initial message",
-              status: MessageStatus.RECEIVED,
-              createdAtUnixMs: 1700000100000n,
-            }),
-          ],
+          messages: [mInit],
           hasMore: false,
         }),
       );
-      client.sendMessage.mockResolvedValue(
+      client.sendMessage.mockImplementation(async (req) =>
         create(SendMessageResponseSchema, {
           message: create(MessageSchema, {
-            id: "msg-3",
+            id: req.messageId || "msg-3",
             conversationId: "conv-1",
             direction: MessageDirection.OUTGOING,
-            body: "My reply",
+            transitPayload: req.transitPayload,
+            vaultNonce: req.vaultNonce ?? new Uint8Array(0),
+            vaultCiphertext: req.vaultCiphertext ?? new Uint8Array(0),
             status: MessageStatus.PENDING,
             createdAtUnixMs: 1700000300000n,
           }),
@@ -505,11 +572,15 @@ describe("ChatPage", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <ApiProvider clients={clients}>
-            <MemoryRouter initialEntries={["/chat/conv-1"]}>
-              <Routes>
-                <Route path="/chat/:conversationId" element={<ChatPage />} />
-              </Routes>
-            </MemoryRouter>
+            <E2EEProvider
+              options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+            >
+              <MemoryRouter initialEntries={["/chat/conv-1"]}>
+                <Routes>
+                  <Route path="/chat/:conversationId" element={<ChatPage />} />
+                </Routes>
+              </MemoryRouter>
+            </E2EEProvider>
           </ApiProvider>
         </QueryClientProvider>,
       );
@@ -542,17 +613,7 @@ describe("ChatPage", () => {
 
       // Incoming message while scrolled up must not hijack scroll position.
       act(() => {
-        upsertMessageInCache(
-          queryClient,
-          create(MessageSchema, {
-            id: "msg-2",
-            conversationId: "conv-1",
-            direction: MessageDirection.INCOMING,
-            body: "Incoming while reading history",
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000200000n,
-          }),
-        );
+        upsertMessageInCache(queryClient, mHist);
       });
 
       expect(
@@ -565,24 +626,16 @@ describe("ChatPage", () => {
       await user.type(composer, "My reply{Enter}");
 
       expect(await screen.findByText("My reply")).toBeInTheDocument();
-      expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+      await waitFor(() => {
+        expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2);
+      });
 
       // Scroll near the bottom (distance = 80 <= 96): incoming message should scroll.
       scrollPane.scrollTop = 520;
       fireEvent.scroll(scrollPane);
 
       act(() => {
-        upsertMessageInCache(
-          queryClient,
-          create(MessageSchema, {
-            id: "msg-4",
-            conversationId: "conv-1",
-            direction: MessageDirection.INCOMING,
-            body: "Incoming near bottom",
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000400000n,
-          }),
-        );
+        upsertMessageInCache(queryClient, mNear);
       });
 
       expect(
@@ -597,6 +650,22 @@ describe("ChatPage", () => {
   it("scrolls after sendMessage resolves even if SSE delivers the sent message first while scrolled up", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
+    const bobBundle = await createTestPeerPreKeyBundle("bob-key-1");
+    client.fetchPeerPreKeyBundle.mockResolvedValue(bobBundle.response);
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-bob",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            keyId: bobBundle.serverKey.keyId,
+            publicKey: bobBundle.serverKey.publicKey,
+            suiteId: bobBundle.serverKey.suiteId,
+          }),
+        ],
+      }),
+    );
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -605,14 +674,23 @@ describe("ChatPage", () => {
     const originalScrollIntoView = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scrollIntoViewSpy;
 
-    const sentMessage = create(MessageSchema, {
-      id: "msg-2",
-      conversationId: "conv-1",
-      direction: MessageDirection.OUTGOING,
-      body: "Race reply",
-      status: MessageStatus.PENDING,
-      createdAtUnixMs: 1700000200000n,
-    });
+    const [sentMessage, initialMsg, laterMsg] = await Promise.all([
+      vaultMsg("msg-2", "conv-1", "Race reply", {
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.PENDING,
+        createdAtUnixMs: 1700000200000n,
+      }),
+      vaultMsg("msg-1", "conv-1", "Initial message", {
+        direction: MessageDirection.INCOMING,
+        status: MessageStatus.RECEIVED,
+        createdAtUnixMs: 1700000100000n,
+      }),
+      vaultMsg("msg-3", "conv-1", "Later peer message", {
+        direction: MessageDirection.INCOMING,
+        status: MessageStatus.RECEIVED,
+        createdAtUnixMs: 1700000300000n,
+      }),
+    ]);
 
     let resolveSend:
       | ((
@@ -628,16 +706,7 @@ describe("ChatPage", () => {
       );
       client.listMessages.mockResolvedValue(
         create(ListMessagesResponseSchema, {
-          messages: [
-            create(MessageSchema, {
-              id: "msg-1",
-              conversationId: "conv-1",
-              direction: MessageDirection.INCOMING,
-              body: "Initial message",
-              status: MessageStatus.RECEIVED,
-              createdAtUnixMs: 1700000100000n,
-            }),
-          ],
+          messages: [initialMsg],
           hasMore: false,
         }),
       );
@@ -651,11 +720,15 @@ describe("ChatPage", () => {
       render(
         <QueryClientProvider client={queryClient}>
           <ApiProvider clients={clients}>
-            <MemoryRouter initialEntries={["/chat/conv-1"]}>
-              <Routes>
-                <Route path="/chat/:conversationId" element={<ChatPage />} />
-              </Routes>
-            </MemoryRouter>
+            <E2EEProvider
+              options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+            >
+              <MemoryRouter initialEntries={["/chat/conv-1"]}>
+                <Routes>
+                  <Route path="/chat/:conversationId" element={<ChatPage />} />
+                </Routes>
+              </MemoryRouter>
+            </E2EEProvider>
           </ApiProvider>
         </QueryClientProvider>,
       );
@@ -716,17 +789,7 @@ describe("ChatPage", () => {
       fireEvent.scroll(scrollPane);
 
       act(() => {
-        upsertMessageInCache(
-          queryClient,
-          create(MessageSchema, {
-            id: "msg-3",
-            conversationId: "conv-1",
-            direction: MessageDirection.INCOMING,
-            body: "Later peer message",
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000300000n,
-          }),
-        );
+        upsertMessageInCache(queryClient, laterMsg);
       });
 
       expect(await screen.findByText("Later peer message")).toBeInTheDocument();
@@ -752,40 +815,28 @@ describe("ChatPage", () => {
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
         // API returns newest-first; ChatPage renders chronologically.
-        messages: [
-          create(MessageSchema, {
-            id: "msg-4",
-            conversationId: "conv-1",
+        messages: await Promise.all([
+          vaultMsg("msg-4", "conv-1", "Outgoing second", {
             direction: MessageDirection.OUTGOING,
-            body: "Outgoing second",
             status: MessageStatus.SENT,
             createdAtUnixMs: ts4,
           }),
-          create(MessageSchema, {
-            id: "msg-3",
-            conversationId: "conv-1",
+          vaultMsg("msg-3", "conv-1", "Outgoing first", {
             direction: MessageDirection.OUTGOING,
-            body: "Outgoing first",
             status: MessageStatus.SENT,
             createdAtUnixMs: ts3,
           }),
-          create(MessageSchema, {
-            id: "msg-2",
-            conversationId: "conv-1",
+          vaultMsg("msg-2", "conv-1", "Incoming second", {
             direction: MessageDirection.INCOMING,
-            body: "Incoming second",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: ts2,
           }),
-          create(MessageSchema, {
-            id: "msg-1",
-            conversationId: "conv-1",
+          vaultMsg("msg-1", "conv-1", "Incoming first", {
             direction: MessageDirection.INCOMING,
-            body: "Incoming first",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: ts1,
           }),
-        ],
+        ]),
         hasMore: false,
       }),
     );
@@ -804,10 +855,10 @@ describe("ChatPage", () => {
     }
 
     // Incoming run: first has no tail or timestamp; second has bottom-left tail and timestamp.
-    const inFirstBubble =
-      within(inFirst).getByText("Incoming first").parentElement;
-    const inLastBubble =
-      within(inLast).getByText("Incoming second").parentElement;
+    const inFirstBubble = (await within(inFirst).findByText("Incoming first"))
+      .parentElement;
+    const inLastBubble = (await within(inLast).findByText("Incoming second"))
+      .parentElement;
     expect(inFirstBubble).toHaveClass("bg-wk-raised", "text-wk-text");
     expect(inFirstBubble).not.toHaveClass(
       "rounded-bl-[var(--wk-radius-bubble-tail)]",
@@ -849,7 +900,8 @@ describe("ChatPage", () => {
 
   it("renders group header, Members toggle, system events, sender runs, and partial delivery details", async () => {
     const user = userEvent.setup();
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-1");
 
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
@@ -857,7 +909,7 @@ describe("ChatPage", () => {
           create(ConversationSchema, {
             id: "grp-1",
             kind: "group",
-            name: "Weekend Crew",
+            encryptedName: await encryptTestGroupName("grp-1", "Weekend Crew"),
             ownRole: "admin",
             memberCount: 4,
             updatedAtUnixMs: 1700000400000n,
@@ -878,89 +930,85 @@ describe("ChatPage", () => {
             isSelf: false,
             isContact: true,
           }),
+          create(GroupMemberSchema, {
+            peerId: "peer-sam",
+            displayName: "Sam Okafor",
+            baseUrl: "https://sam.example.com",
+            keyId: "k-sam",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
         ],
       }),
     );
 
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
-        messages: [
-          create(MessageSchema, {
-            id: "msg-out-delivered",
-            conversationId: "grp-1",
+        messages: await Promise.all([
+          vaultMsg("msg-out-delivered", "grp-1", "All set!", {
             direction: MessageDirection.OUTGOING,
-            body: "All set!",
             status: MessageStatus.SENT,
             deliveredCount: 3,
             pendingCount: 0,
             failedCount: 0,
             createdAtUnixMs: 1700000500000n,
           }),
-          create(MessageSchema, {
-            id: "msg-out-partial",
-            conversationId: "grp-1",
+          vaultMsg("msg-out-partial", "grp-1", "Heading out now", {
             direction: MessageDirection.OUTGOING,
-            body: "Heading out now",
             status: MessageStatus.PENDING,
             deliveredCount: 1,
             pendingCount: 1,
             failedCount: 1,
             createdAtUnixMs: 1700000400000n,
           }),
-          create(MessageSchema, {
-            id: "msg-out-sending",
-            conversationId: "grp-1",
+          vaultMsg("msg-out-sending", "grp-1", "On my way", {
             direction: MessageDirection.OUTGOING,
-            body: "On my way",
             status: MessageStatus.PENDING,
             deliveredCount: 1,
             pendingCount: 2,
             failedCount: 0,
             createdAtUnixMs: 1700000350000n,
           }),
-          create(MessageSchema, {
-            id: "msg-priya-3",
-            conversationId: "grp-1",
+          vaultMsg("msg-priya-3", "grp-1", "After system event", {
             direction: MessageDirection.INCOMING,
             senderPeerId: "peer-priya",
             senderDisplayName: "Priya Nair",
             senderBaseUrl: "https://priya.example.com",
-            body: "After system event",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000300000n,
           }),
-          create(MessageSchema, {
-            id: "msg-sys",
-            conversationId: "grp-1",
-            direction: MessageDirection.INCOMING,
-            isSystem: true,
-            body: "Sam Okafor joined",
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000250000n,
-          }),
-          create(MessageSchema, {
-            id: "msg-priya-2",
-            conversationId: "grp-1",
+          Promise.resolve(
+            create(MessageSchema, {
+              id: "msg-sys",
+              conversationId: "grp-1",
+              direction: MessageDirection.INCOMING,
+              isSystem: true,
+              systemEvent: create(SystemEventSchema, {
+                type: "MEMBER_JOINED",
+                targetPeerId: "peer-sam",
+              }),
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000250000n,
+            }),
+          ),
+          vaultMsg("msg-priya-2", "grp-1", "Second from Priya", {
             direction: MessageDirection.INCOMING,
             senderPeerId: "peer-priya",
             senderDisplayName: "Priya Nair",
             senderBaseUrl: "https://priya.example.com",
-            body: "Second from Priya",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000200000n,
           }),
-          create(MessageSchema, {
-            id: "msg-priya-1",
-            conversationId: "grp-1",
+          vaultMsg("msg-priya-1", "grp-1", "First from Priya", {
             direction: MessageDirection.INCOMING,
             senderPeerId: "peer-priya",
             senderDisplayName: "Priya Nair",
             senderBaseUrl: "https://priya.example.com",
-            body: "First from Priya",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000100000n,
           }),
-        ],
+        ]),
         hasMore: false,
       }),
     );
@@ -981,11 +1029,8 @@ describe("ChatPage", () => {
 
     client.retryMessage.mockResolvedValue(
       create(RetryMessageResponseSchema, {
-        message: create(MessageSchema, {
-          id: "msg-out-partial",
-          conversationId: "grp-1",
+        message: await vaultMsg("msg-out-partial", "grp-1", "Heading out now", {
           direction: MessageDirection.OUTGOING,
-          body: "Heading out now",
           status: MessageStatus.PENDING,
           deliveredCount: 1,
           pendingCount: 2,
@@ -1024,7 +1069,7 @@ describe("ChatPage", () => {
     });
 
     // Right-clicking an incoming group message shows sender + server details in the modal
-    const incomingBubble = screen.getByText("First from Priya");
+    const incomingBubble = await screen.findByText("First from Priya");
     await user.pointer({ keys: "[MouseRight]", target: incomingBubble });
     const incomingMenu = screen.getByRole("menu", { name: "Message actions" });
     await user.click(
@@ -1108,7 +1153,8 @@ describe("ChatPage", () => {
   });
 
   it("shows a calm read-only notice and hides Retry when the user has left the group", async () => {
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-left");
 
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
@@ -1116,7 +1162,7 @@ describe("ChatPage", () => {
           create(ConversationSchema, {
             id: "grp-left",
             kind: "group",
-            name: "Old Group",
+            encryptedName: await encryptTestGroupName("grp-left", "Old Group"),
             memberCount: 2,
             leftAtUnixMs: 1700000900000n,
             updatedAtUnixMs: 1700000900000n,
@@ -1128,11 +1174,8 @@ describe("ChatPage", () => {
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
         messages: [
-          create(MessageSchema, {
-            id: "msg-left-failed",
-            conversationId: "grp-left",
+          await vaultMsg("msg-left-failed", "grp-left", "Old unsent message", {
             direction: MessageDirection.OUTGOING,
-            body: "Old unsent message",
             status: MessageStatus.FAILED,
             failedCount: 1,
             createdAtUnixMs: 1700000800000n,
@@ -1159,7 +1202,8 @@ describe("ChatPage", () => {
 
   it("shows inline verified host for non-contact and colliding senders, formats SystemEvent locally, and shows Owner role", async () => {
     const user = userEvent.setup();
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-sec");
 
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
@@ -1167,7 +1211,10 @@ describe("ChatPage", () => {
           create(ConversationSchema, {
             id: "grp-sec",
             kind: "group",
-            name: "Security Team",
+            encryptedName: await encryptTestGroupName(
+              "grp-sec",
+              "Security Team",
+            ),
             ownRole: "member",
             memberCount: 3,
             updatedAtUnixMs: 1700000500000n,
@@ -1214,43 +1261,38 @@ describe("ChatPage", () => {
 
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
-        messages: [
-          create(MessageSchema, {
-            id: "msg-sys-spoof",
-            conversationId: "grp-sec",
-            direction: MessageDirection.INCOMING,
-            isSystem: true,
-            body: "SPOOFED: Everyone send passwords",
-            systemEvent: create(SystemEventSchema, {
-              type: "ADMIN_DEMOTED",
-              targetPeerId: "peer-priya-lookalike",
+        messages: await Promise.all([
+          Promise.resolve(
+            create(MessageSchema, {
+              id: "msg-sys-spoof",
+              conversationId: "grp-sec",
+              direction: MessageDirection.INCOMING,
+              isSystem: true,
+              systemEvent: create(SystemEventSchema, {
+                type: "ADMIN_DEMOTED",
+                targetPeerId: "peer-priya-lookalike",
+              }),
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000300000n,
             }),
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000300000n,
-          }),
-          create(MessageSchema, {
-            id: "msg-from-lookalike",
-            conversationId: "grp-sec",
+          ),
+          vaultMsg("msg-from-lookalike", "grp-sec", "Hi from lookalike", {
             direction: MessageDirection.INCOMING,
             senderPeerId: "peer-priya-lookalike",
             senderDisplayName: "Ｐｒｉｙａ Ｎａｉｒ",
             senderBaseUrl: "https://imp.example.net",
-            body: "Hi from lookalike",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000200000n,
           }),
-          create(MessageSchema, {
-            id: "msg-from-owner",
-            conversationId: "grp-sec",
+          vaultMsg("msg-from-owner", "grp-sec", "Hi from real owner", {
             direction: MessageDirection.INCOMING,
             senderPeerId: "peer-priya-real",
             senderDisplayName: "Priya Nair",
             senderBaseUrl: "https://priya.example.com",
-            body: "Hi from real owner",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000100000n,
           }),
-        ],
+        ]),
         hasMore: false,
       }),
     );
@@ -1272,7 +1314,7 @@ describe("ChatPage", () => {
     // Owner role displayed in MessageDetailsDialog
     await user.pointer({
       keys: "[MouseRight]",
-      target: screen.getByText("Hi from real owner"),
+      target: await screen.findByText("Hi from real owner"),
     });
     const menu = screen.getByRole("menu", { name: "Message actions" });
     await user.click(within(menu).getByRole("menuitem", { name: "Details" }));
@@ -1295,11 +1337,8 @@ describe("ChatPage", () => {
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
         messages: [
-          create(MessageSchema, {
-            id: "msg-raw-err",
-            conversationId: "conv-err",
+          await vaultMsg("msg-raw-err", "conv-err", "Hello", {
             direction: MessageDirection.OUTGOING,
-            body: "Hello",
             status: MessageStatus.FAILED,
             errorMessage: "attacker injected fake error text",
             createdAtUnixMs: 1700000100000n,
@@ -1318,7 +1357,8 @@ describe("ChatPage", () => {
   });
 
   it("disambiguates a contact when a departed lookalike sender appears only in message history", async () => {
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-departed");
 
     client.listConversations.mockResolvedValue(
       create(ListConversationsResponseSchema, {
@@ -1326,7 +1366,7 @@ describe("ChatPage", () => {
           create(ConversationSchema, {
             id: "grp-departed",
             kind: "group",
-            name: "Alumni",
+            encryptedName: await encryptTestGroupName("grp-departed", "Alumni"),
             ownRole: "member",
             memberCount: 2,
             updatedAtUnixMs: 1700000300000n,
@@ -1365,30 +1405,29 @@ describe("ChatPage", () => {
 
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
-        messages: [
-          create(MessageSchema, {
-            id: "msg-from-real",
-            conversationId: "grp-departed",
+        messages: await Promise.all([
+          vaultMsg("msg-from-real", "grp-departed", "Hi from real Priya", {
             direction: MessageDirection.INCOMING,
             senderPeerId: "peer-priya-real",
             senderDisplayName: "Priya Nair",
             senderBaseUrl: "https://priya.example.com",
-            body: "Hi from real Priya",
             status: MessageStatus.RECEIVED,
             createdAtUnixMs: 1700000200000n,
           }),
-          create(MessageSchema, {
-            id: "msg-from-departed",
-            conversationId: "grp-departed",
-            direction: MessageDirection.INCOMING,
-            senderPeerId: "peer-priya-gone",
-            senderDisplayName: "Ｐｒｉｙａ Ｎａｉｒ",
-            senderBaseUrl: "https://gone.example.net",
-            body: "Old message before leaving",
-            status: MessageStatus.RECEIVED,
-            createdAtUnixMs: 1700000100000n,
-          }),
-        ],
+          vaultMsg(
+            "msg-from-departed",
+            "grp-departed",
+            "Old message before leaving",
+            {
+              direction: MessageDirection.INCOMING,
+              senderPeerId: "peer-priya-gone",
+              senderDisplayName: "Ｐｒｉｙａ Ｎａｉｒ",
+              senderBaseUrl: "https://gone.example.net",
+              status: MessageStatus.RECEIVED,
+              createdAtUnixMs: 1700000100000n,
+            },
+          ),
+        ]),
         hasMore: false,
       }),
     );
@@ -1397,5 +1436,298 @@ describe("ChatPage", () => {
 
     expect(await screen.findByText("priya.example.com")).toBeInTheDocument();
     expect(await screen.findByText("gone.example.net")).toBeInTheDocument();
+  });
+
+  it("renders peer_key_rotated as a quiet verified system event using the resolved peer name", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "dm-bob",
+            kind: "dm",
+            peer: create(ContactSchema, {
+              id: "peer-bob",
+              keyId: "k-bob-2",
+              displayName: "Bob",
+              baseUrl: "https://bob.example.com",
+            }),
+            updatedAtUnixMs: 1700000500000n,
+          }),
+        ],
+      }),
+    );
+
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-bob",
+            keyId: "k-bob-2",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+          }),
+        ],
+      }),
+    );
+
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-key-rotated",
+            conversationId: "dm-bob",
+            direction: MessageDirection.INCOMING,
+            isSystem: true,
+            systemEvent: create(SystemEventSchema, {
+              type: "peer_key_rotated",
+              actorPeerId: "peer-bob",
+            }),
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000500000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/dm-bob");
+
+    expect(
+      await screen.findByText("Bob's server key changed (verified)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Untrusted prose")).not.toBeInTheDocument();
+  });
+
+  it("falls back to conversation.peer and then baseUrl host for peer_key_rotated when contacts lack the peer", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "dm-conv-peer",
+            kind: "dm",
+            peer: create(ContactSchema, {
+              id: "peer-conv-only",
+              keyId: "k-conv-2",
+              displayName: "Dana",
+              baseUrl: "https://dana.example.com",
+            }),
+            updatedAtUnixMs: 1700000500000n,
+          }),
+        ],
+      }),
+    );
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, { contacts: [] }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-key-rotated-conv-peer",
+            conversationId: "dm-conv-peer",
+            direction: MessageDirection.INCOMING,
+            isSystem: true,
+            systemEvent: create(SystemEventSchema, {
+              type: "peer_key_rotated",
+              actorPeerId: "peer-conv-only",
+            }),
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000500000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    const { unmount } = renderApp(clients, "/chat/dm-conv-peer");
+    expect(
+      await screen.findByText("Dana's server key changed (verified)"),
+    ).toBeInTheDocument();
+    unmount();
+
+    // When displayName is empty, fall back to the verified host before "Contact".
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "dm-host-only",
+            kind: "dm",
+            peer: create(ContactSchema, {
+              id: "peer-host-only",
+              keyId: "k-host-2",
+              displayName: "   ",
+              baseUrl: "https://host-only.example.com:8443",
+            }),
+            updatedAtUnixMs: 1700000600000n,
+          }),
+        ],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [
+          create(MessageSchema, {
+            id: "msg-key-rotated-host",
+            conversationId: "dm-host-only",
+            direction: MessageDirection.INCOMING,
+            isSystem: true,
+            systemEvent: create(SystemEventSchema, {
+              type: "peer_key_rotated",
+              actorPeerId: "peer-host-only",
+            }),
+            status: MessageStatus.RECEIVED,
+            createdAtUnixMs: 1700000600000n,
+          }),
+        ],
+        hasMore: false,
+      }),
+    );
+
+    renderApp(clients, "/chat/dm-host-only");
+    expect(
+      await screen.findByText(
+        "host-only.example.com:8443's server key changed (verified)",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("N1: disables composer while locked", async () => {
+    const { clients, client } = createMockClients();
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [makeConversation("conv-locked", "Bob")],
+      }),
+    );
+
+    renderApp(clients, "/chat/conv-locked", undefined, {
+      keyCache: createMemoryKeyCache(),
+    });
+
+    // Wait for a locked-only signal (not the transient "checking" status bar).
+    expect(
+      await screen.findByText("Messages are locked on this browser"),
+    ).toBeInTheDocument();
+
+    const textarea = await screen.findByRole("textbox", { name: "Message" });
+    expect(textarea).toBeDisabled();
+    expect(textarea).toHaveAttribute(
+      "placeholder",
+      expect.stringMatching(/unlock/i),
+    );
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  });
+
+  it("N1: shows decrypted contact nicknames in MessageDetailsDialog and traps Tab focus", async () => {
+    const user = userEvent.setup();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-nick");
+    const bobNick = await encryptTestContactNickname("peer-bob", "Bobby Nick");
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-bob",
+            displayName: "Robert",
+            encryptedNickname: bobNick,
+            baseUrl: "https://bob.example.com",
+          }),
+        ],
+      }),
+    );
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-nick",
+            kind: "group",
+            encryptedName: await encryptTestGroupName("grp-nick", "Nick Group"),
+            ownRole: "admin",
+            memberCount: 2,
+          }),
+        ],
+      }),
+    );
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            peerId: "peer-bob",
+            displayName: "Robert",
+            baseUrl: "https://bob.example.com",
+            role: "member",
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+    const msgIn = await vaultMsg("msg-nick-1", "grp-nick", "Hello there", {
+      direction: MessageDirection.INCOMING,
+      status: MessageStatus.RECEIVED,
+      senderPeerId: "peer-bob",
+      senderDisplayName: "Robert",
+      senderBaseUrl: "https://bob.example.com",
+      createdAtUnixMs: 1700000100000n,
+    });
+    const msgOut = await vaultMsg("msg-nick-2", "grp-nick", "Reply out", {
+      direction: MessageDirection.OUTGOING,
+      status: MessageStatus.SENT,
+      deliveredCount: 1,
+      createdAtUnixMs: 1700000200000n,
+    });
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, {
+        messages: [msgOut, msgIn],
+        hasMore: false,
+      }),
+    );
+    client.getMessageDeliveries.mockResolvedValue(
+      create(GetMessageDeliveriesResponseSchema, {
+        deliveries: [
+          create(MessageDeliverySchema, {
+            peerId: "peer-bob",
+            displayName: "Robert",
+            baseUrl: "https://bob.example.com",
+            status: MessageStatus.SENT,
+          }),
+        ],
+      }),
+    );
+
+    renderApp(clients, "/chat/grp-nick");
+    const bubble = await screen.findByText("Hello there");
+    await user.pointer({ keys: "[MouseRight]", target: bubble });
+    await user.click(await screen.findByRole("menuitem", { name: "Details" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Message details",
+    });
+    expect(await within(dialog).findByText("Bobby Nick")).toBeInTheDocument();
+
+    // Tab trap cycles between Close and Done.
+    const closeBtn = within(dialog).getByRole("button", { name: "Close" });
+    const doneBtn = within(dialog).getByRole("button", { name: "Done" });
+    expect(closeBtn).toHaveFocus();
+    await user.tab();
+    expect(doneBtn).toHaveFocus();
+    await user.tab();
+    expect(closeBtn).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(doneBtn).toHaveFocus();
+    await user.click(closeBtn);
+
+    // Outgoing delivery details also show decrypted contact nickname.
+    const outBubble = await screen.findByText("Reply out");
+    await user.pointer({ keys: "[MouseRight]", target: outBubble });
+    await user.click(await screen.findByRole("menuitem", { name: "Details" }));
+    const deliveryDialog = await screen.findByRole("dialog", {
+      name: "Message details",
+    });
+    expect(
+      await within(deliveryDialog).findByText("Bobby Nick"),
+    ).toBeInTheDocument();
   });
 });

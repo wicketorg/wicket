@@ -12,3 +12,17 @@ func (c *Client) NegativeCacheLen() int {
 	defer c.serverKeys.negMu.Unlock()
 	return len(c.serverKeys.negCache)
 }
+
+// PositiveCacheLen returns the current number of entries in the positive cache.
+func (c *Client) PositiveCacheLen() int {
+	c.serverKeys.negMu.Lock()
+	defer c.serverKeys.negMu.Unlock()
+	return len(c.serverKeys.posCache)
+}
+
+// MismatchCacheLen returns the current number of entries in the mismatch cache.
+func (c *Client) MismatchCacheLen() int {
+	c.serverKeys.negMu.Lock()
+	defer c.serverKeys.negMu.Unlock()
+	return len(c.serverKeys.mismatchCache)
+}

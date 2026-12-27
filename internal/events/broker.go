@@ -3,6 +3,7 @@ package events
 import (
 	"sync"
 
+	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/internal/store"
 )
 
@@ -12,20 +13,22 @@ var _ store.EventBroker = (*Broker)(nil)
 // Each subscriber receives a buffered-1 signal channel so slow subscribers
 // never block SQLite writers.
 type Broker struct {
-	mu          sync.Mutex
-	subs        map[chan struct{}]struct{}
-	sessionSubs map[chan struct{}]struct{}
-	done        chan struct{}
-	closeOnce   func()
+	mu            sync.Mutex
+	subs          map[chan struct{}]struct{}
+	sessionSubs   map[chan struct{}]struct{}
+	ephemeralSubs map[chan *wicketv1.SubscribeEventsResponse]struct{}
+	done          chan struct{}
+	closeOnce     func()
 }
 
 // NewBroker constructs a ready-to-use Broker.
 func NewBroker() *Broker {
 	done := make(chan struct{})
 	return &Broker{
-		subs:        make(map[chan struct{}]struct{}),
-		sessionSubs: make(map[chan struct{}]struct{}),
-		done:        done,
+		subs:          make(map[chan struct{}]struct{}),
+		sessionSubs:   make(map[chan struct{}]struct{}),
+		ephemeralSubs: make(map[chan *wicketv1.SubscribeEventsResponse]struct{}),
+		done:          done,
 		closeOnce: sync.OnceFunc(func() {
 			close(done)
 		}),
@@ -87,6 +90,40 @@ func (b *Broker) SubscribeSessionChange() (<-chan struct{}, func()) {
 	unsubscribe := sync.OnceFunc(func() {
 		b.mu.Lock()
 		delete(b.sessionSubs, ch)
+		b.mu.Unlock()
+	})
+	return ch, unsubscribe
+}
+
+// PublishEphemeral delivers a non-persisted event to live subscribers without
+// blocking. Slow subscribers drop the event and can fall back to RPC polling.
+func (b *Broker) PublishEphemeral(ev *wicketv1.SubscribeEventsResponse) {
+	if ev == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for ch := range b.ephemeralSubs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// SubscribeEphemeral registers a subscriber for non-persisted live events and
+// returns its buffered channel along with an idempotent unsubscribe function.
+func (b *Broker) SubscribeEphemeral() (<-chan *wicketv1.SubscribeEventsResponse, func()) {
+	ch := make(chan *wicketv1.SubscribeEventsResponse, 8)
+
+	b.mu.Lock()
+	b.ephemeralSubs[ch] = struct{}{}
+	b.mu.Unlock()
+
+	unsubscribe := sync.OnceFunc(func() {
+		b.mu.Lock()
+		delete(b.ephemeralSubs, ch)
 		b.mu.Unlock()
 	})
 	return ch, unsubscribe

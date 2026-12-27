@@ -29,7 +29,12 @@ import {
   type SubscribeEventsResponse,
   SubscribeEventsResponseSchema,
 } from "../gen/wicket/v1/client_pb";
-import { createMockClients, renderApp } from "../test/mockClients";
+import {
+  createMockClients,
+  encryptTestGroupName,
+  encryptTestVaultBody,
+  renderApp,
+} from "../test/mockClients";
 import { queryKeys } from "./api";
 import { applyEventToCache } from "./events";
 
@@ -152,6 +157,16 @@ describe("useEventStream live updates", () => {
       }),
     );
 
+    const outVault = await encryptTestVaultBody(
+      "conv-1",
+      "msg-out-1",
+      "Hello Bob",
+    );
+    const inVault = await encryptTestVaultBody(
+      "conv-1",
+      "msg-in-1",
+      "Hi Alice! Live reply.",
+    );
     client.listMessages.mockResolvedValue(
       create(ListMessagesResponseSchema, {
         messages: [
@@ -159,7 +174,7 @@ describe("useEventStream live updates", () => {
             id: "msg-out-1",
             conversationId: "conv-1",
             direction: MessageDirection.OUTGOING,
-            body: "Hello Bob",
+            ...outVault,
             status: MessageStatus.PENDING,
             createdAtUnixMs: 1700000100000n,
           }),
@@ -202,7 +217,7 @@ describe("useEventStream live updates", () => {
                 id: "msg-in-1",
                 conversationId: "conv-1",
                 direction: MessageDirection.INCOMING,
-                body: "Hi Alice! Live reply.",
+                ...inVault,
                 status: MessageStatus.RECEIVED,
                 createdAtUnixMs: 1700000200000n,
               }),
@@ -1064,9 +1079,10 @@ describe("useEventStream live updates", () => {
 });
 
 describe("applyEventToCache group and DM request events", () => {
-  it("invalidates relevant queries for groupUpdated, invites, DM requests, and delivery updates", () => {
+  it("invalidates relevant queries for groupUpdated, invites, DM requests, and delivery updates", async () => {
     const queryClient = new QueryClient();
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const tripEncName = await encryptTestGroupName("grp-1", "Trip");
 
     applyEventToCache(
       queryClient,
@@ -1078,7 +1094,7 @@ describe("applyEventToCache group and DM request events", () => {
             conversation: create(ConversationSchema, {
               id: "grp-1",
               kind: "group",
-              name: "Trip",
+              encryptedName: tripEncName,
             }),
           }),
         },

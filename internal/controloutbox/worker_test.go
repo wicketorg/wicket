@@ -1,6 +1,7 @@
 package controloutbox_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -70,7 +71,7 @@ func (s *stubPeerServer) GetServerKey(ctx context.Context, req *wicketv1.GetServ
 
 func openTestStore(t *testing.T, now func() time.Time) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -80,6 +81,31 @@ func openTestStore(t *testing.T, now func() time.Time) *store.Store {
 		t.Fatalf("EnsureServerKeys: %v", err)
 	}
 	return st
+}
+
+func insertPendingPeerTest(t *testing.T, st *store.Store, convID int64, expectedKeyID, baseURL, displayName string, nextAttemptAt, createdAt int64) {
+	t.Helper()
+	urlCT, urlNonce, urlIdx, err := st.EncryptPendingPeerBaseURL(convID, expectedKeyID, baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := st.EncryptPendingPeerDisplayName(convID, expectedKeyID, displayName)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerDisplayName: %v", err)
+	}
+	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
+		ConversationID:        convID,
+		ExpectedKeyID:         expectedKeyID,
+		BaseUrlCiphertext:     urlCT,
+		BaseUrlNonce:          urlNonce,
+		BaseUrlBlindIndex:     urlIdx,
+		DisplayNameCiphertext: nameCT,
+		DisplayNameNonce:      nameNonce,
+		NextAttemptAt:         nextAttemptAt,
+		CreatedAt:             createdAt,
+	}); err != nil {
+		t.Fatalf("UpsertGroupPendingPeer: %v", err)
+	}
 }
 
 func insertVerifiedPeer(t *testing.T, st *store.Store, baseURL string) sqlcgen.Peer {
@@ -92,14 +118,25 @@ func insertVerifiedPeer(t *testing.T, st *store.Store, baseURL string) sqlcgen.P
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
+	urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL(baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, "Peer")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	nowMs := time.Now().UnixMilli()
 	p, err := st.Writer().UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-		PublicID:        "peer-" + baseURL,
-		BaseUrl:         baseURL,
-		DisplayName:     "Peer",
-		SupportedSuites: suite.ID(),
-		CreatedAt:       nowMs,
-		UpdatedAt:       nowMs,
+		PublicID:              "peer-" + baseURL,
+		BaseUrlCiphertext:     urlCT,
+		BaseUrlNonce:          urlNonce,
+		BaseUrlBlindIndex:     urlIdx,
+		DisplayNameCiphertext: nameCT,
+		DisplayNameNonce:      nameNonce,
+		SupportedSuites:       suite.ID(),
+		CreatedAt:             nowMs,
+		UpdatedAt:             nowMs,
 	})
 	if err != nil {
 		t.Fatalf("UpsertPeer: %v", err)
@@ -162,7 +199,7 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 		},
 	})
 
-	row, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, "dedupe-1", []byte("hi"), start.UnixMilli(), controloutbox.DefaultMaxRetryWindow)
+	row, err := controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, "dedupe-1", []byte("hi"), start.UnixMilli(), controloutbox.DefaultMaxRetryWindow)
 	if err != nil {
 		t.Fatalf("EnqueueTx: %v", err)
 	}
@@ -225,7 +262,7 @@ func TestControlOutboxRetryBackoffAnd7DayWindow(t *testing.T) {
 			return nil
 		},
 	})
-	if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupInvite, p.ID, "dedupe-ok", nil, currentMs.Load(), controloutbox.DefaultMaxRetryWindow); err != nil {
+	if _, err := controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupInvite, p.ID, "dedupe-ok", nil, currentMs.Load(), controloutbox.DefaultMaxRetryWindow); err != nil {
 		t.Fatalf("EnqueueTx ok: %v", err)
 	}
 	w.Wake()
@@ -249,7 +286,7 @@ func TestControlOutboxBoundedWorkerPool(t *testing.T) {
 	for peerIdx := range 4 {
 		p := insertVerifiedPeer(t, st, fmt.Sprintf("https://pool-%d.example.com", peerIdx))
 		for i := range 4 {
-			if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, fmt.Sprintf("k-%d-%d", peerIdx, i), nil, nowMs, time.Hour); err != nil {
+			if _, err := controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, fmt.Sprintf("k-%d-%d", peerIdx, i), nil, nowMs, time.Hour); err != nil {
 				t.Fatalf("EnqueueTx %d-%d: %v", peerIdx, i, err)
 			}
 		}
@@ -356,7 +393,7 @@ func TestControlOutboxPermanentErrorsFailImmediately(t *testing.T) {
 	})
 	for _, code := range codes {
 		dedupeKey := fmt.Sprintf("perm_%d", code)
-		if _, enqErr := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, dedupeKey, nil, nowFn().UnixMilli(), time.Hour); enqErr != nil {
+		if _, enqErr := controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, p.ID, dedupeKey, nil, nowFn().UnixMilli(), time.Hour); enqErr != nil {
 			t.Fatalf("EnqueueTx %s: %v", dedupeKey, enqErr)
 		}
 	}
@@ -477,7 +514,6 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 
 	conv, err := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 		PublicID:  "grp-pending-1",
-		Name:      "Pending Group",
 		OwnRole:   "member",
 		CreatedAt: currentMs.Load(),
 		UpdatedAt: currentMs.Load(),
@@ -486,16 +522,7 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 		t.Fatalf("InsertGroupConversation: %v", err)
 	}
 
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  remoteKeyID,
-		BaseUrl:        "https://stage1.example.com",
-		DisplayName:    "Stage1",
-		NextAttemptAt:  currentMs.Load(),
-		CreatedAt:      currentMs.Load(),
-	}); err != nil {
-		t.Fatalf("UpsertGroupPendingPeer: %v", err)
-	}
+	insertPendingPeerTest(t, st, conv.ID, remoteKeyID, "https://stage1.example.com", "Stage1", currentMs.Load(), currentMs.Load())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -516,7 +543,7 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 		})
 		return lookupErr == nil && r.Attempts >= 1
 	}, "pending peer retry scheduled")
-	if _, lookupErr := st.Reader().GetPeerByBaseURL(t.Context(), "https://stage1.example.com"); !errors.Is(lookupErr, sql.ErrNoRows) {
+	if _, lookupErr := st.Reader().GetPeerByBaseURLBlindIndex(t.Context(), st.PeerBaseURLBlindIndex("https://stage1.example.com")); !errors.Is(lookupErr, sql.ErrNoRows) {
 		t.Fatalf("unverified pending peer should not be in peers table, err=%v", lookupErr)
 	}
 
@@ -535,7 +562,7 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 		})
 		return errors.Is(lookupErr, sql.ErrNoRows)
 	}, "pending peer promoted, materialized, and committed")
-	promoted, err := st.Reader().GetPeerByBaseURL(t.Context(), "https://stage1.example.com")
+	promoted, err := st.Reader().GetPeerByBaseURLBlindIndex(t.Context(), st.PeerBaseURLBlindIndex("https://stage1.example.com"))
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL promoted: %v", err)
 	}
@@ -545,16 +572,7 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 	}
 
 	// Mismatched server key must delete pending row without inserting into peers.
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  remoteKeyID,
-		BaseUrl:        "https://mismatch.example.com",
-		DisplayName:    "Bad",
-		NextAttemptAt:  currentMs.Load(),
-		CreatedAt:      currentMs.Load(),
-	}); err != nil {
-		t.Fatalf("UpsertGroupPendingPeer bad: %v", err)
-	}
+	insertPendingPeerTest(t, st, conv.ID, remoteKeyID, "https://mismatch.example.com", "Bad", currentMs.Load(), currentMs.Load())
 	w.Wake()
 
 	waitUntil(t, func() bool {
@@ -564,23 +582,14 @@ func TestControlOutboxStage1InlineAndTransientHandling(t *testing.T) {
 		})
 		return errors.Is(lookupErr, sql.ErrNoRows)
 	}, "mismatched pending peer deleted")
-	if _, lookupErr := st.Reader().GetPeerByBaseURL(t.Context(), "https://mismatch.example.com"); !errors.Is(lookupErr, sql.ErrNoRows) {
+	if _, lookupErr := st.Reader().GetPeerByBaseURLBlindIndex(t.Context(), st.PeerBaseURLBlindIndex("https://mismatch.example.com")); !errors.Is(lookupErr, sql.ErrNoRows) {
 		t.Fatalf("mismatched pending peer was wrongly inserted into peers, err=%v", lookupErr)
 	}
 
 	// Persistent transient failures hit MaxPendingPeerAttempts (3) and delete the pending row.
 	keyAvailable.Store(false)
 	const offlineKeyID = "offline-expected-key"
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  offlineKeyID,
-		BaseUrl:        "https://stage1.example.com",
-		DisplayName:    "Offline",
-		NextAttemptAt:  currentMs.Load(),
-		CreatedAt:      currentMs.Load(),
-	}); err != nil {
-		t.Fatalf("UpsertGroupPendingPeer offline: %v", err)
-	}
+	insertPendingPeerTest(t, st, conv.ID, offlineKeyID, "https://stage1.example.com", "Offline", currentMs.Load(), currentMs.Load())
 	w.Wake()
 	for wantAttempt := int64(1); wantAttempt <= 2; wantAttempt++ {
 		waitUntil(t, func() bool {
@@ -672,7 +681,6 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 		t.Helper()
 		c, insErr := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:  publicID,
-			Name:      publicID,
 			OwnRole:   "member",
 			CreatedAt: nowMs,
 			UpdatedAt: nowMs,
@@ -686,32 +694,16 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 	// 1. Stale/bad URL in older group does not block valid URL in newer group.
 	convOld := makeConv("grp-old")
 	convNew := makeConv("grp-new")
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: convOld.ID,
-		ExpectedKeyID:  keyID,
-		BaseUrl:        staleURL,
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs,
-	}); err != nil {
-		t.Fatalf("insert stale pending: %v", err)
-	}
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: convNew.ID,
-		ExpectedKeyID:  keyID,
-		BaseUrl:        validURL,
-		DisplayName:    "ValidPeer",
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs + 1,
-	}); err != nil {
-		t.Fatalf("insert valid pending: %v", err)
-	}
+	insertPendingPeerTest(t, st, convOld.ID, keyID, staleURL, "", nowMs, nowMs)
+	insertPendingPeerTest(t, st, convNew.ID, keyID, validURL, "ValidPeer", nowMs, nowMs+1)
 
 	promotedPeer, promotedKey, err := w.PromotePendingPeerByKeyID(t.Context(), keyID)
 	if err != nil {
 		t.Fatalf("PromotePendingPeerByKeyID fallback: %v", err)
 	}
-	if promotedPeer.BaseUrl != validURL || promotedKey.KeyID != keyID {
-		t.Fatalf("got (%q, %q), want (%q, %q)", promotedPeer.BaseUrl, promotedKey.KeyID, validURL, keyID)
+	gotPromotedURL, err := st.DecryptPeerBaseURL(promotedPeer.BaseUrlBlindIndex, promotedPeer.BaseUrlCiphertext, promotedPeer.BaseUrlNonce)
+	if err != nil || gotPromotedURL != validURL || promotedKey.KeyID != keyID {
+		t.Fatalf("got (%q, %q, err=%v), want (%q, %q)", gotPromotedURL, promotedKey.KeyID, err, validURL, keyID)
 	}
 
 	// 2. Calling PromotePendingPeerByKeyID / PromotePendingPeerForConversation after
@@ -727,15 +719,7 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 
 	// 3. existingKey.BaseUrl != verified.BaseURL deletes pending row and returns permanent error.
 	convKeyConflict := makeConv("grp-key-conflict")
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: convKeyConflict.ID,
-		ExpectedKeyID:  keyID,
-		BaseUrl:        altURL,
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs,
-	}); err != nil {
-		t.Fatalf("insert altURL pending: %v", err)
-	}
+	insertPendingPeerTest(t, st, convKeyConflict.ID, keyID, altURL, "", nowMs, nowMs)
 	if _, _, err = w.PromotePendingPeerForConversation(t.Context(), convKeyConflict.ID, keyID); !errors.Is(err, controloutbox.ErrPermanent) {
 		t.Fatalf("expected ErrPermanent for key pinned to different base_url, got %v", err)
 	}
@@ -757,15 +741,7 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 	rt.register(conflictURL, serveKey(conflictURL, suite.ID(), conflictPub, conflictPriv, nil))
 
 	convURLConflict := makeConv("grp-url-conflict")
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: convURLConflict.ID,
-		ExpectedKeyID:  conflictKeyID,
-		BaseUrl:        conflictURL,
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs,
-	}); err != nil {
-		t.Fatalf("insert conflictURL pending: %v", err)
-	}
+	insertPendingPeerTest(t, st, convURLConflict.ID, conflictKeyID, conflictURL, "", nowMs, nowMs)
 	if _, _, err = w.PromotePendingPeerByKeyID(t.Context(), conflictKeyID); !errors.Is(err, controloutbox.ErrPermanent) {
 		t.Fatalf("expected ErrPermanent for base_url pinned to different key, got %v", err)
 	}
@@ -786,15 +762,7 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 	}
 	orphanKeyID := peercrypto.KeyID(suite.ID(), orphanPub)
 	convOrphan := makeConv("grp-orphan")
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: convOrphan.ID,
-		ExpectedKeyID:  orphanKeyID,
-		BaseUrl:        orphanURL,
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs,
-	}); err != nil {
-		t.Fatalf("insert orphan pending: %v", err)
-	}
+	insertPendingPeerTest(t, st, convOrphan.ID, orphanKeyID, orphanURL, "", nowMs, nowMs)
 	rt.register(orphanURL, serveKey(orphanURL, suite.ID(), orphanPub, orphanPriv, func() {
 		_ = st.Writer().DeleteGroupPendingPeer(context.Background(), sqlcgen.DeleteGroupPendingPeerParams{
 			ConversationID: convOrphan.ID,
@@ -805,7 +773,7 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 	if _, _, err = w.PromotePendingPeerByKeyID(t.Context(), orphanKeyID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected sql.ErrNoRows when pending row deleted mid-flight, got %v", err)
 	}
-	if _, lookupErr := st.Reader().GetPeerByBaseURL(t.Context(), orphanURL); !errors.Is(lookupErr, sql.ErrNoRows) {
+	if _, lookupErr := st.Reader().GetPeerByBaseURLBlindIndex(t.Context(), st.PeerBaseURLBlindIndex(orphanURL)); !errors.Is(lookupErr, sql.ErrNoRows) {
 		t.Fatalf("orphaned peer should not be inserted, err=%v", lookupErr)
 	}
 	if _, lookupErr := st.Reader().GetPeerKeyByKeyID(t.Context(), orphanKeyID); !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -816,20 +784,9 @@ func TestPromotePendingPeerByKeyIDFallbackAndConflicts(t *testing.T) {
 	convDup1 := makeConv("grp-dup-1")
 	convDup2 := makeConv("grp-dup-2")
 	for _, c := range []sqlcgen.Conversation{convDup1, convDup2} {
-		if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-			ConversationID: c.ID,
-			ExpectedKeyID:  otherKeyID,
-			BaseUrl:        "https://dup.example.com",
-			NextAttemptAt:  nowMs,
-			CreatedAt:      nowMs,
-		}); err != nil {
-			t.Fatalf("insert dup pending: %v", err)
-		}
+		insertPendingPeerTest(t, st, c.ID, otherKeyID, "https://dup.example.com", "", nowMs, nowMs)
 	}
-	due, err := st.Reader().ListDueGroupPendingPeers(t.Context(), sqlcgen.ListDueGroupPendingPeersParams{
-		NextAttemptAt: nowMs,
-		Limit:         10,
-	})
+	due, err := st.ListDueGroupPendingPeers(t.Context(), nowMs, 10)
 	if err != nil {
 		t.Fatalf("ListDueGroupPendingPeers: %v", err)
 	}
@@ -884,7 +841,6 @@ func TestPendingPeerNegativeCacheDoesNotBurnAttempts(t *testing.T) {
 
 	conv, err := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 		PublicID:  "grp-cached",
-		Name:      "Cached",
 		OwnRole:   "member",
 		CreatedAt: currentMs.Load(),
 		UpdatedAt: currentMs.Load(),
@@ -892,15 +848,7 @@ func TestPendingPeerNegativeCacheDoesNotBurnAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertGroupConversation: %v", err)
 	}
-	if _, err = st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  "cached-key",
-		BaseUrl:        offlineURL,
-		NextAttemptAt:  currentMs.Load(),
-		CreatedAt:      currentMs.Load(),
-	}); err != nil {
-		t.Fatalf("UpsertGroupPendingPeer: %v", err)
-	}
+	insertPendingPeerTest(t, st, conv.ID, "cached-key", offlineURL, "", currentMs.Load(), currentMs.Load())
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -993,11 +941,11 @@ func TestControlOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
 
 	nowMs := nowFn().UnixMilli()
 	for i := range 6 {
-		if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerA.ID, fmt.Sprintf("a-%d", i), nil, nowMs, 24*time.Hour); err != nil {
+		if _, err := controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerA.ID, fmt.Sprintf("a-%d", i), nil, nowMs, 24*time.Hour); err != nil {
 			t.Fatalf("EnqueueTx A-%d: %v", i, err)
 		}
 	}
-	if _, err := controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerB.ID, "b-0", nil, nowMs, 24*time.Hour); err != nil {
+	if _, err := controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerB.ID, "b-0", nil, nowMs, 24*time.Hour); err != nil {
 		t.Fatalf("EnqueueTx B: %v", err)
 	}
 
@@ -1105,16 +1053,15 @@ func TestControlOutboxPendingPeersNotStarvedByControlDeliveries(t *testing.T) {
 	})
 
 	nowMs := nowFn().UnixMilli()
-	if _, err = controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerA.ID, "sat-a", nil, nowMs, 24*time.Hour); err != nil {
+	if _, err = controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerA.ID, "sat-a", nil, nowMs, 24*time.Hour); err != nil {
 		t.Fatalf("EnqueueTx A: %v", err)
 	}
-	if _, err = controloutbox.EnqueueTx(t.Context(), st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerB.ID, "sat-b", nil, nowMs, 24*time.Hour); err != nil {
+	if _, err = controloutbox.EnqueueTx(t.Context(), st, st.Writer(), controloutbox.RPCTypeDeliverGroupEvent, peerB.ID, "sat-b", nil, nowMs, 24*time.Hour); err != nil {
 		t.Fatalf("EnqueueTx B: %v", err)
 	}
 
 	conv, err := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 		PublicID:  "grp-starve",
-		Name:      "Starve",
 		OwnRole:   "member",
 		CreatedAt: nowMs,
 		UpdatedAt: nowMs,
@@ -1143,16 +1090,7 @@ func TestControlOutboxPendingPeersNotStarvedByControlDeliveries(t *testing.T) {
 	}
 
 	// Enqueue a pending peer while control deliveries are completely blocked.
-	if _, err := st.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  keyID,
-		BaseUrl:        "https://pending-starve.example.com",
-		DisplayName:    "Pending",
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs,
-	}); err != nil {
-		t.Fatalf("UpsertGroupPendingPeer: %v", err)
-	}
+	insertPendingPeerTest(t, st, conv.ID, keyID, "https://pending-starve.example.com", "Pending", nowMs, nowMs)
 	w.Wake()
 
 	// Pending peer must be promoted by its dedicated loop without waiting for releaseSat.

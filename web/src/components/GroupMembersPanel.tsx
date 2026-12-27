@@ -3,6 +3,11 @@ import { type FormEvent, useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router";
 import type { Conversation } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import {
+  useDecryptedContactNames,
+  useDecryptedGroupNames,
+} from "../lib/e2ee/hooks";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
 import {
   extractVerifiedHost,
@@ -30,7 +35,11 @@ export function GroupMembersPanel({
     return null;
   }
   return (
-    <GroupMembersPanelContent conversation={conversation} onClose={onClose} />
+    <GroupMembersPanelContent
+      key={conversation.id}
+      conversation={conversation}
+      onClose={onClose}
+    />
   );
 }
 
@@ -42,6 +51,7 @@ function GroupMembersPanelContent({
   onClose: () => void;
 }) {
   const { client } = useWicketClients();
+  const e2ee = useE2EE();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const headingId = useId();
@@ -49,7 +59,10 @@ function GroupMembersPanelContent({
   const inviteSelectId = useId();
   const successorSelectId = useId();
 
-  const [renameDraft, setRenameDraft] = useState(conversation.name);
+  const currentGroupNames = useDecryptedGroupNames([conversation]);
+  const currentGroupName = currentGroupNames.get(conversation.id) ?? "";
+  const [renameDraft, setRenameDraft] = useState(currentGroupName);
+  const [renameDirty, setRenameDirty] = useState(false);
   const [inviteContactId, setInviteContactId] = useState("");
   const [confirmPromotePeerId, setConfirmPromotePeerId] = useState<
     string | null
@@ -62,10 +75,13 @@ function GroupMembersPanelContent({
   const [successorPeerId, setSuccessorPeerId] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [rotationWarning, setRotationWarning] = useState<string | null>(null);
 
   useEffect(() => {
-    setRenameDraft(conversation.name);
-  }, [conversation.name]);
+    if (!renameDirty) {
+      setRenameDraft(currentGroupName);
+    }
+  }, [currentGroupName, renameDirty]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -127,8 +143,9 @@ function GroupMembersPanelContent({
 
   const renameMutation = useMutation({
     mutationFn: (name: string) =>
-      client.renameGroup({ conversationId: conversation.id, name }),
+      e2ee.manager.renameGroupEncrypted(conversation.id, name),
     onSuccess: () => {
+      setRenameDirty(false);
       setActionError(null);
       setStatusNotice("Group renamed.");
       refreshGroupState();
@@ -140,8 +157,15 @@ function GroupMembersPanelContent({
   });
 
   const inviteMutation = useMutation({
-    mutationFn: (contactId: string) =>
-      client.inviteToGroup({ conversationId: conversation.id, contactId }),
+    mutationFn: async (contactId: string) => {
+      const contact = (contactsQuery.data?.contacts ?? []).find(
+        (c) => c.id === contactId,
+      );
+      if (!contact) {
+        throw new Error("Contact not found.");
+      }
+      await e2ee.manager.inviteToGroupEncrypted(conversation.id, contact);
+    },
     onSuccess: () => {
       setActionError(null);
       setInviteContactId("");
@@ -199,18 +223,42 @@ function GroupMembersPanelContent({
   });
 
   const removeMutation = useMutation({
-    mutationFn: (peerId: string) =>
-      client.removeGroupMember({ conversationId: conversation.id, peerId }),
-    onSuccess: () => {
+    mutationFn: async (peerId: string) =>
+      e2ee.manager.removeGroupMemberAndRotate(conversation.id, peerId),
+    onSuccess: (result) => {
       setActionError(null);
       setConfirmRemovePeerId(null);
-      setStatusNotice("Member removed.");
+      if (result.rotationError) {
+        setStatusNotice(null);
+        setRotationWarning(
+          "Member removed, but group keys could not be rotated. Retry to revoke access.",
+        );
+      } else {
+        setRotationWarning(null);
+        setStatusNotice("Member removed.");
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.groupInvites });
       refreshGroupState();
     },
     onError: (err) => {
       setStatusNotice(null);
       setActionError(formatConnectError(err, "Could not remove member."));
+    },
+  });
+
+  const retryRotationMutation = useMutation({
+    mutationFn: () =>
+      e2ee.manager.rotateGroupKeys(conversation.id, { rotateMetaKey: true }),
+    onSuccess: () => {
+      setRotationWarning(null);
+      setActionError(null);
+      setStatusNotice("Group keys rotated.");
+    },
+    onError: (err) => {
+      setStatusNotice(null);
+      setActionError(
+        formatConnectError(err, "Could not rotate group keys. Try again."),
+      );
     },
   });
 
@@ -230,11 +278,12 @@ function GroupMembersPanelContent({
   });
 
   const leaveMutation = useMutation({
-    mutationFn: (nextAdminPeerId: string) =>
-      client.leaveGroup({
+    mutationFn: async (nextAdminPeerId: string) => {
+      await client.leaveGroup({
         conversationId: conversation.id,
         successorPeerId: nextAdminPeerId,
-      }),
+      });
+    },
     onSuccess: () => {
       setActionError(null);
       setConfirmLeave(false);
@@ -313,18 +362,29 @@ function GroupMembersPanelContent({
     (a, b) => Number(b.isSelf) - Number(a.isSelf),
   );
   const contacts = contactsQuery.data?.contacts ?? [];
+  const decryptedContactNames = useDecryptedContactNames(contacts);
+  const contactLabel = (contact: { id: string; displayName: string }) =>
+    decryptedContactNames.get(contact.id) || contact.displayName;
+  const memberLabel = (member: {
+    peerId: string;
+    isSelf: boolean;
+    displayName: string;
+  }) =>
+    !member.isSelf && member.peerId
+      ? decryptedContactNames.get(member.peerId) || member.displayName
+      : member.displayName;
 
   const identityEntries: PeerIdentityEntry[] = [
     ...members.map((member) => ({
       peerId: member.peerId,
       keyId: member.keyId,
-      displayName: member.displayName,
+      displayName: memberLabel(member),
       isSelf: member.isSelf,
     })),
     ...contacts.map((contact) => ({
       peerId: contact.id,
       keyId: contact.keyId,
-      displayName: contact.displayName,
+      displayName: contactLabel(contact),
     })),
   ];
   const collidingPeerIds = findCollidingPeerIds(identityEntries);
@@ -374,10 +434,12 @@ function GroupMembersPanelContent({
   const trimmedRename = renameDraft.trim();
   const isRenameOverLimit =
     getUtf8ByteLength(trimmedRename) > MAX_GROUP_NAME_BYTES;
-  const contactNames = contacts.map((contact) => contact.displayName);
-  const otherGroupNames = (conversationsQuery.data?.conversations ?? [])
+  const contactNames = contacts.map((contact) => contactLabel(contact));
+  const allConversations = conversationsQuery.data?.conversations ?? [];
+  const decryptedGroupNames = useDecryptedGroupNames(allConversations);
+  const otherGroupNames = allConversations
     .filter((c) => c.kind === "group" && c.id !== conversation.id)
-    .map((c) => c.name);
+    .map((c) => decryptedGroupNames.get(c.id) ?? "");
   const renameCollisionWarning = getGroupNameCollisionWarning(
     trimmedRename,
     contactNames,
@@ -391,6 +453,7 @@ function GroupMembersPanelContent({
     promoteMutation.isPending ||
     demoteMutation.isPending ||
     removeMutation.isPending ||
+    retryRotationMutation.isPending ||
     stepDownMutation.isPending ||
     leaveMutation.isPending ||
     sendDMMutation.isPending ||
@@ -412,7 +475,7 @@ function GroupMembersPanelContent({
       );
       return;
     }
-    if (trimmedRename === conversation.name) {
+    if (trimmedRename === currentGroupName) {
       return;
     }
     setStatusNotice(null);
@@ -468,6 +531,25 @@ function GroupMembersPanelContent({
             </div>
           ) : null}
 
+          {rotationWarning ? (
+            <div
+              role="alert"
+              className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              <p>{rotationWarning}</p>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => retryRotationMutation.mutate()}
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-amber-400 bg-wk-bg px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 disabled:opacity-50 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/50"
+              >
+                {retryRotationMutation.isPending
+                  ? "Rotating keys…"
+                  : "Retry key rotation"}
+              </button>
+            </div>
+          ) : null}
+
           {statusNotice ? (
             <p
               role="status"
@@ -495,6 +577,7 @@ function GroupMembersPanelContent({
                   type="text"
                   value={renameDraft}
                   onChange={(e) => {
+                    setRenameDirty(true);
                     setRenameDraft(e.target.value);
                     if (actionError) {
                       setActionError(null);
@@ -509,7 +592,7 @@ function GroupMembersPanelContent({
                     isBusy ||
                     !trimmedRename ||
                     isRenameOverLimit ||
-                    trimmedRename === conversation.name
+                    trimmedRename === currentGroupName
                   }
                   className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-2 text-xs font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                 >
@@ -554,11 +637,10 @@ function GroupMembersPanelContent({
                   <option value="">Select a contact…</option>
                   {invitableContacts.map((contact) => {
                     const host = extractVerifiedHost(contact.baseUrl);
+                    const label = contactLabel(contact);
                     return (
                       <option key={contact.id} value={contact.id}>
-                        {host
-                          ? `${contact.displayName} (${host})`
-                          : contact.displayName}
+                        {host ? `${label} (${host})` : label}
                       </option>
                     );
                   })}
@@ -582,6 +664,12 @@ function GroupMembersPanelContent({
               <ul aria-label="Pending group invites" className="space-y-2">
                 {pendingOutgoingInvites.map((inv) => {
                   const host = extractVerifiedHost(inv.inviteeBaseUrl);
+                  const matchedContact = inv.inviteeBaseUrl
+                    ? contacts.find((c) => c.baseUrl === inv.inviteeBaseUrl)
+                    : undefined;
+                  const inviteeName = matchedContact
+                    ? contactLabel(matchedContact)
+                    : inv.inviteeDisplayName || "Unknown";
                   const isRevoking =
                     revokeInviteMutation.isPending &&
                     revokeInviteMutation.variables === inv.inviteId;
@@ -592,7 +680,7 @@ function GroupMembersPanelContent({
                     >
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-medium text-wk-text">
-                          <bdi>{inv.inviteeDisplayName || "Unknown"}</bdi>
+                          <bdi>{inviteeName}</bdi>
                         </p>
                         {host ? (
                           <p
@@ -681,11 +769,11 @@ function GroupMembersPanelContent({
                     className="rounded-xl border border-wk-line bg-wk-bg p-3"
                   >
                     <div className="flex items-start gap-2.5">
-                      <Avatar name={member.displayName} size="sm" />
+                      <Avatar name={memberLabel(member)} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-sm font-medium text-wk-text">
-                            <bdi>{member.displayName}</bdi>
+                            <bdi>{memberLabel(member)}</bdi>
                           </span>
                           {showInlineHost ? (
                             <span
@@ -943,11 +1031,10 @@ function GroupMembersPanelContent({
                         <option value="">Select a member…</option>
                         {otherMembers.map((member) => {
                           const host = extractVerifiedHost(member.baseUrl);
+                          const label = memberLabel(member);
                           return (
                             <option key={member.peerId} value={member.peerId}>
-                              {host
-                                ? `${member.displayName} (${host})`
-                                : member.displayName}
+                              {host ? `${label} (${host})` : label}
                             </option>
                           );
                         })}

@@ -17,8 +17,11 @@ SELECT
     md.message_id,
     md.peer_id,
     p.public_id AS peer_public_id,
-    p.display_name,
-    p.base_url,
+    p.display_name_ciphertext,
+    p.display_name_nonce,
+    p.base_url_ciphertext,
+    p.base_url_nonce,
+    p.base_url_blind_index,
     md.status,
     md.error_message,
     md.updated_at

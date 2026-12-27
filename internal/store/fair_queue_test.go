@@ -11,13 +11,24 @@ import (
 func seedFairQueuePeers(t *testing.T, st *Store, nowMs int64) (int64, int64, int64) {
 	t.Helper()
 	makePeer := func(pubID, url string) int64 {
+		urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL(url)
+		if err != nil {
+			t.Fatalf("EncryptPeerBaseURL(%s): %v", pubID, err)
+		}
+		nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, pubID)
+		if err != nil {
+			t.Fatalf("EncryptPeerDisplayName(%s): %v", pubID, err)
+		}
 		p, err := st.Writer().InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
-			PublicID:        pubID,
-			BaseUrl:         url,
-			DisplayName:     pubID,
-			SupportedSuites: "mldsa65-ed25519-v1",
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              pubID,
+			BaseUrlCiphertext:     urlCT,
+			BaseUrlNonce:          urlNonce,
+			BaseUrlBlindIndex:     urlIdx,
+			DisplayNameCiphertext: nameCT,
+			DisplayNameNonce:      nameNonce,
+			SupportedSuites:       "mldsa65-ed25519-v1",
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if err != nil {
 			t.Fatalf("InsertVerifiedGroupPeer(%s): %v", pubID, err)
@@ -41,8 +52,6 @@ func TestListDueOutboxFairParityAndWindowPlan(t *testing.T) {
 			PublicID:       id,
 			ConversationID: convID,
 			Direction:      "outgoing",
-			ContentType:    "text/plain",
-			Body:           id,
 			Status:         "pending",
 			CreatedAt:      nowMs,
 			UpdatedAt:      nowMs,
@@ -55,7 +64,6 @@ func TestListDueOutboxFairParityAndWindowPlan(t *testing.T) {
 
 	conv, err := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 		PublicID:  "grp-fair",
-		Name:      "Fair",
 		OwnRole:   "member",
 		CreatedAt: nowMs,
 		UpdatedAt: nowMs,
@@ -178,15 +186,16 @@ func TestListDueControlOutboxFairParityAndWindowPlan(t *testing.T) {
 	}
 	for _, s := range specs {
 		if _, err := st.Writer().UpsertControlOutbox(t.Context(), sqlcgen.UpsertControlOutboxParams{
-			RpcType:       "deliver_group_event",
-			PeerID:        s.peerID,
-			DedupeKey:     s.key,
-			Payload:       []byte{},
-			Attempts:      0,
-			NextAttemptAt: s.nextAttemptAt,
-			MaxRetryUntil: nowMs + 100000,
-			CreatedAt:     nowMs,
-			UpdatedAt:     nowMs,
+			RpcType:           "deliver_group_event",
+			PeerID:            s.peerID,
+			DedupeKey:         s.key,
+			PayloadCiphertext: []byte{},
+			PayloadNonce:      []byte{},
+			Attempts:          0,
+			NextAttemptAt:     s.nextAttemptAt,
+			MaxRetryUntil:     nowMs + 100000,
+			CreatedAt:         nowMs,
+			UpdatedAt:         nowMs,
 		}); err != nil {
 			t.Fatalf("UpsertControlOutbox(%s): %v", s.key, err)
 		}

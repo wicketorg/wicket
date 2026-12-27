@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -12,15 +13,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 	"uuid"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/nameutil"
@@ -76,12 +80,38 @@ type Config struct {
 	// PeerKeyLimiter optionally rate-limits verified peer requests by key_id.
 	PeerKeyLimiter *edge.Limiter
 
+	// PreDialLimiter optionally rate-limits outbound GetServerKey catch-up calls
+	// triggered by out-of-order RotateKey requests.
+	PreDialLimiter *edge.Limiter
+
+	// PeerAuth optionally overrides the authenticator used for verified
+	// GetServerKey catch-up on out-of-order RotateKey requests.
+	PeerAuth *peertransport.Authenticator
+
 	// IsOwnAudience optionally overrides normalized PublicURL audience matching.
 	IsOwnAudience peertransport.AudienceMatcher
 
 	// PendingPeerMaterializer optionally materializes matching group_pending_peers
 	// rows into conversation_members when a peer is verified via 1-on-1 linking.
 	PendingPeerMaterializer peertransport.PendingPeerMaterializer
+
+	// ControlOutbox optionally registers the outbound rotate_key handler and
+	// wakes the worker after ClientService.RotateServerKey.
+	ControlOutbox *controloutbox.Worker
+
+	// ControlOutboxWaker optionally overrides waking the control_outbox worker.
+	ControlOutboxWaker ControlOutboxWaker
+
+	// RequireStepUp gates sensitive RPCs such as RotateServerKey.
+	RequireStepUp func(ctx context.Context) error
+
+	// ResignOwnerE2EEBinding re-signs the owner E2EE identity binding on key
+	// rotation (no-op when nil).
+	ResignOwnerE2EEBinding ResignOwnerE2EEBindingFunc
+
+	// GetOwnerE2EEBinding supplies the owner E2EE identity binding for
+	// GetServerKey responses (no-op when nil).
+	GetOwnerE2EEBinding GetOwnerE2EEBindingFunc
 
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
@@ -91,19 +121,25 @@ type Config struct {
 }
 
 // Service implements invite management, peer invite handshakes (PeerService.AcceptInvite),
-// and contact management (ListContacts, RemoveContact).
+// server signing-key rotation, and contact management (ListContacts, RemoveContact).
 type Service struct {
-	store               *store.Store
-	publicURL           string
-	isOwnAudience       peertransport.AudienceMatcher
-	inviteTTL           time.Duration
-	registry            *peercrypto.Registry
-	coder               *peercrypto.EnvelopeCoder
-	peerClient          *peerclient.Client
-	peerKeyLimiter      *edge.Limiter
-	now                 func() time.Time
-	logger              *slog.Logger
-	pendingMaterializer peertransport.PendingPeerMaterializer
+	store                  *store.Store
+	publicURL              string
+	isOwnAudience          peertransport.AudienceMatcher
+	inviteTTL              time.Duration
+	registry               *peercrypto.Registry
+	coder                  *peercrypto.EnvelopeCoder
+	peerClient             *peerclient.Client
+	peerKeyLimiter         *edge.Limiter
+	peerAuth               *peertransport.Authenticator
+	now                    func() time.Time
+	logger                 *slog.Logger
+	pendingMaterializer    peertransport.PendingPeerMaterializer
+	controlOutbox          *controloutbox.Worker
+	controlOutboxWaker     ControlOutboxWaker
+	requireStepUp          func(ctx context.Context) error
+	resignOwnerE2EEBinding ResignOwnerE2EEBindingFunc
+	getOwnerE2EEBinding    GetOwnerE2EEBindingFunc
 }
 
 // NewService constructs a peer Service backed by st.
@@ -150,23 +186,60 @@ func NewService(st *store.Store, cfg Config) (*Service, error) {
 		isOwnAudience = peertransport.NewAudienceMatcher(publicURL)
 	}
 
-	return &Service{
-		store:               st,
-		publicURL:           publicURL,
-		isOwnAudience:       isOwnAudience,
-		inviteTTL:           inviteTTL,
-		registry:            registry,
-		coder:               coder,
-		peerClient:          pc,
-		peerKeyLimiter:      cfg.PeerKeyLimiter,
-		now:                 nowFn,
-		logger:              cmp.Or(cfg.Logger, slog.Default()),
-		pendingMaterializer: cfg.PendingPeerMaterializer,
-	}, nil
+	waker := cfg.ControlOutboxWaker
+	if waker == nil && cfg.ControlOutbox != nil {
+		waker = cfg.ControlOutbox
+	}
+
+	peerAuth := cfg.PeerAuth
+	if peerAuth == nil {
+		auth, authErr := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+			Store:          st,
+			Coder:          coder,
+			Registry:       registry,
+			PeerClient:     pc,
+			PeerKeyLimiter: cfg.PeerKeyLimiter,
+			PreDialLimiter: cfg.PreDialLimiter,
+			IsOwnAudience:  isOwnAudience,
+			Now:            nowFn,
+			Logger:         cmp.Or(cfg.Logger, slog.Default()),
+		})
+		if authErr != nil {
+			return nil, fmt.Errorf("initialize peer authenticator: %w", authErr)
+		}
+		peerAuth = auth
+	}
+
+	s := &Service{
+		store:                  st,
+		publicURL:              publicURL,
+		isOwnAudience:          isOwnAudience,
+		inviteTTL:              inviteTTL,
+		registry:               registry,
+		coder:                  coder,
+		peerClient:             pc,
+		peerKeyLimiter:         cfg.PeerKeyLimiter,
+		peerAuth:               peerAuth,
+		now:                    nowFn,
+		logger:                 cmp.Or(cfg.Logger, slog.Default()),
+		pendingMaterializer:    cfg.PendingPeerMaterializer,
+		controlOutbox:          cfg.ControlOutbox,
+		controlOutboxWaker:     waker,
+		requireStepUp:          cfg.RequireStepUp,
+		resignOwnerE2EEBinding: cfg.ResignOwnerE2EEBinding,
+		getOwnerE2EEBinding:    cfg.GetOwnerE2EEBinding,
+	}
+	if s.controlOutbox != nil {
+		s.controlOutbox.Register(controloutbox.RPCTypeRotateKey, controloutbox.Handler{
+			RequiresPeerKey: true,
+			Deliver:         s.deliverRotateKeyTask,
+		})
+	}
+	return s, nil
 }
 
 // EnsureServerKeys idempotently ensures this server's local signing keypair exists.
-func (s *Service) EnsureServerKeys(ctx context.Context) (sqlcgen.ServerKey, error) {
+func (s *Service) EnsureServerKeys(ctx context.Context) (store.ServerKey, error) {
 	return EnsureServerKeys(ctx, s.store, s.registry, s.now)
 }
 
@@ -204,19 +277,45 @@ func (s *Service) CreateInvite(
 	nowMs := now.UnixMilli()
 	expiresAtMs := now.Add(s.inviteTTL).UnixMilli()
 
-	row, err := s.store.Writer().InsertInvite(ctx, sqlcgen.InsertInviteParams{
-		PublicID:  uuid.NewV7().String(),
-		TokenHash: tokenHash,
-		Label:     label,
-		CreatedAt: nowMs,
-		ExpiresAt: expiresAtMs,
+	invitePublicID := uuid.NewV7().String()
+	labelCT, labelNonce, encErr := s.store.EncryptInviteLabel(invitePublicID, label)
+	if encErr != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "encrypt invite label: %v", encErr).WithCause(encErr)
+	}
+
+	var row sqlcgen.Invite
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		cur, curErr := q.GetActiveServerKey(ctx)
+		if curErr != nil {
+			return fmt.Errorf("reload active server key: %w", curErr)
+		}
+		if cur.KeyID != key.KeyID {
+			return connect.NewError(connect.CodeAborted, "server key was rotated concurrently; please try again")
+		}
+		var insErr error
+		row, insErr = q.InsertInvite(ctx, sqlcgen.InsertInviteParams{
+			PublicID:        invitePublicID,
+			TokenHash:       tokenHash,
+			LabelCiphertext: labelCT,
+			LabelNonce:      labelNonce,
+			CreatedAt:       nowMs,
+			ExpiresAt:       expiresAtMs,
+		})
+		return insErr
 	})
 	if err != nil {
+		if _, ok := errors.AsType[*connect.Error](err); ok {
+			return nil, err
+		}
 		return nil, connect.Errorf(connect.CodeInternal, "insert invite: %v", err).WithCause(err)
 	}
 
+	invProto, invErr := s.inviteToProto(row)
+	if invErr != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "decrypt invite label: %v", invErr).WithCause(invErr)
+	}
 	return &wicketv1.CreateInviteResponse{
-		Invite:     inviteToProto(row),
+		Invite:     invProto,
 		InviteUrl:  inviteURL,
 		InviteCode: inviteCode,
 	}, nil
@@ -234,7 +333,11 @@ func (s *Service) ListInvites(
 
 	invites := make([]*wicketv1.Invite, 0, len(rows))
 	for _, row := range rows {
-		invites = append(invites, inviteToProto(row))
+		invProto, invErr := s.inviteToProto(row)
+		if invErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "decrypt invite label: %v", invErr).WithCause(invErr)
+		}
+		invites = append(invites, invProto)
 	}
 
 	return &wicketv1.ListInvitesResponse{
@@ -316,7 +419,7 @@ func (s *Service) RedeemInvite(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "you cannot redeem your own invite")
 	}
 
-	if err = checkPeerIdentity(ctx, s.store.Reader(), targetBaseURL, parsed.Fingerprint); err != nil {
+	if err = checkPeerIdentity(ctx, s.store, s.store.Reader(), targetBaseURL, parsed.Fingerprint); err != nil {
 		return nil, toConnectError(err)
 	}
 
@@ -412,6 +515,11 @@ func (s *Service) RedeemInvite(
 	hostKeyID := peercrypto.KeyID(acceptResp.GetSuiteId(), acceptResp.GetPublicKey())
 	nowMs := s.now().UnixMilli()
 
+	linkedParams, encErr := s.prepareLinkedPeerParams(targetBaseURL, hostDisplayName, acceptResp.GetSuiteId(), hostKeyID, acceptResp.GetPublicKey(), hostSuites, nowMs)
+	if encErr != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "encrypt peer fields: %v", encErr).WithCause(encErr)
+	}
+
 	var contact *wicketv1.Contact
 	var eventID int64
 	var pendingEventIDs []int64
@@ -419,15 +527,7 @@ func (s *Service) RedeemInvite(
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		var upsertErr error
-		contact, eventID, upsertErr = upsertLinkedPeerTx(ctx, q, linkedPeerParams{
-			baseURL:         targetBaseURL,
-			displayName:     hostDisplayName,
-			suiteID:         acceptResp.GetSuiteId(),
-			keyID:           hostKeyID,
-			publicKey:       acceptResp.GetPublicKey(),
-			supportedSuites: hostSuites,
-			nowMs:           nowMs,
-		})
+		contact, eventID, upsertErr = upsertLinkedPeerTx(ctx, s.store, q, linkedParams)
 		if upsertErr != nil {
 			return upsertErr
 		}
@@ -533,11 +633,16 @@ func (s *Service) AcceptInvite(
 	if _, err = lookupValidInvite(ctx, s.store.Reader(), tokenHash, nowMs); err != nil {
 		return nil, toConnectError(err)
 	}
-	if err = checkPeerIdentity(ctx, s.store.Reader(), joinerBaseURL, joinerKeyID); err != nil {
+	if err = checkPeerIdentity(ctx, s.store, s.store.Reader(), joinerBaseURL, joinerKeyID); err != nil {
 		return nil, toConnectError(err)
 	}
 	if err = s.verifyServerKey(ctx, joinerBaseURL, env.GetSuiteId(), joinerKeyID); err != nil {
 		return nil, err
+	}
+
+	linkedParams, encErr := s.prepareLinkedPeerParams(joinerBaseURL, joinerDisplayName, acceptReq.GetSuiteId(), joinerKeyID, acceptReq.GetPublicKey(), joinerSuites, nowMs)
+	if encErr != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "encrypt peer fields: %v", encErr).WithCause(encErr)
 	}
 
 	var eventID int64
@@ -547,20 +652,19 @@ func (s *Service) AcceptInvite(
 		if blockErr := checkPeerNotBlocked(ctx, q, joinerKeyID); blockErr != nil {
 			return blockErr
 		}
+		curKey, curKeyErr := q.GetActiveServerKey(ctx)
+		if curKeyErr != nil {
+			return fmt.Errorf("reload active server key: %w", curKeyErr)
+		}
+		if curKey.KeyID != localKey.KeyID {
+			return connect.NewError(connect.CodeFailedPrecondition, "this invite has been revoked")
+		}
 		inv, lookupErr := lookupValidInvite(ctx, q, tokenHash, nowMs)
 		if lookupErr != nil {
 			return lookupErr
 		}
 
-		peerRow, upsertErr := upsertPeerAndKeyTx(ctx, q, linkedPeerParams{
-			baseURL:         joinerBaseURL,
-			displayName:     joinerDisplayName,
-			suiteID:         acceptReq.GetSuiteId(),
-			keyID:           joinerKeyID,
-			publicKey:       acceptReq.GetPublicKey(),
-			supportedSuites: joinerSuites,
-			nowMs:           nowMs,
-		})
+		peerRow, upsertErr := upsertPeerAndKeyTx(ctx, q, linkedParams)
 		if upsertErr != nil {
 			return upsertErr
 		}
@@ -589,15 +693,22 @@ func (s *Service) AcceptInvite(
 			return convErr
 		}
 
+		serverKeys, skErr := peertransport.LoadValidPeerServerKeys(ctx, q, peerRow.ID, nowMs)
+		if skErr != nil {
+			return fmt.Errorf("load peer keys: %w", skErr)
+		}
 		contact := &wicketv1.Contact{
 			Id:              peerRow.PublicID,
-			DisplayName:     peerRow.DisplayName,
-			BaseUrl:         peerRow.BaseUrl,
+			DisplayName:     linkedParams.displayName,
+			BaseUrl:         linkedParams.baseURL,
 			KeyId:           joinerKeyID,
 			ConversationId:  conv.PublicID,
 			CreatedAtUnixMs: peerRow.CreatedAt,
+			PublicKey:       linkedParams.publicKey,
+			SuiteId:         linkedParams.suiteID,
+			ServerKeys:      serverKeys,
 		}
-		ev, evErr := events.InsertTx(ctx, q, events.ContactAdded(contact), nowMs)
+		ev, evErr := events.InsertTx(ctx, s.store, q, events.ContactAdded(contact), nowMs)
 		if evErr != nil {
 			return evErr
 		}
@@ -664,19 +775,57 @@ func (s *Service) GetServerKey(
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "nonce must be %d bytes", peercrypto.ServerKeyNonceSize)
 	}
 
-	key, err := s.loadActiveServerKey(ctx)
+	var keyRow sqlcgen.ServerKey
+	var rotRows []sqlcgen.ServerKeyRotation
+	if err := s.store.WithReadTx(ctx, func(q *sqlcgen.Queries) error {
+		var readErr error
+		keyRow, readErr = q.GetActiveServerKey(ctx)
+		if readErr != nil {
+			return readErr
+		}
+		rotRows, readErr = q.ListServerKeyRotations(ctx)
+		return readErr
+	}); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
+		}
+		return nil, connect.Errorf(connect.CodeInternal, "load server key snapshot: %v", err).WithCause(err)
+	}
+	key, err := s.store.DecryptServerKey(keyRow)
 	if err != nil {
-		return nil, err
+		return nil, connect.Errorf(connect.CodeInternal, "decrypt active server key: %v", err).WithCause(err)
 	}
 	sig, err := peercrypto.SignServerKeyProof(s.registry, key.SuiteID, key.PrivateKey, s.publicURL, nonce)
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInternal, "sign server key proof: %v", err).WithCause(err)
 	}
+	if len(rotRows) > peercrypto.MaxRotationChainLen {
+		rotRows = rotRows[len(rotRows)-peercrypto.MaxRotationChainLen:]
+	}
+	chain := make([]*wicketv1.KeyRotationStatement, 0, len(rotRows))
+	for _, row := range rotRows {
+		var stmt wicketv1.KeyRotationStatement
+		if unmErr := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(row.StatementProto, &stmt); unmErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "unmarshal rotation statement: %v", unmErr).WithCause(unmErr)
+		}
+		chain = append(chain, &stmt)
+	}
+
+	var binding *wicketv1.OwnerE2EEBinding
+	if s.getOwnerE2EEBinding != nil {
+		binding, err = s.getOwnerE2EEBinding(ctx)
+		if err != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "load owner E2EE binding: %v", err).WithCause(err)
+		}
+	}
+
 	return &wicketv1.GetServerKeyResponse{
-		SuiteId:   key.SuiteID,
-		PublicKey: key.PublicKey,
-		BaseUrl:   s.publicURL,
-		Signature: sig,
+		SuiteId:          key.SuiteID,
+		PublicKey:        key.PublicKey,
+		BaseUrl:          s.publicURL,
+		Signature:        sig,
+		RotationChain:    chain,
+		OwnerE2EeBinding: binding,
 	}, nil
 }
 
@@ -694,7 +843,7 @@ func (s *Service) verifyServerKey(ctx context.Context, baseURL, suiteID, keyID s
 		}
 		err = errors.New("served key suite does not match the signed invite request")
 	}
-	s.logger.Warn("could not verify joiner server key", "base_url", baseURL, "err", err)
+	s.logger.Warn("could not verify joiner server key", "err", peerclient.LocalErrorMessage(err))
 	return connect.NewError(connect.CodeFailedPrecondition, msgServerKeyUnverified)
 }
 
@@ -708,15 +857,33 @@ func (s *Service) ListContacts(
 		return nil, connect.Errorf(connect.CodeInternal, "list contacts: %v", err).WithCause(err)
 	}
 
+	nowMs := s.now().UnixMilli()
+	peerKeysByPeer, err := peertransport.LoadAllValidPeerServerKeys(ctx, s.store.Reader(), nowMs)
+	if err != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "load peer keys: %v", err).WithCause(err)
+	}
+
 	contacts := make([]*wicketv1.Contact, 0, len(rows))
 	for _, row := range rows {
+		displayName, decErr := s.store.DecryptPeerDisplayName(row.BaseUrlBlindIndex, row.DisplayNameCiphertext, row.DisplayNameNonce)
+		if decErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "decrypt contact display_name: %v", decErr).WithCause(decErr)
+		}
+		baseURL, decErr := s.store.DecryptPeerBaseURL(row.BaseUrlBlindIndex, row.BaseUrlCiphertext, row.BaseUrlNonce)
+		if decErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "decrypt contact base_url: %v", decErr).WithCause(decErr)
+		}
 		contacts = append(contacts, &wicketv1.Contact{
-			Id:              row.PublicID,
-			DisplayName:     row.DisplayName,
-			BaseUrl:         row.BaseUrl,
-			KeyId:           row.KeyID,
-			ConversationId:  row.ConversationID,
-			CreatedAtUnixMs: row.CreatedAt,
+			Id:                row.PublicID,
+			DisplayName:       displayName,
+			BaseUrl:           baseURL,
+			KeyId:             row.KeyID,
+			ConversationId:    row.ConversationID,
+			CreatedAtUnixMs:   row.CreatedAt,
+			EncryptedNickname: row.EncryptedNickname,
+			PublicKey:         row.PublicKey,
+			SuiteId:           row.SuiteID,
+			ServerKeys:        peerKeysByPeer[row.ID],
 		})
 	}
 
@@ -793,7 +960,7 @@ func (s *Service) RemoveContact(
 			}
 		}
 
-		ev, evErr := events.InsertTx(ctx, q, events.ContactRemoved(peerRow.PublicID, convPublicID), nowMs)
+		ev, evErr := events.InsertTx(ctx, s.store, q, events.ContactRemoved(peerRow.PublicID, convPublicID), nowMs)
 		if evErr != nil {
 			return evErr
 		}
@@ -813,13 +980,51 @@ func (s *Service) RemoveContact(
 }
 
 type linkedPeerParams struct {
-	baseURL         string
-	displayName     string
-	suiteID         string
-	keyID           string
-	publicKey       []byte
-	supportedSuites []string
-	nowMs           int64
+	baseURL               string
+	baseURLCiphertext     []byte
+	baseURLNonce          []byte
+	baseURLBlindIndex     []byte
+	displayName           string
+	displayNameCiphertext []byte
+	displayNameNonce      []byte
+	suiteID               string
+	keyID                 string
+	publicKey             []byte
+	supportedSuites       []string
+	nowMs                 int64
+}
+
+func (s *Service) prepareLinkedPeerParams(
+	baseURL string,
+	displayName string,
+	suiteID string,
+	keyID string,
+	publicKey []byte,
+	supportedSuites []string,
+	nowMs int64,
+) (linkedPeerParams, error) {
+	urlCT, urlNonce, urlIdx, err := s.store.EncryptPeerBaseURL(baseURL)
+	if err != nil {
+		return linkedPeerParams{}, err
+	}
+	nameCT, nameNonce, err := s.store.EncryptPeerDisplayName(urlIdx, displayName)
+	if err != nil {
+		return linkedPeerParams{}, err
+	}
+	return linkedPeerParams{
+		baseURL:               baseURL,
+		baseURLCiphertext:     urlCT,
+		baseURLNonce:          urlNonce,
+		baseURLBlindIndex:     urlIdx,
+		displayName:           displayName,
+		displayNameCiphertext: nameCT,
+		displayNameNonce:      nameNonce,
+		suiteID:               suiteID,
+		keyID:                 keyID,
+		publicKey:             publicKey,
+		supportedSuites:       supportedSuites,
+		nowMs:                 nowMs,
+	}, nil
 }
 
 func (s *Service) materializePendingPeersTx(
@@ -847,6 +1052,7 @@ func (s *Service) notifyPendingEvents(ids []int64, wake bool) {
 
 func upsertLinkedPeerTx(
 	ctx context.Context,
+	st *store.Store,
 	q *sqlcgen.Queries,
 	p linkedPeerParams,
 ) (*wicketv1.Contact, int64, error) {
@@ -860,16 +1066,23 @@ func upsertLinkedPeerTx(
 		return nil, 0, err
 	}
 
+	serverKeys, skErr := peertransport.LoadValidPeerServerKeys(ctx, q, peerRow.ID, p.nowMs)
+	if skErr != nil {
+		return nil, 0, fmt.Errorf("load peer keys: %w", skErr)
+	}
 	contact := &wicketv1.Contact{
 		Id:              peerRow.PublicID,
-		DisplayName:     peerRow.DisplayName,
-		BaseUrl:         peerRow.BaseUrl,
+		DisplayName:     p.displayName,
+		BaseUrl:         p.baseURL,
 		KeyId:           p.keyID,
 		ConversationId:  conv.PublicID,
 		CreatedAtUnixMs: peerRow.CreatedAt,
+		PublicKey:       p.publicKey,
+		SuiteId:         p.suiteID,
+		ServerKeys:      serverKeys,
 	}
 
-	ev, err := events.InsertTx(ctx, q, events.ContactAdded(contact), p.nowMs)
+	ev, err := events.InsertTx(ctx, st, q, events.ContactAdded(contact), p.nowMs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -892,18 +1105,21 @@ func checkPeerNotBlocked(ctx context.Context, q *sqlcgen.Queries, keyID string) 
 
 // checkPeerIdentity refuses a new key for a known base URL and a known key at
 // another base URL. The key is the peer identity; a pinned key is never replaced.
-func checkPeerIdentity(ctx context.Context, q *sqlcgen.Queries, baseURL, keyID string) error {
-	peerRow, err := q.GetPeerByBaseURL(ctx, baseURL)
+func checkPeerIdentity(ctx context.Context, st *store.Store, q *sqlcgen.Queries, baseURL, keyID string) error {
+	blindIdx := st.PeerBaseURLBlindIndex(baseURL)
+	return checkPeerIdentityWithBlindIndex(ctx, q, blindIdx, keyID)
+}
+
+func checkPeerIdentityWithBlindIndex(ctx context.Context, q *sqlcgen.Queries, blindIdx []byte, keyID string) error {
+	peerRow, err := q.GetPeerByBaseURLBlindIndex(ctx, blindIdx)
 	switch {
 	case err == nil:
 		keys, keysErr := q.ListPeerKeysByPeerID(ctx, peerRow.ID)
 		if keysErr != nil {
 			return fmt.Errorf("list peer keys: %w", keysErr)
 		}
-		for _, k := range keys {
-			if k.KeyID != keyID {
-				return connect.NewError(connect.CodeFailedPrecondition, msgContactKeyChanged)
-			}
+		if len(keys) > 0 && !slices.ContainsFunc(keys, func(k sqlcgen.PeerKey) bool { return k.KeyID == keyID }) {
+			return connect.NewError(connect.CodeFailedPrecondition, msgContactKeyChanged)
 		}
 	case !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("lookup peer by base URL: %w", err)
@@ -912,7 +1128,7 @@ func checkPeerIdentity(ctx context.Context, q *sqlcgen.Queries, baseURL, keyID s
 	pinned, err := q.GetPeerWithKeyByKeyID(ctx, keyID)
 	switch {
 	case err == nil:
-		if pinned.BaseUrl != baseURL {
+		if !bytes.Equal(pinned.BaseUrlBlindIndex, blindIdx) {
 			return connect.NewError(connect.CodeFailedPrecondition, msgContactAtOtherURL)
 		}
 	case !errors.Is(err, sql.ErrNoRows):
@@ -953,17 +1169,20 @@ func upsertPeerAndKeyTx(
 	q *sqlcgen.Queries,
 	p linkedPeerParams,
 ) (sqlcgen.Peer, error) {
-	if err := checkPeerIdentity(ctx, q, p.baseURL, p.keyID); err != nil {
+	if err := checkPeerIdentityWithBlindIndex(ctx, q, p.baseURLBlindIndex, p.keyID); err != nil {
 		return sqlcgen.Peer{}, err
 	}
 
 	peerRow, err := q.UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
-		PublicID:        uuid.NewV7().String(),
-		BaseUrl:         p.baseURL,
-		DisplayName:     p.displayName,
-		SupportedSuites: strings.Join(p.supportedSuites, ","),
-		CreatedAt:       p.nowMs,
-		UpdatedAt:       p.nowMs,
+		PublicID:              uuid.NewV7().String(),
+		BaseUrlCiphertext:     p.baseURLCiphertext,
+		BaseUrlNonce:          p.baseURLNonce,
+		BaseUrlBlindIndex:     p.baseURLBlindIndex,
+		DisplayNameCiphertext: p.displayNameCiphertext,
+		DisplayNameNonce:      p.displayNameNonce,
+		SupportedSuites:       strings.Join(p.supportedSuites, ","),
+		CreatedAt:             p.nowMs,
+		UpdatedAt:             p.nowMs,
 	})
 	if err != nil {
 		return sqlcgen.Peer{}, fmt.Errorf("upsert peer: %w", err)
@@ -1017,13 +1236,17 @@ func ensureDMConversationTx(
 	return conv, nil
 }
 
-func (s *Service) loadActiveServerKey(ctx context.Context) (sqlcgen.ServerKey, error) {
-	key, err := s.store.Reader().GetActiveServerKey(ctx)
+func (s *Service) loadActiveServerKey(ctx context.Context) (store.ServerKey, error) {
+	row, err := s.store.Reader().GetActiveServerKey(ctx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
+			return store.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
 		}
-		return sqlcgen.ServerKey{}, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
+		return store.ServerKey{}, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
+	}
+	key, decErr := s.store.DecryptServerKey(row)
+	if decErr != nil {
+		return store.ServerKey{}, connect.Errorf(connect.CodeInternal, "decrypt active server key: %v", decErr).WithCause(decErr)
 	}
 	return key, nil
 }
@@ -1079,13 +1302,17 @@ func validateSupportedSuites(suites []string) ([]string, error) {
 	return validated, nil
 }
 
-func inviteToProto(row sqlcgen.Invite) *wicketv1.Invite {
+func (s *Service) inviteToProto(row sqlcgen.Invite) (*wicketv1.Invite, error) {
+	label, err := s.store.DecryptInviteLabel(row.PublicID, row.LabelCiphertext, row.LabelNonce)
+	if err != nil {
+		return nil, err
+	}
 	return &wicketv1.Invite{
 		Id:              row.PublicID,
-		Label:           row.Label,
+		Label:           label,
 		CreatedAtUnixMs: row.CreatedAt,
 		ExpiresAtUnixMs: row.ExpiresAt,
-	}
+	}, nil
 }
 
 func hashInviteToken(token string) []byte {

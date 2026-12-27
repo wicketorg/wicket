@@ -15,6 +15,8 @@ import {
 } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AppShell } from "./components/AppShell";
+import { RecoveryKitView } from "./components/RecoveryKitView";
+import { UnlockBanner } from "./components/UnlockBanner";
 import { WicketMark } from "./components/WicketMark";
 import {
   type GetAuthStatusResponse,
@@ -29,6 +31,11 @@ import {
   useWicketClients,
   type WicketClients,
 } from "./lib/api";
+import {
+  E2EEProvider,
+  type E2EEProviderOptions,
+  useE2EE,
+} from "./lib/e2ee/context";
 import { formatConnectError, isUnauthenticatedError } from "./lib/errors";
 import {
   type EventStreamOptions,
@@ -161,43 +168,194 @@ async function handleUnauthenticated(
   return false;
 }
 
-function AuthenticatedApp({
+function AuthenticatedAppInner({
   eventStreamOptions,
 }: {
   eventStreamOptions?: AppEventStreamOptions;
 }) {
   const queryClient = useQueryClient();
-  const { auth } = useWicketClients();
+  const { auth, client } = useWicketClients();
+  const e2ee = useE2EE();
+  const [signingOut, setSigningOut] = useState(false);
+  const handleSetupSignOut = useCallback(async () => {
+    setSigningOut(true);
+    try {
+      try {
+        await e2ee.signOut();
+      } catch {
+        // Proceed with server sign-out even if local key cache clear fails.
+      }
+      try {
+        await auth.logout({});
+      } catch {
+        // Clear local auth state even if the server session is already gone.
+      }
+      queryClient.setQueryData(
+        queryKeys.authStatus,
+        create(GetAuthStatusResponseSchema, {
+          needsSetup: false,
+          recoveryAvailable: false,
+          authenticated: false,
+        }),
+      );
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.authStatus });
+    } finally {
+      setSigningOut(false);
+    }
+  }, [auth, e2ee, queryClient]);
   const onUnauthenticated = useCallback(
     () => handleUnauthenticated(queryClient, auth),
     [queryClient, auth],
   );
+  const onSenderKeyDistribution = useCallback(
+    (dist: Parameters<typeof e2ee.handleSenderKeyDistribution>[0]) => {
+      void e2ee.handleSenderKeyDistribution(dist);
+    },
+    [e2ee],
+  );
+  const onPairingPayloadSubmitted = useCallback(
+    (payload: Parameters<typeof e2ee.handlePairingPayloadSubmitted>[0]) => {
+      void e2ee.handlePairingPayloadSubmitted(payload);
+    },
+    [e2ee],
+  );
+  const onGroupMembershipChange = useCallback(
+    (msg: Parameters<typeof e2ee.manager.handleMembershipChangeMessage>[0]) => {
+      void e2ee.manager.handleMembershipChangeMessage(msg);
+    },
+    [e2ee.manager],
+  );
+  const onPeerKeyRotated = useCallback(
+    (actorIsSelf: boolean, actorPeerId: string) => {
+      if (actorIsSelf) {
+        void client
+          .getProfile({})
+          .then((profile) =>
+            e2ee.manager.handleLocalServerKeyRotated(profile.keyId),
+          )
+          .catch(() => {});
+      } else if (actorPeerId) {
+        e2ee.manager.handlePeerServerKeyRotated(actorPeerId);
+      }
+    },
+    [client, e2ee.manager],
+  );
+
+  const onReconnect = useCallback(() => {
+    void e2ee.manager.retryPendingRotations().catch(() => {});
+    if (e2ee.manager.getActivePairingSession()) {
+      void e2ee.claimPairingSession().catch(() => {});
+    }
+  }, [e2ee]);
 
   const eventStreamStatus = useEventStream({
     enabled: true,
     onUnauthenticated,
+    onSenderKeyDistribution,
+    onPairingPayloadSubmitted,
+    onGroupMembershipChange,
+    onPeerKeyRotated,
+    onReconnect,
     ...eventStreamOptions,
   });
 
+  if (e2ee.status === "needs_setup") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-wk-side px-4 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))]">
+        <main className="w-full max-w-lg rounded-2xl border border-wk-line bg-wk-bg p-6 shadow-sm sm:p-8">
+          <div className="mb-4 flex items-center gap-2.5">
+            <WicketMark size={28} className="text-wk-text" />
+            <span
+              translate="no"
+              className="font-mono text-xl font-semibold tracking-[-0.04em] text-wk-text"
+            >
+              wicket
+            </span>
+          </div>
+          {e2ee.setupKit ? (
+            <RecoveryKitView
+              recoveryText={e2ee.setupKit.recoveryText}
+              recoveryUri={e2ee.setupKit.recoveryUri}
+              requireConfirmation
+              onContinue={e2ee.confirmRecoveryKit}
+            />
+          ) : e2ee.setupError ? (
+            <div role="alert" className="space-y-3 text-sm">
+              <p className="text-red-700 dark:text-red-400">
+                {e2ee.setupError}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={e2ee.retrySetup}
+                  disabled={signingOut}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text disabled:opacity-60"
+                >
+                  Try again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSetupSignOut()}
+                  disabled={signingOut}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised disabled:opacity-60"
+                >
+                  {signingOut ? "Signing out…" : "Sign out"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p role="status" className="text-sm text-wk-muted">
+              Generating encryption keys…
+            </p>
+          )}
+        </main>
+      </div>
+    );
+  }
+
   return (
     <EventStreamStatusContext value={eventStreamStatus}>
-      <AppShell>
-        <Routes>
-          <Route path="/chats" element={<ChatsPage />} />
-          <Route path="/chat/:conversationId" element={<ChatPage />} />
-          <Route path="/contacts" element={<ContactsPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/chats" replace />} />
-        </Routes>
-      </AppShell>
+      <div className="flex min-h-dvh flex-col">
+        <UnlockBanner />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <AppShell>
+            <Routes>
+              <Route path="/chats" element={<ChatsPage />} />
+              <Route path="/chat/:conversationId" element={<ChatPage />} />
+              <Route path="/contacts" element={<ContactsPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="*" element={<Navigate to="/chats" replace />} />
+            </Routes>
+          </AppShell>
+        </div>
+      </div>
     </EventStreamStatusContext>
+  );
+}
+
+function AuthenticatedApp({
+  eventStreamOptions,
+  e2eeOptions,
+}: {
+  eventStreamOptions?: AppEventStreamOptions;
+  e2eeOptions?: E2EEProviderOptions;
+}) {
+  return (
+    <E2EEProvider options={e2eeOptions}>
+      <AuthenticatedAppInner eventStreamOptions={eventStreamOptions} />
+    </E2EEProvider>
   );
 }
 
 function AuthGate({
   eventStreamOptions,
+  e2eeOptions,
 }: {
   eventStreamOptions?: AppEventStreamOptions;
+  e2eeOptions?: E2EEProviderOptions;
 }) {
   const { auth } = useWicketClients();
 
@@ -264,19 +422,26 @@ function AuthGate({
     );
   }
 
-  return <AuthenticatedApp eventStreamOptions={eventStreamOptions} />;
+  return (
+    <AuthenticatedApp
+      eventStreamOptions={eventStreamOptions}
+      e2eeOptions={e2eeOptions}
+    />
+  );
 }
 
 export interface WicketAppProps {
   clients?: WicketClients;
   queryClient?: QueryClient;
   eventStreamOptions?: AppEventStreamOptions;
+  e2eeOptions?: E2EEProviderOptions;
 }
 
 export function WicketApp({
   clients: providedClients,
   queryClient: providedQueryClient,
   eventStreamOptions,
+  e2eeOptions,
 }: WicketAppProps) {
   const [clients] = useState<WicketClients>(
     () => providedClients ?? createWicketClients(),
@@ -296,7 +461,10 @@ export function WicketApp({
       <QueryClientProvider client={queryClient}>
         <RouteErrorBoundary>
           <Suspense fallback={<LoadingScreen />}>
-            <AuthGate eventStreamOptions={eventStreamOptions} />
+            <AuthGate
+              eventStreamOptions={eventStreamOptions}
+              e2eeOptions={e2eeOptions}
+            />
           </Suspense>
         </RouteErrorBoundary>
       </QueryClientProvider>

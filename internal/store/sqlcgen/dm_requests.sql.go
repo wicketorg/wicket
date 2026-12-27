@@ -155,29 +155,29 @@ func (q *Queries) InsertDMRequest(ctx context.Context, arg InsertDMRequestParams
 	return i, err
 }
 
-const listActiveSharedGroupNamesByPeerID = `-- name: ListActiveSharedGroupNamesByPeerID :many
-SELECT c.name
+const listActiveSharedGroupIDsByPeerID = `-- name: ListActiveSharedGroupIDsByPeerID :many
+SELECT c.public_id
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'group'
   AND c.left_at IS NULL
   AND cm.peer_id = ?
-ORDER BY c.name ASC, c.id ASC
+ORDER BY c.id ASC
 `
 
-func (q *Queries) ListActiveSharedGroupNamesByPeerID(ctx context.Context, peerID int64) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveSharedGroupNamesByPeerID, peerID)
+func (q *Queries) ListActiveSharedGroupIDsByPeerID(ctx context.Context, peerID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveSharedGroupIDsByPeerID, peerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []string{}
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
 			return nil, err
 		}
-		items = append(items, name)
+		items = append(items, public_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -200,26 +200,32 @@ SELECT
     dr.created_at,
     dr.updated_at,
     p.public_id AS peer_public_id,
-    p.display_name AS peer_display_name,
-    p.base_url AS peer_base_url
+    p.display_name_ciphertext AS peer_display_name_ciphertext,
+    p.display_name_nonce AS peer_display_name_nonce,
+    p.base_url_ciphertext AS peer_base_url_ciphertext,
+    p.base_url_nonce AS peer_base_url_nonce,
+    p.base_url_blind_index AS peer_base_url_blind_index
 FROM dm_requests dr
 JOIN peers p ON p.id = dr.peer_id
 ORDER BY dr.created_at DESC, dr.id DESC
 `
 
 type ListDMRequestsRow struct {
-	ID              int64
-	RequestID       string
-	PeerID          int64
-	SharedGroupID   string
-	Direction       string
-	Status          string
-	ExpiresAt       int64
-	CreatedAt       int64
-	UpdatedAt       int64
-	PeerPublicID    string
-	PeerDisplayName string
-	PeerBaseUrl     string
+	ID                        int64
+	RequestID                 string
+	PeerID                    int64
+	SharedGroupID             string
+	Direction                 string
+	Status                    string
+	ExpiresAt                 int64
+	CreatedAt                 int64
+	UpdatedAt                 int64
+	PeerPublicID              string
+	PeerDisplayNameCiphertext []byte
+	PeerDisplayNameNonce      []byte
+	PeerBaseUrlCiphertext     []byte
+	PeerBaseUrlNonce          []byte
+	PeerBaseUrlBlindIndex     []byte
 }
 
 func (q *Queries) ListDMRequests(ctx context.Context) ([]ListDMRequestsRow, error) {
@@ -242,8 +248,11 @@ func (q *Queries) ListDMRequests(ctx context.Context) ([]ListDMRequestsRow, erro
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.PeerPublicID,
-			&i.PeerDisplayName,
-			&i.PeerBaseUrl,
+			&i.PeerDisplayNameCiphertext,
+			&i.PeerDisplayNameNonce,
+			&i.PeerBaseUrlCiphertext,
+			&i.PeerBaseUrlNonce,
+			&i.PeerBaseUrlBlindIndex,
 		); err != nil {
 			return nil, err
 		}

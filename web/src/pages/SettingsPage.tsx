@@ -1,13 +1,23 @@
 import { create } from "@bufbuild/protobuf";
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { RecoveryKitView } from "../components/RecoveryKitView";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
   type GetProfileResponse,
   GetProfileResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import type { RecoveryKitBundle } from "../lib/e2ee/manager";
+import type { PairingApprovalPreview } from "../lib/e2ee/pairing";
 import {
   formatConnectError,
   formatTimestamp,
@@ -32,10 +42,39 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> =
   ];
 
 interface StepUpRequest {
-  section: "passkeys" | "session";
+  section: "passkeys" | "session" | "serverKey" | "encryption";
   onConfirmed: () => void;
   // Element to focus when the prompt closes; null focuses the section heading.
   returnFocus: (confirmed: boolean) => HTMLElement | null;
+}
+
+interface BarcodeResult {
+  rawValue?: string;
+}
+
+interface BarcodeDetectorLike {
+  detect: (source: ImageBitmapSource) => Promise<BarcodeResult[]>;
+}
+
+type BarcodeDetectorConstructor = new (options?: {
+  formats?: string[];
+}) => BarcodeDetectorLike;
+
+function getBarcodeDetector(): BarcodeDetectorConstructor | null {
+  if (typeof globalThis === "undefined") {
+    return null;
+  }
+  const ctor = (
+    globalThis as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }
+  ).BarcodeDetector;
+  return typeof ctor === "function" ? ctor : null;
+}
+
+function formatRemainingTime(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
 const secondaryButtonClass =
@@ -43,6 +82,7 @@ const secondaryButtonClass =
 
 export function SettingsPage() {
   const { auth, client, webauthn } = useWicketClients();
+  const e2ee = useE2EE();
   const queryClient = useQueryClient();
 
   const profileQuery = useQuery({
@@ -64,14 +104,278 @@ export function SettingsPage() {
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [confirmRotateServerKey, setConfirmRotateServerKey] = useState(false);
+  const [serverKeyNotice, setServerKeyNotice] = useState<string | null>(null);
+  const [serverKeyError, setServerKeyError] = useState<string | null>(null);
+
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [stepUp, setStepUp] = useState<StepUpRequest | null>(null);
 
+  const [pairingPanelOpen, setPairingPanelOpen] = useState(false);
+  const [pairingInput, setPairingInput] = useState("");
+  const [pendingPairing, setPendingPairing] =
+    useState<PairingApprovalPreview | null>(null);
+  const [pairingNowMs, setPairingNowMs] = useState(() => e2ee.manager.nowMs());
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [pairingScanning, setPairingScanning] = useState(false);
+  const pairingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pairingStreamRef = useRef<MediaStream | null>(null);
+  const scanRequestIdRef = useRef(0);
+  const [recoveryKitView, setRecoveryKitView] =
+    useState<RecoveryKitBundle | null>(null);
+  const [e2eeNotice, setE2eeNotice] = useState<string | null>(null);
+  const [e2eeError, setE2eeError] = useState<string | null>(null);
+  const [prfBusy, setPrfBusy] = useState(false);
+  const [confirmResetFreshness, setConfirmResetFreshness] = useState(false);
+  const [resetFreshnessBusy, setResetFreshnessBusy] = useState(false);
+
+  const stopPairingScan = useCallback(() => {
+    scanRequestIdRef.current += 1;
+    setPairingScanning(false);
+    if (pairingStreamRef.current) {
+      for (const track of pairingStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      pairingStreamRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopPairingScan(), [stopPairingScan]);
+
+  useEffect(() => {
+    if (!pendingPairing) {
+      return;
+    }
+    const tick = () => {
+      setPairingNowMs(e2ee.manager.nowMs());
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [pendingPairing, e2ee.manager]);
+
+  const pairingRemainingMs = pendingPairing
+    ? pendingPairing.expiresAtMs - pairingNowMs
+    : 0;
+  const pairingExpired = pendingPairing !== null && pairingRemainingMs <= 0;
+
+  const closePairingPanel = () => {
+    stopPairingScan();
+    setPairingPanelOpen(false);
+    setPendingPairing(null);
+    setPairingInput("");
+  };
+
+  const preparePairingFromCode = async (rawCode: string) => {
+    setE2eeError(null);
+    setE2eeNotice(null);
+    setPairingBusy(true);
+    try {
+      const preview = await e2ee.manager.preparePairingApproval(rawCode);
+      setPendingPairing(preview);
+      setPairingNowMs(e2ee.manager.nowMs());
+    } catch (err) {
+      setPendingPairing(null);
+      setE2eeError(
+        err instanceof Error ? err.message : "Invalid pairing code.",
+      );
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleVerifyPairingCode = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    stopPairingScan();
+    await preparePairingFromCode(pairingInput);
+  };
+
+  const handleStartPairingScan = async () => {
+    const Detector = getBarcodeDetector();
+    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+      setE2eeError(
+        "Camera QR scanning is not available here. Paste the pairing code below.",
+      );
+      return;
+    }
+    const reqId = ++scanRequestIdRef.current;
+    setE2eeError(null);
+    setE2eeNotice(null);
+    setPairingScanning(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+      });
+      if (reqId !== scanRequestIdRef.current) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+      pairingStreamRef.current = stream;
+      const video = pairingVideoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        await video.play();
+        if (reqId !== scanRequestIdRef.current) {
+          for (const track of stream.getTracks()) {
+            track.stop();
+          }
+          if (pairingStreamRef.current === stream) {
+            pairingStreamRef.current = null;
+          }
+          return;
+        }
+      }
+      const detector = new Detector({ formats: ["qr_code"] });
+      const scanFrame = async () => {
+        if (
+          reqId !== scanRequestIdRef.current ||
+          !pairingStreamRef.current ||
+          !pairingVideoRef.current
+        ) {
+          return;
+        }
+        let value: string | undefined;
+        try {
+          const codes = await detector.detect(pairingVideoRef.current);
+          value = codes[0]?.rawValue?.trim();
+        } catch {
+          // Keep waiting for a valid QR frame.
+        }
+        if (reqId !== scanRequestIdRef.current) {
+          return;
+        }
+        if (value) {
+          setPairingInput(value);
+          stopPairingScan();
+          await preparePairingFromCode(value);
+          return;
+        }
+        if (pairingStreamRef.current) {
+          requestAnimationFrame(() => void scanFrame());
+        }
+      };
+      void scanFrame();
+    } catch {
+      if (reqId !== scanRequestIdRef.current) {
+        return;
+      }
+      stopPairingScan();
+      setE2eeError(
+        "Could not access the camera. Paste the pairing code below.",
+      );
+    }
+  };
+
+  const handleApprovePairing = async () => {
+    if (!pendingPairing) {
+      return;
+    }
+    setPairingBusy(true);
+    setE2eeError(null);
+    setE2eeNotice(null);
+    try {
+      await e2ee.manager.approvePairingRequest(pendingPairing);
+      closePairingPanel();
+      setE2eeNotice(
+        "Pairing approval sent. Your new device will unlock shortly.",
+      );
+    } catch (err) {
+      setE2eeError(
+        err instanceof Error
+          ? err.message
+          : "Could not approve device pairing.",
+      );
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const canScanPairingQr =
+    getBarcodeDetector() !== null &&
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices?.getUserMedia);
+
+  const handleViewRecoveryKit = async () => {
+    setE2eeError(null);
+    setE2eeNotice(null);
+    try {
+      const kit = await e2ee.manager.getRecoveryKit();
+      setRecoveryKitView(kit);
+    } catch (err) {
+      setE2eeError(
+        err instanceof Error ? err.message : "Could not load Recovery Kit.",
+      );
+    }
+  };
+
+  const handleResetFreshness = async () => {
+    setResetFreshnessBusy(true);
+    setE2eeError(null);
+    setE2eeNotice(null);
+    try {
+      await e2ee.resetLocalFreshnessMarks();
+      setConfirmResetFreshness(false);
+      setE2eeNotice(
+        "Local sync state reset. This browser will accept the server's current encrypted session versions.",
+      );
+    } catch (err) {
+      setE2eeError(
+        err instanceof Error
+          ? err.message
+          : "Could not reset local sync state.",
+      );
+    } finally {
+      setResetFreshnessBusy(false);
+    }
+  };
+
+  const handleEnablePrf = async () => {
+    setPrfBusy(true);
+    setE2eeError(null);
+    setE2eeNotice(null);
+    try {
+      const enabled = await e2ee.enablePrfUnlock();
+      if (enabled) {
+        setE2eeNotice("Passkey fast-unlock enabled for this device.");
+      } else {
+        setE2eeError(
+          "This browser or passkey does not support PRF fast-unlock. Use QR pairing or your Recovery Kit instead.",
+        );
+      }
+    } catch (err) {
+      if (isStepUpRequiredError(err)) {
+        startStepUp({
+          section: "encryption",
+          onConfirmed: () => {
+            void handleEnablePrf();
+          },
+          returnFocus: () => enablePrfButtonRef.current,
+        });
+        return;
+      }
+      setE2eeError(
+        err instanceof Error
+          ? err.message
+          : "Could not enable passkey fast-unlock.",
+      );
+    } finally {
+      setPrfBusy(false);
+    }
+  };
+
   const addPasskeyButtonRef = useRef<HTMLButtonElement>(null);
+  const enablePrfButtonRef = useRef<HTMLButtonElement>(null);
+  const rotateServerKeyButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmRotateServerKeyButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreRotateFocusRef = useRef(false);
   const signOutEverywhereButtonRef = useRef<HTMLButtonElement>(null);
   const confirmStepUpButtonRef = useRef<HTMLButtonElement>(null);
   const passkeysHeadingRef = useRef<HTMLHeadingElement>(null);
+  const encryptionHeadingRef = useRef<HTMLHeadingElement>(null);
+  const serverKeyHeadingRef = useRef<HTMLHeadingElement>(null);
   const sessionHeadingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -182,6 +486,72 @@ export function SettingsPage() {
     },
   });
 
+  const rotateServerKeyMutation = useMutation({
+    mutationFn: () => client.rotateServerKey({}),
+    onSuccess: async (resp) => {
+      restoreRotateFocusRef.current = true;
+      setConfirmRotateServerKey(false);
+      setServerKeyError(null);
+      const peerCount = resp.notifiedPeerCount;
+      const peerLabel = peerCount === 1 ? "peer" : "peers";
+      const keyLabel = resp.keyId ? ` New key ID: ${resp.keyId}.` : "";
+      setServerKeyNotice(
+        `Server key rotated.${keyLabel} Notifying ${peerCount} ${peerLabel}.`,
+      );
+      if (resp.keyId) {
+        await e2ee.manager
+          .handleLocalServerKeyRotated(resp.keyId)
+          .catch(() => {});
+        queryClient.setQueryData<GetProfileResponse>(
+          queryKeys.profile,
+          (previous) =>
+            previous
+              ? { ...previous, keyId: resp.keyId }
+              : create(GetProfileResponseSchema, { keyId: resp.keyId }),
+        );
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.profile }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.invites }),
+      ]);
+    },
+    onError: (err) => {
+      setConfirmRotateServerKey(false);
+      setServerKeyNotice(null);
+      if (isStepUpRequiredError(err)) {
+        startStepUp({
+          section: "serverKey",
+          onConfirmed: () => rotateServerKeyMutation.mutate(),
+          returnFocus: (confirmed) =>
+            confirmed ? null : rotateServerKeyButtonRef.current,
+        });
+        return;
+      }
+      restoreRotateFocusRef.current = true;
+      setServerKeyError(
+        formatConnectError(err, "Could not rotate server key."),
+      );
+    },
+  });
+
+  const isRotatingServerKey = rotateServerKeyMutation.isPending;
+  const stepUpSection = stepUp?.section;
+
+  useEffect(() => {
+    if (confirmRotateServerKey) {
+      confirmRotateServerKeyButtonRef.current?.focus();
+      return;
+    }
+    if (
+      restoreRotateFocusRef.current &&
+      !isRotatingServerKey &&
+      stepUpSection !== "serverKey"
+    ) {
+      restoreRotateFocusRef.current = false;
+      rotateServerKeyButtonRef.current?.focus();
+    }
+  }, [confirmRotateServerKey, isRotatingServerKey, stepUpSection]);
+
   const signOutEverywhereMutation = useMutation({
     mutationFn: () => client.signOutEverywhere({}),
     onSuccess: () => {
@@ -223,7 +593,13 @@ export function SettingsPage() {
       return;
     }
     const heading =
-      stepUp.section === "passkeys" ? passkeysHeadingRef : sessionHeadingRef;
+      stepUp.section === "passkeys"
+        ? passkeysHeadingRef
+        : stepUp.section === "encryption"
+          ? encryptionHeadingRef
+          : stepUp.section === "serverKey"
+            ? serverKeyHeadingRef
+            : sessionHeadingRef;
     const target = stepUp.returnFocus(confirmed);
     (target && !target.matches(":disabled")
       ? target
@@ -273,8 +649,25 @@ export function SettingsPage() {
     ) : null;
 
   const logoutMutation = useMutation({
-    mutationFn: () => auth.logout({}),
-    onSuccess: () => {
+    mutationFn: async () => {
+      let signOutErr: unknown = null;
+      try {
+        await e2ee.signOut();
+      } catch (err) {
+        signOutErr = err;
+      } finally {
+        await auth.logout({});
+      }
+      return { signOutErr };
+    },
+    onSuccess: ({ signOutErr }) => {
+      if (signOutErr) {
+        setSessionNotice(null);
+        setSessionError(
+          "Signed out of your server session, but could not clear local encryption keys from this browser. Clear site data for this site before leaving a shared device.",
+        );
+        return;
+      }
       queryClient.setQueryData(
         queryKeys.authStatus,
         create(GetAuthStatusResponseSchema, {
@@ -621,6 +1014,353 @@ export function SettingsPage() {
             </ul>
           </div>
         )}
+      </section>
+
+      <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2
+              ref={encryptionHeadingRef}
+              tabIndex={-1}
+              className="text-base font-semibold text-wk-text"
+            >
+              Encryption &amp; recovery
+            </h2>
+            <p className="text-sm text-wk-muted">
+              Status:{" "}
+              <span className="font-medium text-wk-text">
+                {e2ee.status === "unlocked" ? "Unlocked" : "Locked"}
+              </span>{" "}
+              · Decrypt errors:{" "}
+              <span className="tabular-nums">{e2ee.decryptErrorCount}</span>
+            </p>
+          </div>
+          {e2ee.status === "unlocked" ? (
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setE2eeError(null);
+                  setE2eeNotice(null);
+                  setPendingPairing(null);
+                  setPairingInput("");
+                  setPairingPanelOpen(true);
+                }}
+                className={secondaryButtonClass}
+              >
+                Pair another device
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleViewRecoveryKit()}
+                className={secondaryButtonClass}
+              >
+                View Recovery Kit
+              </button>
+              <button
+                ref={enablePrfButtonRef}
+                type="button"
+                disabled={prfBusy}
+                onClick={() => void handleEnablePrf()}
+                className={secondaryButtonClass}
+              >
+                {prfBusy ? "Enabling…" : "Enable passkey fast-unlock"}
+              </button>
+              {confirmResetFreshness ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={resetFreshnessBusy}
+                    onClick={() => void handleResetFreshness()}
+                    className="inline-flex min-h-11 items-center justify-center rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:focus-visible:ring-red-400"
+                  >
+                    {resetFreshnessBusy
+                      ? "Resetting…"
+                      : "Confirm reset sync state"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resetFreshnessBusy}
+                    onClick={() => setConfirmResetFreshness(false)}
+                    className={secondaryButtonClass}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setE2eeError(null);
+                    setE2eeNotice(null);
+                    setConfirmResetFreshness(true);
+                  }}
+                  className={secondaryButtonClass}
+                >
+                  Reset local sync state
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        {confirmResetFreshness ? (
+          <p className="mt-3 text-sm text-wk-muted">
+            Only reset local sync state after restoring your server from an
+            older backup. This clears local rollback protection marks on this
+            browser.
+          </p>
+        ) : null}
+
+        {e2eeNotice ? (
+          <p
+            role="status"
+            className="mt-3 text-sm font-medium text-wk-accent-text"
+          >
+            {e2eeNotice}
+          </p>
+        ) : null}
+        {e2eeError ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {e2eeError}
+          </div>
+        ) : null}
+        {stepUpPrompt("encryption")}
+
+        {pairingPanelOpen ? (
+          <div className="mt-4 space-y-3 rounded-xl border border-wk-line bg-wk-side p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-wk-text">
+                Pair another device
+              </h3>
+              <button
+                type="button"
+                onClick={closePairingPanel}
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text hover:bg-wk-raised"
+              >
+                Close
+              </button>
+            </div>
+
+            {pendingPairing ? (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-wk-line bg-wk-bg px-4 py-3 text-center">
+                  <p
+                    id="pairing-sas-label"
+                    className="text-[11px] font-medium uppercase tracking-wide text-wk-muted"
+                  >
+                    Confirmation code
+                  </p>
+                  <output
+                    aria-labelledby="pairing-sas-label"
+                    className="mt-1 block font-mono text-2xl font-semibold tracking-widest tabular-nums text-wk-text"
+                  >
+                    {pendingPairing.sas}
+                  </output>
+                </div>
+                {pairingExpired ? (
+                  <p
+                    role="alert"
+                    className="text-xs text-red-700 dark:text-red-400"
+                  >
+                    This pairing code has expired. Generate a new code on the
+                    device you want to unlock.
+                  </p>
+                ) : (
+                  <p className="text-xs text-wk-muted">
+                    Check that this code matches the new device before
+                    approving. Expires in{" "}
+                    <span className="font-medium tabular-nums text-wk-text">
+                      {formatRemainingTime(pairingRemainingMs)}
+                    </span>
+                    .
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={pairingBusy || pairingExpired}
+                    onClick={() => void handleApprovePairing()}
+                    className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-xs font-semibold text-wk-own-text transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {pairingBusy ? "Sending…" : "Approve & send"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pairingBusy}
+                    onClick={() => {
+                      setPendingPairing(null);
+                      setE2eeError(null);
+                    }}
+                    className={secondaryButtonClass}
+                  >
+                    Back
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => void handleVerifyPairingCode(e)}
+                className="space-y-3"
+              >
+                <p className="text-xs text-wk-muted">
+                  Open Wicket on your new device, choose{" "}
+                  <span className="font-medium text-wk-text">Pair device</span>,
+                  then scan its QR code or paste its one-time pairing code
+                  below.
+                </p>
+                {pairingScanning ? (
+                  <div className="space-y-2">
+                    <video
+                      ref={pairingVideoRef}
+                      playsInline
+                      muted
+                      className="max-h-48 w-full rounded-xl border border-wk-line bg-black object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={stopPairingScan}
+                      className={secondaryButtonClass}
+                    >
+                      Stop camera
+                    </button>
+                  </div>
+                ) : null}
+                <div className="flex w-full flex-wrap gap-2">
+                  <label htmlFor="pairing-code-input" className="sr-only">
+                    Pairing code from new device
+                  </label>
+                  <input
+                    id="pairing-code-input"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={pairingInput}
+                    onChange={(e) => setPairingInput(e.target.value)}
+                    placeholder="wicket-pair-v2:…"
+                    className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-bg px-3 py-2 font-mono text-xs text-wk-text placeholder:text-wk-muted"
+                  />
+                  {canScanPairingQr && !pairingScanning ? (
+                    <button
+                      type="button"
+                      disabled={pairingBusy}
+                      onClick={() => void handleStartPairingScan()}
+                      className={secondaryButtonClass}
+                    >
+                      Scan QR
+                    </button>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={pairingBusy || !pairingInput.trim()}
+                    className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-xs font-semibold text-wk-own-text disabled:opacity-50"
+                  >
+                    {pairingBusy ? "Checking…" : "Verify code"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        ) : null}
+
+        {recoveryKitView ? (
+          <div className="mt-4 rounded-xl border border-wk-line bg-wk-side p-4">
+            <RecoveryKitView
+              recoveryText={recoveryKitView.recoveryText}
+              recoveryUri={recoveryKitView.recoveryUri}
+              onClose={() => setRecoveryKitView(null)}
+            />
+          </div>
+        ) : null}
+      </section>
+
+      <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2
+              ref={serverKeyHeadingRef}
+              tabIndex={-1}
+              className="text-base font-semibold text-wk-text"
+            >
+              Server key
+            </h2>
+            <p className="text-sm text-wk-muted">
+              Generates a new server signing key and automatically notifies your
+              contacts and group peers.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            {confirmRotateServerKey ? (
+              <>
+                <button
+                  ref={confirmRotateServerKeyButtonRef}
+                  type="button"
+                  onClick={() => {
+                    setServerKeyNotice(null);
+                    setServerKeyError(null);
+                    rotateServerKeyMutation.mutate();
+                  }}
+                  disabled={rotateServerKeyMutation.isPending}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
+                >
+                  {rotateServerKeyMutation.isPending
+                    ? "Rotating…"
+                    : "Confirm rotation"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    restoreRotateFocusRef.current = true;
+                    setConfirmRotateServerKey(false);
+                  }}
+                  disabled={rotateServerKeyMutation.isPending}
+                  className={secondaryButtonClass}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                ref={rotateServerKeyButtonRef}
+                type="button"
+                onClick={() => {
+                  setServerKeyNotice(null);
+                  setServerKeyError(null);
+                  if (stepUp?.section === "serverKey") {
+                    setStepUp(null);
+                    stepUpMutation.reset();
+                  }
+                  restoreRotateFocusRef.current = false;
+                  setConfirmRotateServerKey(true);
+                }}
+                disabled={rotateServerKeyMutation.isPending}
+                className={secondaryButtonClass}
+              >
+                Rotate server key
+              </button>
+            )}
+          </div>
+        </div>
+        {serverKeyNotice ? (
+          <p
+            role="status"
+            className="mt-3 text-sm font-medium text-wk-accent-text"
+          >
+            {serverKeyNotice}
+          </p>
+        ) : null}
+        {serverKeyError ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
+          >
+            {serverKeyError}
+          </div>
+        ) : null}
+        {stepUpPrompt("serverKey")}
       </section>
 
       <section className="rounded-2xl border border-wk-line bg-wk-bg p-5">

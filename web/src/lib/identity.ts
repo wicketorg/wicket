@@ -152,6 +152,7 @@ export function getGroupNameCollisionWarning(
 export function formatSystemEvent(
   event: SystemEvent,
   resolvePeerName: (peerId: string) => string,
+  decryptedNewName?: string,
 ): string {
   const resolveLabel = (isSelf: boolean, peerId: string): string => {
     if (isSelf) {
@@ -185,7 +186,7 @@ export function formatSystemEvent(
     case "ADMIN_STEPPED_DOWN":
       return `${actor} stepped down as admin`;
     case "GROUP_RENAMED": {
-      const nextName = event.newName.trim();
+      const nextName = (decryptedNewName ?? "").trim();
       if (!nextName) {
         return `${actor} renamed the group`;
       }
@@ -193,6 +194,12 @@ export function formatSystemEvent(
     }
     case "INVITE_REVOKED":
       return `${actor} revoked a group invite`;
+    case "peer_key_rotated": {
+      const peerId = event.actorPeerId || event.targetPeerId;
+      const resolved = peerId ? resolvePeerName(peerId).trim() : "";
+      const contactLabel = resolved || "Contact";
+      return `${contactLabel}'s server key changed (verified)`;
+    }
     default:
       return "Group updated";
   }

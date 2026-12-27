@@ -11,6 +11,7 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/atrest"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -77,6 +78,12 @@ type OutboxConfig struct {
 	// Defaults to DefaultPollInterval (5s).
 	PollInterval time.Duration
 
+	// PeerAuth optionally overrides the peer authenticator used to catch up
+	// rotated peer response keys in SignedPeerCall. When nil, NewOutboxWorker
+	// constructs a default authenticator from Store, Coder, Registry,
+	// PeerClient, IsOwnAudience, Now, and Logger.
+	PeerAuth *peertransport.Authenticator
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -99,6 +106,7 @@ type OutboxWorker struct {
 	deliveryTimeout time.Duration
 	maxRetryWindow  time.Duration
 	now             func() time.Time
+	peerAuth        *peertransport.Authenticator
 	engine          *peertransport.DeliveryEngine[sqlcgen.Outbox]
 }
 
@@ -149,6 +157,23 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		logger = slog.Default()
 	}
 
+	peerAuth := cfg.PeerAuth
+	if peerAuth == nil {
+		auth, authErr := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+			Store:         st,
+			Coder:         coder,
+			Registry:      registry,
+			PeerClient:    pc,
+			IsOwnAudience: cfg.IsOwnAudience,
+			Now:           nowFn,
+			Logger:        logger,
+		})
+		if authErr != nil {
+			return nil, authErr
+		}
+		peerAuth = auth
+	}
+
 	w := &OutboxWorker{
 		store:           st,
 		peerClient:      pc,
@@ -158,6 +183,7 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 		deliveryTimeout: deliveryTimeout,
 		maxRetryWindow:  maxRetryWindow,
 		now:             nowFn,
+		peerAuth:        peerAuth,
 	}
 	engine, err := peertransport.NewDeliveryEngine(peertransport.DeliveryEngineConfig[sqlcgen.Outbox]{
 		Name:               "outbox",
@@ -190,6 +216,12 @@ func NewOutboxWorker(st *store.Store, cfg OutboxConfig) (*OutboxWorker, error) {
 // Wake signals the worker loop to inspect the outbox immediately.
 func (w *OutboxWorker) Wake() {
 	w.engine.Wake()
+}
+
+// DrainDue synchronously drains all currently due outbox rows until none remain
+// or ctx is canceled. Intended for deterministic tests.
+func (w *OutboxWorker) DrainDue(ctx context.Context) int {
+	return w.engine.DrainDue(ctx)
 }
 
 // Run executes the outbox delivery loop until ctx is cancelled, then waits for
@@ -282,7 +314,7 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 		return false
 	}
 
-	localKey, err := w.store.Reader().GetActiveServerKey(parentCtx)
+	localKeyRow, err := w.store.Reader().GetActiveServerKey(parentCtx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return w.markFailed(parentCtx, row, msg, conv, "server signing key is not initialized")
@@ -292,8 +324,37 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 		}
 		return false
 	}
+	localKey, err := w.store.DecryptServerKey(localKeyRow)
+	if err != nil {
+		w.logger.Error("outbox: decrypt active server key failed",
+			"table", "server_keys",
+			"row_id", localKeyRow.KeyID,
+			"atrest_decrypt_error_total", 1,
+			"outbox_id", row.ID,
+			"error", err,
+		)
+		if errors.Is(err, atrest.ErrDecryptFailed) {
+			return w.backoffServerKeyDecrypt(parentCtx, row, "decrypt active server key failed")
+		}
+		return false
+	}
+	peerBaseURL, err := w.store.DecryptPeerBaseURL(peerRow.BaseUrlBlindIndex, peerRow.BaseUrlCiphertext, peerRow.BaseUrlNonce)
+	if err != nil {
+		w.logger.Error("outbox: decrypt peer base_url failed",
+			"table", "peers",
+			"row_id", peerRow.PublicID,
+			"atrest_decrypt_error_total", 1,
+			"outbox_id", row.ID,
+			"peer_id", row.PeerID,
+			"error", err,
+		)
+		if errors.Is(err, atrest.ErrDecryptFailed) {
+			return w.markFailed(parentCtx, row, msg, conv, "decrypt peer base_url failed")
+		}
+		return false
+	}
 
-	permanent, deliverErr := w.sendSignedDelivery(callCtx, peerRow.BaseUrl, peerKey, localKey, msg, conv)
+	permanent, deliverErr := w.sendSignedDelivery(callCtx, peerBaseURL, peerKey, localKey, msg, conv)
 	if deliverErr == nil {
 		return w.markSent(parentCtx, row, msg, conv)
 	}
@@ -303,14 +364,14 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 		return false
 	}
 
+	errMsg := peerclient.LocalErrorMessage(deliverErr)
 	w.logger.Warn("outbox: delivery attempt failed",
 		"outbox_id", row.ID,
 		"message_id", msg.PublicID,
 		"peer_id", row.PeerID,
 		"permanent", permanent,
-		"error", deliverErr,
+		"error", errMsg,
 	)
-	errMsg := peerclient.LocalErrorMessage(deliverErr)
 	if permanent {
 		return w.markFailed(parentCtx, row, msg, conv, errMsg)
 	}
@@ -322,21 +383,24 @@ func (w *OutboxWorker) sendSignedDelivery(
 	ctx context.Context,
 	peerBaseURL string,
 	peerKey sqlcgen.PeerKey,
-	localKey sqlcgen.ServerKey,
+	localKey store.ServerKey,
 	msg sqlcgen.Message,
 	conv sqlcgen.Conversation,
 ) (permanent bool, err error) {
 	var ackMessageID string
+	var resolveKey peertransport.ResponseKeyResolver
+	if w.peerAuth != nil {
+		resolveKey = w.peerAuth.ResolveResponseKey
+	}
 	if conv.Kind == "group" {
 		reqPayload := &wicketv1.DeliverGroupMessageRequest{
 			GroupId:      conv.PublicID,
 			MessageId:    msg.PublicID,
-			ContentType:  msg.ContentType,
-			Body:         msg.Body,
 			SentAtUnixMs: msg.CreatedAt,
+			Payload:      transitPayloadFromColumns(msg.CipherSuite, msg.TransitHeader, msg.TransitNonce, msg.TransitCiphertext),
 		}
 		var deliverResp wicketv1.DeliverGroupMessageResponse
-		err = peertransport.SignedPeerCall(
+		err = peertransport.SignedPeerCallWithResolver(
 			ctx,
 			w.peerClient,
 			w.coder,
@@ -350,17 +414,17 @@ func (w *OutboxWorker) sendSignedDelivery(
 			func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 				return client.DeliverGroupMessage(ctx, env)
 			},
+			resolveKey,
 		)
 		ackMessageID = deliverResp.GetMessageId()
 	} else {
 		reqPayload := &wicketv1.DeliverMessageRequest{
 			MessageId:    msg.PublicID,
-			ContentType:  msg.ContentType,
-			Body:         msg.Body,
 			SentAtUnixMs: msg.CreatedAt,
+			Payload:      transitPayloadFromColumns(msg.CipherSuite, msg.TransitHeader, msg.TransitNonce, msg.TransitCiphertext),
 		}
 		var deliverResp wicketv1.DeliverMessageResponse
-		err = peertransport.SignedPeerCall(
+		err = peertransport.SignedPeerCallWithResolver(
 			ctx,
 			w.peerClient,
 			w.coder,
@@ -374,6 +438,7 @@ func (w *OutboxWorker) sendSignedDelivery(
 			func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 				return client.DeliverMessage(ctx, env)
 			},
+			resolveKey,
 		)
 		ackMessageID = deliverResp.GetMessageId()
 	}
@@ -391,7 +456,17 @@ func (w *OutboxWorker) markSent(parentCtx context.Context, row sqlcgen.Outbox, m
 }
 
 func (w *OutboxWorker) markFailed(parentCtx context.Context, row sqlcgen.Outbox, msg sqlcgen.Message, conv sqlcgen.Conversation, errMsg string) bool {
-	return w.finalizeDelivery(parentCtx, row, msg, conv, statusFailed, wicketv1.MessageStatus_MESSAGE_STATUS_FAILED, errMsg, true)
+	ok := w.finalizeDelivery(parentCtx, row, msg, conv, statusFailed, wicketv1.MessageStatus_MESSAGE_STATUS_FAILED, errMsg, true)
+	if ok {
+		w.logger.Warn("outbox_permanent_failure_total",
+			"outbox_id", row.ID,
+			"message_id", msg.PublicID,
+			"conversation_id", conv.PublicID,
+			"peer_id", row.PeerID,
+			"error", errMsg,
+		)
+	}
+	return ok
 }
 
 func (w *OutboxWorker) finalizeDelivery(
@@ -493,6 +568,7 @@ func (w *OutboxWorker) finalizeDelivery(
 
 			evDeliv, evErr := events.InsertTx(
 				dbCtx,
+				w.store,
 				q,
 				events.MessageDeliveryChanged(
 					msg.PublicID,
@@ -512,6 +588,7 @@ func (w *OutboxWorker) finalizeDelivery(
 			if statusChanged {
 				evStatus, stErr := events.InsertTx(
 					dbCtx,
+					w.store,
 					q,
 					events.MessageStatusChanged(msg.PublicID, conv.PublicID, aggProto, aggErr),
 					nowMs,
@@ -542,6 +619,7 @@ func (w *OutboxWorker) finalizeDelivery(
 
 		ev, evErr := events.InsertTx(
 			dbCtx,
+			w.store,
 			q,
 			events.MessageStatusChanged(msg.PublicID, conv.PublicID, protoStatus, errMsg),
 			nowMs,
@@ -595,6 +673,28 @@ func (w *OutboxWorker) scheduleRetryOrFail(parentCtx context.Context, row sqlcge
 		return nil
 	}); err != nil {
 		w.logger.Error("outbox: update retry schedule failed", "outbox_id", row.ID, "message_id", msg.PublicID, "error", err)
+		return false
+	}
+	return true
+}
+
+func (w *OutboxWorker) backoffServerKeyDecrypt(parentCtx context.Context, row sqlcgen.Outbox, errMsg string) bool {
+	nowMs := w.now().UnixMilli()
+	nextAttempts := row.Attempts + 1
+	delay := max(w.engine.Backoff(nextAttempts), time.Second)
+	nextAttemptMs := nowMs + delay.Milliseconds()
+
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
+	defer cancel()
+
+	if err := w.store.Writer().UpdateOutboxRetry(dbCtx, sqlcgen.UpdateOutboxRetryParams{
+		Attempts:      nextAttempts,
+		NextAttemptAt: nextAttemptMs,
+		LastError:     errMsg,
+		UpdatedAt:     nowMs,
+		ID:            row.ID,
+	}); err != nil {
+		w.logger.Error("outbox: backoff after server key decrypt failure failed", "outbox_id", row.ID, "error", err)
 		return false
 	}
 	return true

@@ -1,6 +1,7 @@
 package group
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -19,9 +20,9 @@ import (
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
-func newWhiteboxGroupService(t *testing.T, publicURL string, nowFn func() time.Time) (*Service, *store.Store, sqlcgen.ServerKey) {
+func newWhiteboxGroupService(t *testing.T, publicURL string, nowFn func() time.Time) (*Service, *store.Store, store.ServerKey) {
 	t.Helper()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -68,7 +69,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          "grp-pending-fold",
-		GroupName:        "Pending Fold",
+		EncryptedName:    testEncNameInt("Pending Fold"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          localKey.SuiteID,
 		SignerKeyId:      localKey.KeyID,
@@ -86,16 +87,20 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		t.Fatalf("proto.Marshal: %v", err)
 	}
 
+	snapCT, snapNonce, err := st.EncryptConversationBaseSnapshot("grp-pending-fold", snapBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var conv sqlcgen.Conversation
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var insErr error
 		conv, insErr = q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-			PublicID:     "grp-pending-fold",
-			Name:         "Pending Fold",
-			OwnRole:      RoleAdmin,
-			BaseSnapshot: snapBytes,
-			CreatedAt:    nowMs,
-			UpdatedAt:    nowMs,
+			PublicID:               "grp-pending-fold",
+			OwnRole:                RoleAdmin,
+			BaseSnapshotCiphertext: snapCT,
+			BaseSnapshotNonce:      snapNonce,
+			CreatedAt:              nowMs,
+			UpdatedAt:              nowMs,
 		})
 		if insErr != nil {
 			return insErr
@@ -140,7 +145,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 
 	// 2. When pending member leaves, foldAndMaterializeTx prunes their pending row.
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
-		if insErr := insertGroupEventFromReqTx(t.Context(), q, &wicketv1.DeliverGroupEventRequest{
+		if insErr := svc.insertGroupEventFromReqTx(t.Context(), q, &wicketv1.DeliverGroupEventRequest{
 			EventId:         "ev-carol-left",
 			GroupId:         conv.PublicID,
 			EventType:       EventMemberLeft,
@@ -168,7 +173,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 	_, bobKeyID, _ := generateWhiteboxIdentity(t)
 	snap2, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          "grp-local-leave",
-		GroupName:        "Local Leave",
+		EncryptedName:    testEncNameInt("Local Leave"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          localKey.SuiteID,
 		SignerKeyId:      localKey.KeyID,
@@ -185,16 +190,20 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		t.Fatalf("proto.Marshal 2: %v", err)
 	}
 
+	snap2CT, snap2Nonce, err := st.EncryptConversationBaseSnapshot("grp-local-leave", snap2Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var conv2 sqlcgen.Conversation
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var insErr error
 		conv2, insErr = q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-			PublicID:     "grp-local-leave",
-			Name:         "Local Leave",
-			OwnRole:      RoleAdmin,
-			BaseSnapshot: snap2Bytes,
-			CreatedAt:    nowMs,
-			UpdatedAt:    nowMs,
+			PublicID:               "grp-local-leave",
+			OwnRole:                RoleAdmin,
+			BaseSnapshotCiphertext: snap2CT,
+			BaseSnapshotNonce:      snap2Nonce,
+			CreatedAt:              nowMs,
+			UpdatedAt:              nowMs,
 		})
 		if insErr != nil {
 			return insErr
@@ -202,7 +211,7 @@ func TestFoldAndSnapshotPendingPeers(t *testing.T) {
 		if _, _, _, _, foldErr := svc.foldAndMaterializeTx(t.Context(), q, conv2.ID, localKey.KeyID, nowMs); foldErr != nil {
 			return foldErr
 		}
-		if insEvErr := insertGroupEventFromReqTx(t.Context(), q, &wicketv1.DeliverGroupEventRequest{
+		if insEvErr := svc.insertGroupEventFromReqTx(t.Context(), q, &wicketv1.DeliverGroupEventRequest{
 			EventId:         "ev-alice-left",
 			GroupId:         conv2.PublicID,
 			EventType:       EventMemberLeft,
@@ -254,7 +263,7 @@ func TestInviteToGroupCountsPendingPeersAgainstMaxMembers(t *testing.T) {
 
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          "grp-full-pending",
-		GroupName:        "Full",
+		EncryptedName:    testEncNameInt("Full"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          localKey.SuiteID,
 		SignerKeyId:      localKey.KeyID,
@@ -268,16 +277,28 @@ func TestInviteToGroupCountsPendingPeersAgainstMaxMembers(t *testing.T) {
 		t.Fatalf("proto.Marshal: %v", err)
 	}
 
+	fullSnapCT, fullSnapNonce, err := st.EncryptConversationBaseSnapshot("grp-full-pending", snapBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraURLCT, extraURLNonce, extraURLIdx, err := st.EncryptPeerBaseURL("https://extra.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extraNameCT, extraNameNonce, err := st.EncryptPeerDisplayName(extraURLIdx, "Extra")
+	if err != nil {
+		t.Fatal(err)
+	}
 	extraSuite, extraKeyID, extraPub := generateWhiteboxIdentity(t)
 	var extraPeer sqlcgen.Peer
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		conv, insErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-			PublicID:     "grp-full-pending",
-			Name:         "Full",
-			OwnRole:      RoleAdmin,
-			BaseSnapshot: snapBytes,
-			CreatedAt:    nowMs,
-			UpdatedAt:    nowMs,
+			PublicID:               "grp-full-pending",
+			OwnRole:                RoleAdmin,
+			BaseSnapshotCiphertext: fullSnapCT,
+			BaseSnapshotNonce:      fullSnapNonce,
+			CreatedAt:              nowMs,
+			UpdatedAt:              nowMs,
 		})
 		if insErr != nil {
 			return insErr
@@ -287,12 +308,15 @@ func TestInviteToGroupCountsPendingPeersAgainstMaxMembers(t *testing.T) {
 		}
 		var upErr error
 		extraPeer, upErr = q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-			PublicID:        "contact-extra",
-			BaseUrl:         "https://extra.example.com",
-			DisplayName:     "Extra",
-			SupportedSuites: extraSuite,
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              "contact-extra",
+			BaseUrlCiphertext:     extraURLCT,
+			BaseUrlNonce:          extraURLNonce,
+			BaseUrlBlindIndex:     extraURLIdx,
+			DisplayNameCiphertext: extraNameCT,
+			DisplayNameNonce:      extraNameNonce,
+			SupportedSuites:       extraSuite,
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if upErr != nil {
 			return upErr
@@ -311,8 +335,9 @@ func TestInviteToGroupCountsPendingPeersAgainstMaxMembers(t *testing.T) {
 	}
 
 	_, err = svc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
-		ConversationId: "grp-full-pending",
-		ContactId:      extraPeer.PublicID,
+		ConversationId:       "grp-full-pending",
+		ContactId:            extraPeer.PublicID,
+		EncryptedMetadataKey: testMetaKeyInt(),
 	})
 	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("InviteToGroup err = %v (code %v), want CodeFailedPrecondition", err, connect.CodeOf(err))
@@ -331,7 +356,6 @@ func TestPersistBootstrappedPeerTxScopesPendingDeletion(t *testing.T) {
 		var errA, errB error
 		convA, errA = q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:  "grp-a",
-			Name:      "A",
 			OwnRole:   RoleMember,
 			CreatedAt: nowMs,
 			UpdatedAt: nowMs,
@@ -341,7 +365,6 @@ func TestPersistBootstrappedPeerTxScopesPendingDeletion(t *testing.T) {
 		}
 		convB, errB = q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:  "grp-b",
-			Name:      "B",
 			OwnRole:   RoleMember,
 			CreatedAt: nowMs,
 			UpdatedAt: nowMs,
@@ -350,23 +373,47 @@ func TestPersistBootstrappedPeerTxScopesPendingDeletion(t *testing.T) {
 			return errB
 		}
 		for _, c := range []sqlcgen.Conversation{convA, convB} {
+			joinerURLCT, joinerURLNonce, joinerURLIdx, encErr := st.EncryptPendingPeerBaseURL(c.ID, joinerKeyID, "https://joiner.example.com")
+			if encErr != nil {
+				return encErr
+			}
+			joinerNameCT, joinerNameNonce, encErr := st.EncryptPendingPeerDisplayName(c.ID, joinerKeyID, "Joiner")
+			if encErr != nil {
+				return encErr
+			}
 			if _, pErr := q.UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-				ConversationID: c.ID,
-				ExpectedKeyID:  joinerKeyID,
-				BaseUrl:        "https://joiner.example.com",
-				DisplayName:    "Joiner",
-				NextAttemptAt:  nowMs,
-				CreatedAt:      nowMs,
+				ConversationID:        c.ID,
+				ExpectedKeyID:         joinerKeyID,
+				BaseUrlCiphertext:     joinerURLCT,
+				BaseUrlNonce:          joinerURLNonce,
+				BaseUrlBlindIndex:     joinerURLIdx,
+				DisplayNameCiphertext: joinerNameCT,
+				DisplayNameNonce:      joinerNameNonce,
+				NextAttemptAt:         nowMs,
+				CreatedAt:             nowMs,
 			}); pErr != nil {
 				return pErr
 			}
 		}
+		bootURLCT, bootURLNonce, bootURLIdx, bErr := st.EncryptPeerBaseURL("https://joiner.example.com")
+		if bErr != nil {
+			return bErr
+		}
+		bootNameCT, bootNameNonce, bErr := st.EncryptPeerDisplayName(bootURLIdx, "Joiner")
+		if bErr != nil {
+			return bErr
+		}
 		return persistBootstrappedPeerTx(t.Context(), q, convA.ID, &bootstrappedJoiner{
-			baseURL:     "https://joiner.example.com",
-			displayName: "Joiner",
-			suiteID:     suiteID,
-			keyID:       joinerKeyID,
-			pubKey:      joinerPub,
+			baseURL:       "https://joiner.example.com",
+			urlCT:         bootURLCT,
+			urlNonce:      bootURLNonce,
+			urlBlindIndex: bootURLIdx,
+			displayName:   "Joiner",
+			nameCT:        bootNameCT,
+			nameNonce:     bootNameNonce,
+			suiteID:       suiteID,
+			keyID:         joinerKeyID,
+			pubKey:        joinerPub,
 		}, nowMs)
 	})
 	if err != nil {

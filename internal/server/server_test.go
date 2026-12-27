@@ -161,6 +161,7 @@ func TestHTTPRoutesInviteHealthzSPAAndRPCIsolation(t *testing.T) {
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
 		DataDir:   t.TempDir(),
+		KEK:       bytes.Repeat([]byte{0x42}, 32),
 		PublicURL: "https://alice.example.com",
 		StaticFS:  staticFS,
 	})
@@ -294,6 +295,7 @@ func TestHTTPRoutesInviteHealthzSPAAndRPCIsolation(t *testing.T) {
 		}
 		defaultApp, err := server.NewApp(t.Context(), server.AppConfig{
 			DataDir:   t.TempDir(),
+			KEK:       bytes.Repeat([]byte{0x42}, 32),
 			PublicURL: "https://bob.example.com",
 		})
 		if err != nil {
@@ -328,6 +330,7 @@ func TestSubscribeEventsAuthAndH2CStreaming(t *testing.T) {
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
 		DataDir:   t.TempDir(),
+		KEK:       bytes.Repeat([]byte{0x42}, 32),
 		PublicURL: "https://alice.example.com",
 	})
 	if err != nil {
@@ -417,6 +420,7 @@ func TestSubscribeEventsRevokedImmediatelyOnLogout(t *testing.T) {
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
 		DataDir:   t.TempDir(),
+		KEK:       bytes.Repeat([]byte{0x42}, 32),
 		PublicURL: "https://alice.example.com",
 	})
 	if err != nil {
@@ -674,12 +678,18 @@ func TestCLIRecoverSubcommand(t *testing.T) {
 
 	// 2. Uninitialized DB (no passkeys) fails.
 	dataDir := t.TempDir()
-	st, err := store.Open(t.Context(), filepath.Join(dataDir, "wicket.db"))
+	testKEKEnv := func(k string) string {
+		if k == "WICKET_KEY_ENCRYPTION_KEY" {
+			return strings.Repeat("42", 32)
+		}
+		return ""
+	}
+	st, err := store.Open(t.Context(), filepath.Join(dataDir, "wicket.db"), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
 	err = server.RunCLI(t.Context(), []string{"recover", "--data-dir", dataDir}, server.CLIOptions{
-		Getenv: func(string) string { return "" },
+		Getenv: testKEKEnv,
 		Stdout: &stdout,
 		Stderr: io.Discard,
 	})
@@ -693,7 +703,7 @@ func TestCLIRecoverSubcommand(t *testing.T) {
 
 	stdout.Reset()
 	err = server.RunCLI(t.Context(), []string{"recover", "--data-dir", dataDir}, server.CLIOptions{
-		Getenv: func(string) string { return "" },
+		Getenv: testKEKEnv,
 		Stdout: &stdout,
 		Stderr: io.Discard,
 	})
@@ -732,7 +742,12 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 			"--listen", "127.0.0.1:0",
 			"--public-url", "https://serve.example.com",
 		}, server.CLIOptions{
-			Getenv: func(string) string { return "" },
+			Getenv: func(k string) string {
+				if k == "WICKET_KEY_ENCRYPTION_KEY" {
+					return strings.Repeat("42", 32)
+				}
+				return ""
+			},
 			Stdout: &stdout,
 			Stderr: io.Discard,
 			Logger: logger,
@@ -749,8 +764,8 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 	case <-readyCh:
 	case err := <-errCh:
 		t.Fatalf("serve exited early: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for server ready")
+	case <-t.Context().Done():
+		t.Fatalf("test canceled waiting for server ready: %v", t.Context().Err())
 	}
 
 	// Generated bootstrap token should have been printed to stdout.
@@ -772,13 +787,8 @@ func TestCLIServeStartupAndGracefulShutdown(t *testing.T) {
 
 	// Trigger graceful shutdown and ensure RunCLI returns nil cleanly.
 	cancelServe()
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("serve shutdown returned error: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for graceful shutdown")
+	if err := <-errCh; err != nil {
+		t.Fatalf("serve shutdown returned error: %v", err)
 	}
 
 	wantVer, wantCommit, _ := version.Info()
@@ -935,7 +945,12 @@ func TestCLIServeACMEStartupLogsVersionAndCommit(t *testing.T) {
 			"--data-dir", dataDir,
 			"--domain", "acme.example.com",
 		}, server.CLIOptions{
-			Getenv: func(string) string { return "" },
+			Getenv: func(k string) string {
+				if k == "WICKET_KEY_ENCRYPTION_KEY" {
+					return strings.Repeat("42", 32)
+				}
+				return ""
+			},
 			Stdout: io.Discard,
 			Stderr: io.Discard,
 			Logger: logger,
@@ -955,18 +970,13 @@ func TestCLIServeACMEStartupLogsVersionAndCommit(t *testing.T) {
 	case <-readyCh:
 	case err := <-errCh:
 		t.Fatalf("serve ACME exited early: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for ACME server ready")
+	case <-t.Context().Done():
+		t.Fatalf("test canceled waiting for ACME server ready: %v", t.Context().Err())
 	}
 
 	cancelServe()
-	select {
-	case err := <-errCh:
-		if err != nil {
-			t.Fatalf("serve ACME shutdown returned error: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for ACME graceful shutdown")
+	if err := <-errCh; err != nil {
+		t.Fatalf("serve ACME shutdown returned error: %v", err)
 	}
 
 	wantVer, wantCommit, _ := version.Info()

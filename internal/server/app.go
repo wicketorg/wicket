@@ -22,6 +22,7 @@ import (
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/auth"
 	"github.com/wicketorg/wicket/internal/controloutbox"
+	"github.com/wicketorg/wicket/internal/e2eeserver"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/group"
@@ -38,6 +39,13 @@ import (
 type AppConfig struct {
 	// DataDir holds wicket.db and certs/. Required.
 	DataDir string
+
+	// KEK is the 32-byte key encryption key for at-rest SQLite encryption. Required.
+	KEK []byte
+
+	// PreviousKEK is an optional previous 32-byte KEK used on startup to
+	// automatically re-wrap server_dek under KEK.
+	PreviousKEK []byte
 
 	// PublicURL is this instance's canonical external HTTPS origin (e.g. "https://alice.example.com").
 	PublicURL string
@@ -90,6 +98,7 @@ type App struct {
 	Broker                  *events.Broker
 	Auth                    *auth.Service
 	Peer                    *peer.Service
+	E2EE                    *e2eeserver.Service
 	Messaging               *messaging.Service
 	Group                   *group.Service
 	Events                  *events.Service
@@ -144,7 +153,12 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 
 	broker := events.NewBroker()
 	dbPath := filepath.Join(cfg.DataDir, "wicket.db")
-	st, err := store.Open(ctx, dbPath, store.WithEventBroker(broker))
+	st, err := store.Open(ctx, dbPath,
+		store.WithEventBroker(broker),
+		store.WithKEK(cfg.KEK),
+		store.WithPreviousKEK(cfg.PreviousKEK),
+		store.WithLogger(logger),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}
@@ -191,6 +205,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	coder := peercrypto.NewEnvelopeCoder(
 		peercrypto.WithRegistry(registry),
 		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL(publicURL),
 	)
 
 	peerKeyLimiter := edge.NewLimiter(peerKeyRate, peerKeyBurst)
@@ -225,19 +240,64 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		return nil, fmt.Errorf("initialize control outbox worker: %w", err)
 	}
 
+	peerAuth, err := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       registry,
+		PeerClient:     pc,
+		PeerKeyLimiter: peerKeyLimiter,
+		PreDialLimiter: preDialLimiter,
+		Promoter:       controlOutboxWorker,
+		IsOwnAudience:  isOwnAudience,
+		Now:            nowFn,
+		Logger:         logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize peer authenticator: %w", err)
+	}
+	controlOutboxWorker.SetPeerAuth(peerAuth)
+
 	peerSvc, err := peer.NewService(st, peer.Config{
 		PublicURL:               publicURL,
 		Registry:                registry,
 		Coder:                   coder,
 		PeerClient:              pc,
 		PeerKeyLimiter:          peerKeyLimiter,
+		PreDialLimiter:          preDialLimiter,
+		PeerAuth:                peerAuth,
 		IsOwnAudience:           isOwnAudience,
 		PendingPeerMaterializer: controlOutboxWorker,
-		Now:                     nowFn,
-		Logger:                  logger,
+		ControlOutbox:           controlOutboxWorker,
+		RequireStepUp: func(ctx context.Context) error {
+			_, stepErr := authSvc.RequireStepUp(ctx)
+			return stepErr
+		},
+		ResignOwnerE2EEBinding: e2eeserver.ResignOwnerE2EEBindingFunc(registry),
+		GetOwnerE2EEBinding:    e2eeserver.GetOwnerE2EEBindingFunc(st),
+		Now:                    nowFn,
+		Logger:                 logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize peer service: %w", err)
+	}
+
+	e2eeSvc, err := e2eeserver.NewService(e2eeserver.Config{
+		Store:         st,
+		Registry:      registry,
+		Coder:         coder,
+		PeerClient:    pc,
+		PeerAuth:      peerAuth,
+		ControlOutbox: controlOutboxWorker,
+		IsOwnAudience: isOwnAudience,
+		RequireStepUp: func(ctx context.Context) error {
+			_, stepErr := authSvc.RequireStepUp(ctx)
+			return stepErr
+		},
+		Now:    nowFn,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize e2ee service: %w", err)
 	}
 
 	var outboxCfg messaging.OutboxConfig
@@ -256,6 +316,9 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	if outboxCfg.IsOwnAudience == nil {
 		outboxCfg.IsOwnAudience = isOwnAudience
 	}
+	if outboxCfg.PeerAuth == nil {
+		outboxCfg.PeerAuth = peerAuth
+	}
 	if outboxCfg.Now == nil {
 		outboxCfg.Now = nowFn
 	}
@@ -265,19 +328,6 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	outboxWorker, err := messaging.NewOutboxWorker(st, outboxCfg)
 	if err != nil {
 		return nil, fmt.Errorf("initialize outbox worker: %w", err)
-	}
-
-	peerAuth, err := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
-		Store:          st,
-		Coder:          coder,
-		PeerKeyLimiter: peerKeyLimiter,
-		PreDialLimiter: preDialLimiter,
-		Promoter:       controlOutboxWorker,
-		IsOwnAudience:  isOwnAudience,
-		Now:            nowFn,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("initialize peer authenticator: %w", err)
 	}
 
 	msgSvc, err := messaging.NewService(st, messaging.Config{
@@ -313,8 +363,12 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 	}
 
 	pruneCfg := store.DefaultPruneConfig()
+	pruneCfg.AckedSKDistRetention = controloutbox.DefaultMaxRetryWindow + 7*24*time.Hour
 	if cfg.PruneConfig != nil {
 		pruneCfg = *cfg.PruneConfig
+		if pruneCfg.AckedSKDistRetention <= 0 {
+			pruneCfg.AckedSKDistRetention = controloutbox.DefaultMaxRetryWindow + 7*24*time.Hour
+		}
 	}
 	if pruneCfg.Now == nil {
 		pruneCfg.Now = nowFn
@@ -332,6 +386,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		Broker:                  broker,
 		Auth:                    authSvc,
 		Peer:                    peerSvc,
+		E2EE:                    e2eeSvc,
 		Messaging:               msgSvc,
 		Group:                   groupSvc,
 		Events:                  eventsSvc,
@@ -507,6 +562,7 @@ func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string, trustedPr
 	wicketv1connect.RegisterClientServiceHandler(clientSrv, &clientServiceAdapter{
 		auth:      app.Auth,
 		peer:      app.Peer,
+		e2ee:      app.E2EE,
 		messaging: app.Messaging,
 		group:     app.Group,
 		events:    app.Events,
@@ -524,6 +580,7 @@ func buildHTTPHandler(app *App, staticFS fs.FS, clientIPHeader string, trustedPr
 	// events. RemoveContact or SetPeerBlocked stops traffic from blocked peers.
 	peerPath, peerHandler := peerclient.NewPeerServiceHandler(&peerServiceAdapter{
 		peer:      app.Peer,
+		e2ee:      app.E2EE,
 		messaging: app.Messaging,
 		group:     app.Group,
 	})
@@ -553,6 +610,7 @@ type clientServiceAdapter struct {
 	wicketv1connect.UnimplementedClientServiceHandler
 	auth      *auth.Service
 	peer      *peer.Service
+	e2ee      *e2eeserver.Service
 	messaging *messaging.Service
 	group     *group.Service
 	events    *events.Service
@@ -704,9 +762,74 @@ func (c *clientServiceAdapter) SetPeerBlocked(ctx context.Context, req *wicketv1
 	return c.group.SetPeerBlocked(ctx, req)
 }
 
+func (c *clientServiceAdapter) RotateServerKey(ctx context.Context, req *wicketv1.RotateServerKeyRequest) (*wicketv1.RotateServerKeyResponse, error) {
+	return c.peer.RotateServerKey(ctx, req)
+}
+
+func (c *clientServiceAdapter) PutKeyVault(ctx context.Context, req *wicketv1.PutKeyVaultRequest) (*wicketv1.PutKeyVaultResponse, error) {
+	return c.e2ee.PutKeyVault(ctx, req)
+}
+
+func (c *clientServiceAdapter) GetKeyVault(ctx context.Context, req *wicketv1.GetKeyVaultRequest) (*wicketv1.GetKeyVaultResponse, error) {
+	return c.e2ee.GetKeyVault(ctx, req)
+}
+
+func (c *clientServiceAdapter) UploadPreKeyBundle(ctx context.Context, req *wicketv1.UploadPreKeyBundleRequest) (*wicketv1.UploadPreKeyBundleResponse, error) {
+	return c.e2ee.UploadPreKeyBundle(ctx, req)
+}
+
+func (c *clientServiceAdapter) FetchPeerPreKeyBundle(ctx context.Context, req *wicketv1.FetchPeerPreKeyBundleRequest) (*wicketv1.FetchPeerPreKeyBundleResponse, error) {
+	return c.e2ee.FetchPeerPreKeyBundle(ctx, req)
+}
+
+func (c *clientServiceAdapter) GetRatchetState(ctx context.Context, req *wicketv1.GetRatchetStateRequest) (*wicketv1.GetRatchetStateResponse, error) {
+	return c.e2ee.GetRatchetState(ctx, req)
+}
+
+func (c *clientServiceAdapter) PutRatchetState(ctx context.Context, req *wicketv1.PutRatchetStateRequest) (*wicketv1.PutRatchetStateResponse, error) {
+	return c.e2ee.PutRatchetState(ctx, req)
+}
+
+func (c *clientServiceAdapter) SaveMessageVaultCiphertext(ctx context.Context, req *wicketv1.SaveMessageVaultCiphertextRequest) (*wicketv1.SaveMessageVaultCiphertextResponse, error) {
+	return c.e2ee.SaveMessageVaultCiphertext(ctx, req)
+}
+
+func (c *clientServiceAdapter) SendSenderKeyDistribution(ctx context.Context, req *wicketv1.SendSenderKeyDistributionRequest) (*wicketv1.SendSenderKeyDistributionResponse, error) {
+	return c.e2ee.SendSenderKeyDistribution(ctx, req)
+}
+
+func (c *clientServiceAdapter) ListPendingSenderKeyDistributions(ctx context.Context, req *wicketv1.ListPendingSenderKeyDistributionsRequest) (*wicketv1.ListPendingSenderKeyDistributionsResponse, error) {
+	return c.e2ee.ListPendingSenderKeyDistributions(ctx, req)
+}
+
+func (c *clientServiceAdapter) AckSenderKeyDistribution(ctx context.Context, req *wicketv1.AckSenderKeyDistributionRequest) (*wicketv1.AckSenderKeyDistributionResponse, error) {
+	return c.e2ee.AckSenderKeyDistribution(ctx, req)
+}
+
+func (c *clientServiceAdapter) UpdateEncryptedContactName(ctx context.Context, req *wicketv1.UpdateEncryptedContactNameRequest) (*wicketv1.UpdateEncryptedContactNameResponse, error) {
+	return c.e2ee.UpdateEncryptedContactName(ctx, req)
+}
+
+func (c *clientServiceAdapter) CreatePairingSession(ctx context.Context, req *wicketv1.CreatePairingSessionRequest) (*wicketv1.CreatePairingSessionResponse, error) {
+	return c.e2ee.CreatePairingSession(ctx, req)
+}
+
+func (c *clientServiceAdapter) SubmitPairingPayload(ctx context.Context, req *wicketv1.SubmitPairingPayloadRequest) (*wicketv1.SubmitPairingPayloadResponse, error) {
+	return c.e2ee.SubmitPairingPayload(ctx, req)
+}
+
+func (c *clientServiceAdapter) ClaimPairingSession(ctx context.Context, req *wicketv1.ClaimPairingSessionRequest) (*wicketv1.ClaimPairingSessionResponse, error) {
+	return c.e2ee.ClaimPairingSession(ctx, req)
+}
+
+func (c *clientServiceAdapter) CancelPairingSession(ctx context.Context, req *wicketv1.CancelPairingSessionRequest) (*wicketv1.CancelPairingSessionResponse, error) {
+	return c.e2ee.CancelPairingSession(ctx, req)
+}
+
 type peerServiceAdapter struct {
 	wicketv1connect.UnimplementedPeerServiceHandler
 	peer      *peer.Service
+	e2ee      *e2eeserver.Service
 	messaging *messaging.Service
 	group     *group.Service
 }
@@ -743,4 +866,16 @@ func (p *peerServiceAdapter) RequestDirectMessage(ctx context.Context, req *wick
 
 func (p *peerServiceAdapter) RespondDirectMessage(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
 	return p.group.RespondDirectMessage(ctx, req)
+}
+
+func (p *peerServiceAdapter) RotateKey(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+	return p.peer.RotateKey(ctx, req)
+}
+
+func (p *peerServiceAdapter) FetchPreKeyBundle(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+	return p.e2ee.FetchPreKeyBundle(ctx, req)
+}
+
+func (p *peerServiceAdapter) DeliverSenderKeyDistribution(ctx context.Context, req *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error) {
+	return p.e2ee.DeliverSenderKeyDistribution(ctx, req)
 }

@@ -1,10 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import {
+  useDecryptedContactNames,
+  useDecryptedGroupNames,
+} from "../lib/e2ee/hooks";
 import { formatConnectError, formatServerHost } from "../lib/errors";
 import { getGroupNameCollisionWarning } from "../lib/identity";
 import { getUtf8ByteLength } from "../lib/messages";
+import { useModalFocus } from "../lib/useModalFocus";
 import { Avatar } from "./Avatar";
 import { CloseIcon } from "./Icons";
 
@@ -24,16 +30,17 @@ export function NewGroupDialog({ open, onClose }: NewGroupDialogProps) {
 
 function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
   const { client } = useWicketClients();
+  const e2ee = useE2EE();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const titleId = useId();
   const nameInputId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [name, setName] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
-  const isPendingRef = useRef(false);
 
   const contactsQuery = useQuery({
     queryKey: queryKeys.contacts,
@@ -45,15 +52,20 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
     queryFn: () => client.listConversations({}),
   });
 
+  const contacts = contactsQuery.data?.contacts ?? [];
+  const conversations = conversationsQuery.data?.conversations ?? [];
+  const decryptedContactNames = useDecryptedContactNames(contacts);
+  const decryptedGroupNames = useDecryptedGroupNames(conversations);
+
   const createMutation = useMutation({
     mutationFn: (vars: { name: string; contactIds: string[] }) =>
-      client.createGroup(vars),
-    onSuccess: (resp) => {
+      e2ee.manager.createGroupEncrypted(vars.name, vars.contactIds, contacts),
+    onSuccess: (conversation) => {
       setFormError(null);
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversations });
       onClose();
-      if (resp.conversation?.id) {
-        void navigate(`/chat/${encodeURIComponent(resp.conversation.id)}`);
+      if (conversation?.id) {
+        void navigate(`/chat/${encodeURIComponent(conversation.id)}`);
       }
     },
     onError: (err) => {
@@ -61,26 +73,12 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
     },
   });
 
-  useEffect(() => {
-    isPendingRef.current = createMutation.isPending;
-  }, [createMutation.isPending]);
-
-  useEffect(() => {
-    const previousFocus = document.activeElement;
-    nameInputRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isPendingRef.current) {
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
-    };
-  }, [onClose]);
+  useModalFocus({
+    dialogRef,
+    initialFocusRef: nameInputRef,
+    onClose,
+    canClose: () => !createMutation.isPending,
+  });
 
   const handleClose = () => {
     if (createMutation.isPending) {
@@ -89,11 +87,12 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
-  const contacts = contactsQuery.data?.contacts ?? [];
-  const otherGroupNames = (conversationsQuery.data?.conversations ?? [])
+  const otherGroupNames = conversations
     .filter((c) => c.kind === "group")
-    .map((c) => c.name);
-  const contactNames = contacts.map((c) => c.displayName);
+    .map((c) => decryptedGroupNames.get(c.id) ?? "");
+  const contactNames = contacts.map(
+    (c) => decryptedContactNames.get(c.id) || c.displayName,
+  );
   const trimmedName = name.trim();
   const nameBytes = getUtf8ByteLength(trimmedName);
   const isNameOverLimit = nameBytes > MAX_GROUP_NAME_BYTES;
@@ -145,6 +144,7 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
         className="fixed inset-0 bg-black/40"
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -236,6 +236,9 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
                 {contacts.map((contact) => {
                   const host = formatServerHost(contact.baseUrl);
                   const checked = selectedIds.includes(contact.id);
+                  const contactLabel =
+                    decryptedContactNames.get(contact.id) ||
+                    contact.displayName;
                   return (
                     <label
                       key={contact.id}
@@ -248,10 +251,10 @@ function NewGroupDialogContent({ onClose }: { onClose: () => void }) {
                         onChange={() => toggleContact(contact.id)}
                         className="h-4 w-4 shrink-0 accent-[var(--wk-accent)]"
                       />
-                      <Avatar name={contact.displayName} size="sm" />
+                      <Avatar name={contactLabel} size="sm" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium text-wk-text">
-                          <bdi>{contact.displayName}</bdi>
+                          <bdi>{contactLabel}</bdi>
                         </span>
                         {host ? (
                           <span

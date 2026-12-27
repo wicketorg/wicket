@@ -11,7 +11,7 @@ import (
 )
 
 const getActiveServerKey = `-- name: GetActiveServerKey :one
-SELECT id, suite_id, key_id, public_key, private_key, is_active, created_at
+SELECT id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at
 FROM server_keys
 WHERE is_active = 1
 ORDER BY id DESC
@@ -26,15 +26,17 @@ func (q *Queries) GetActiveServerKey(ctx context.Context) (ServerKey, error) {
 		&i.SuiteID,
 		&i.KeyID,
 		&i.PublicKey,
-		&i.PrivateKey,
+		&i.PrivateKeyCiphertext,
+		&i.PrivateKeyNonce,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.RetiredAt,
 	)
 	return i, err
 }
 
 const getActiveServerKeyBySuite = `-- name: GetActiveServerKeyBySuite :one
-SELECT id, suite_id, key_id, public_key, private_key, is_active, created_at
+SELECT id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at
 FROM server_keys
 WHERE suite_id = ? AND is_active = 1
 ORDER BY id DESC
@@ -49,9 +51,30 @@ func (q *Queries) GetActiveServerKeyBySuite(ctx context.Context, suiteID string)
 		&i.SuiteID,
 		&i.KeyID,
 		&i.PublicKey,
-		&i.PrivateKey,
+		&i.PrivateKeyCiphertext,
+		&i.PrivateKeyNonce,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.RetiredAt,
+	)
+	return i, err
+}
+
+const getServerDEK = `-- name: GetServerDEK :one
+SELECT id, wrapped_dek, nonce, kek_fingerprint, updated_at
+FROM server_dek
+WHERE id = 1
+`
+
+func (q *Queries) GetServerDEK(ctx context.Context) (ServerDek, error) {
+	row := q.db.QueryRowContext(ctx, getServerDEK)
+	var i ServerDek
+	err := row.Scan(
+		&i.ID,
+		&i.WrappedDek,
+		&i.Nonce,
+		&i.KekFingerprint,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -76,7 +99,7 @@ func (q *Queries) GetServerIdentity(ctx context.Context) (ServerIdentity, error)
 }
 
 const getServerKeyByKeyID = `-- name: GetServerKeyByKeyID :one
-SELECT id, suite_id, key_id, public_key, private_key, is_active, created_at
+SELECT id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at
 FROM server_keys
 WHERE key_id = ?
 `
@@ -89,26 +112,60 @@ func (q *Queries) GetServerKeyByKeyID(ctx context.Context, keyID string) (Server
 		&i.SuiteID,
 		&i.KeyID,
 		&i.PublicKey,
-		&i.PrivateKey,
+		&i.PrivateKeyCiphertext,
+		&i.PrivateKeyNonce,
 		&i.IsActive,
 		&i.CreatedAt,
+		&i.RetiredAt,
+	)
+	return i, err
+}
+
+const insertServerDEK = `-- name: InsertServerDEK :one
+INSERT INTO server_dek (id, wrapped_dek, nonce, kek_fingerprint, updated_at)
+VALUES (1, ?, ?, ?, ?)
+RETURNING id, wrapped_dek, nonce, kek_fingerprint, updated_at
+`
+
+type InsertServerDEKParams struct {
+	WrappedDek     []byte
+	Nonce          []byte
+	KekFingerprint string
+	UpdatedAt      int64
+}
+
+func (q *Queries) InsertServerDEK(ctx context.Context, arg InsertServerDEKParams) (ServerDek, error) {
+	row := q.db.QueryRowContext(ctx, insertServerDEK,
+		arg.WrappedDek,
+		arg.Nonce,
+		arg.KekFingerprint,
+		arg.UpdatedAt,
+	)
+	var i ServerDek
+	err := row.Scan(
+		&i.ID,
+		&i.WrappedDek,
+		&i.Nonce,
+		&i.KekFingerprint,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const insertServerKey = `-- name: InsertServerKey :one
-INSERT INTO server_keys (suite_id, key_id, public_key, private_key, is_active, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
-RETURNING id, suite_id, key_id, public_key, private_key, is_active, created_at
+INSERT INTO server_keys (suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+RETURNING id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at
 `
 
 type InsertServerKeyParams struct {
-	SuiteID    string
-	KeyID      string
-	PublicKey  []byte
-	PrivateKey []byte
-	IsActive   int64
-	CreatedAt  int64
+	SuiteID              string
+	KeyID                string
+	PublicKey            []byte
+	PrivateKeyCiphertext []byte
+	PrivateKeyNonce      []byte
+	IsActive             int64
+	CreatedAt            int64
 }
 
 func (q *Queries) InsertServerKey(ctx context.Context, arg InsertServerKeyParams) (ServerKey, error) {
@@ -116,7 +173,8 @@ func (q *Queries) InsertServerKey(ctx context.Context, arg InsertServerKeyParams
 		arg.SuiteID,
 		arg.KeyID,
 		arg.PublicKey,
-		arg.PrivateKey,
+		arg.PrivateKeyCiphertext,
+		arg.PrivateKeyNonce,
 		arg.IsActive,
 		arg.CreatedAt,
 	)
@@ -126,15 +184,83 @@ func (q *Queries) InsertServerKey(ctx context.Context, arg InsertServerKeyParams
 		&i.SuiteID,
 		&i.KeyID,
 		&i.PublicKey,
-		&i.PrivateKey,
+		&i.PrivateKeyCiphertext,
+		&i.PrivateKeyNonce,
 		&i.IsActive,
+		&i.CreatedAt,
+		&i.RetiredAt,
+	)
+	return i, err
+}
+
+const insertServerKeyRotation = `-- name: InsertServerKeyRotation :one
+INSERT INTO server_key_rotations (old_key_id, new_key_id, statement_proto, created_at)
+VALUES (?, ?, ?, ?)
+RETURNING id, old_key_id, new_key_id, statement_proto, created_at
+`
+
+type InsertServerKeyRotationParams struct {
+	OldKeyID       string
+	NewKeyID       string
+	StatementProto []byte
+	CreatedAt      int64
+}
+
+func (q *Queries) InsertServerKeyRotation(ctx context.Context, arg InsertServerKeyRotationParams) (ServerKeyRotation, error) {
+	row := q.db.QueryRowContext(ctx, insertServerKeyRotation,
+		arg.OldKeyID,
+		arg.NewKeyID,
+		arg.StatementProto,
+		arg.CreatedAt,
+	)
+	var i ServerKeyRotation
+	err := row.Scan(
+		&i.ID,
+		&i.OldKeyID,
+		&i.NewKeyID,
+		&i.StatementProto,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
+const listServerKeyRotations = `-- name: ListServerKeyRotations :many
+SELECT id, old_key_id, new_key_id, statement_proto, created_at
+FROM server_key_rotations
+ORDER BY id ASC
+`
+
+func (q *Queries) ListServerKeyRotations(ctx context.Context) ([]ServerKeyRotation, error) {
+	rows, err := q.db.QueryContext(ctx, listServerKeyRotations)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ServerKeyRotation{}
+	for rows.Next() {
+		var i ServerKeyRotation
+		if err := rows.Scan(
+			&i.ID,
+			&i.OldKeyID,
+			&i.NewKeyID,
+			&i.StatementProto,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServerKeys = `-- name: ListServerKeys :many
-SELECT id, suite_id, key_id, public_key, private_key, is_active, created_at
+SELECT id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at
 FROM server_keys
 ORDER BY id ASC
 `
@@ -153,9 +279,11 @@ func (q *Queries) ListServerKeys(ctx context.Context) ([]ServerKey, error) {
 			&i.SuiteID,
 			&i.KeyID,
 			&i.PublicKey,
-			&i.PrivateKey,
+			&i.PrivateKeyCiphertext,
+			&i.PrivateKeyNonce,
 			&i.IsActive,
 			&i.CreatedAt,
+			&i.RetiredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -168,6 +296,22 @@ func (q *Queries) ListServerKeys(ctx context.Context) ([]ServerKey, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const retireServerKey = `-- name: RetireServerKey :exec
+UPDATE server_keys
+SET is_active = 0, retired_at = ?
+WHERE id = ?
+`
+
+type RetireServerKeyParams struct {
+	RetiredAt sql.NullInt64
+	ID        int64
+}
+
+func (q *Queries) RetireServerKey(ctx context.Context, arg RetireServerKeyParams) error {
+	_, err := q.db.ExecContext(ctx, retireServerKey, arg.RetiredAt, arg.ID)
+	return err
 }
 
 const updateDisplayName = `-- name: UpdateDisplayName :one
@@ -193,6 +337,32 @@ func (q *Queries) UpdateDisplayName(ctx context.Context, arg UpdateDisplayNamePa
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateServerDEK = `-- name: UpdateServerDEK :execrows
+UPDATE server_dek
+SET wrapped_dek = ?, nonce = ?, kek_fingerprint = ?, updated_at = ?
+WHERE id = 1
+`
+
+type UpdateServerDEKParams struct {
+	WrappedDek     []byte
+	Nonce          []byte
+	KekFingerprint string
+	UpdatedAt      int64
+}
+
+func (q *Queries) UpdateServerDEK(ctx context.Context, arg UpdateServerDEKParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateServerDEK,
+		arg.WrappedDek,
+		arg.Nonce,
+		arg.KekFingerprint,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const upsertServerIdentity = `-- name: UpsertServerIdentity :one

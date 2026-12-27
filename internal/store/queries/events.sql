@@ -1,10 +1,10 @@
 -- name: InsertEvent :one
-INSERT INTO events (event_type, payload, created_at)
-VALUES (?, ?, ?)
-RETURNING id, event_type, payload, created_at;
+INSERT INTO events (event_uid, event_type, payload_ciphertext, payload_nonce, created_at)
+VALUES (?, ?, ?, ?, ?)
+RETURNING id, event_uid, event_type, payload_ciphertext, payload_nonce, created_at;
 
 -- name: ListEventsAfter :many
-SELECT id, event_type, payload, created_at
+SELECT id, event_uid, event_type, payload_ciphertext, payload_nonce, created_at
 FROM events
 WHERE id > ?
 ORDER BY id ASC

@@ -16,6 +16,7 @@ import (
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -462,7 +463,7 @@ func TestSignedPeerCall(t *testing.T) {
 		KeyID:     remoteID.keyID,
 		PublicKey: remoteID.pub,
 	}
-	localKey := sqlcgen.ServerKey{
+	localKey := store.ServerKey{
 		SuiteID:    localID.suiteID,
 		KeyID:      localID.keyID,
 		PrivateKey: localID.priv,
@@ -496,9 +497,13 @@ func TestSignedPeerCall(t *testing.T) {
 	}
 
 	req := &wicketv1.DeliverMessageRequest{
-		MessageId:    "msg-1",
-		ContentType:  "text/plain",
-		Body:         "hello",
+		MessageId: "msg-1",
+		Payload: &wicketv1.EncryptedPayload{
+			CipherSuite: peercrypto.CipherSuitePQXDHDR,
+			Header:      []byte{1, 2, 3},
+			Nonce:       make([]byte, peercrypto.AEADNonceSize),
+			Ciphertext:  make([]byte, 32),
+		},
 		SentAtUnixMs: now.UnixMilli(),
 	}
 

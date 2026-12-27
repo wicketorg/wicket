@@ -1,6 +1,9 @@
 import { create } from "@bufbuild/protobuf";
-import { screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import {
   ContactSchema,
@@ -8,12 +11,40 @@ import {
   CreateGroupResponseSchema,
   ListContactsResponseSchema,
 } from "../gen/wicket/v1/client_pb";
-import { createMockClients, renderApp } from "../test/mockClients";
+import { ApiProvider } from "../lib/api";
+import { createMemoryKeyCache } from "../lib/e2ee";
+import { E2EEProvider } from "../lib/e2ee/context";
+import {
+  createMockClients,
+  createTestPeerPreKeyBundle,
+  createUnlockedTestE2EE,
+  encryptTestContactNickname,
+  encryptTestGroupName,
+  renderApp,
+  TEST_MASTER_KEY,
+} from "../test/mockClients";
+import { NewGroupDialog } from "./NewGroupDialog";
+
+function RerenderHarness({
+  onMount,
+}: {
+  onMount: (trigger: () => void) => void;
+}) {
+  const [count, setCount] = useState(0);
+  onMount(() => setCount((c) => c + 1));
+  return (
+    <div data-render={count}>
+      <NewGroupDialog open={true} onClose={() => {}} />
+    </div>
+  );
+}
 
 describe("NewGroupDialog", () => {
   it("opens from the header button, validates name and contacts, and creates a group", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
+    const bobBundle = await createTestPeerPreKeyBundle("key-bob");
+    client.fetchPeerPreKeyBundle.mockResolvedValue(bobBundle.response);
 
     client.listContacts.mockResolvedValue(
       create(ListContactsResponseSchema, {
@@ -22,11 +53,15 @@ describe("NewGroupDialog", () => {
             id: "c-bob",
             displayName: "Bob",
             baseUrl: "https://bob.example.com",
+            keyId: bobBundle.serverKey.keyId,
+            publicKey: bobBundle.serverKey.publicKey,
+            suiteId: bobBundle.serverKey.suiteId,
           }),
           create(ContactSchema, {
             id: "c-carol",
             displayName: "Carol",
             baseUrl: "https://carol.example.com",
+            keyId: "key-carol",
           }),
         ],
       }),
@@ -37,14 +72,15 @@ describe("NewGroupDialog", () => {
         conversation: create(ConversationSchema, {
           id: "grp-new",
           kind: "group",
-          name: "Road Trip",
+          encryptedName: await encryptTestGroupName("grp-new", "Road Trip"),
           memberCount: 2,
           ownRole: "admin",
         }),
       }),
     );
 
-    renderApp(clients, "/chats");
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+    renderApp(clients, "/chats", undefined, e2ee.options);
 
     await user.click(await screen.findByRole("button", { name: "New group" }));
     const dialog = await screen.findByRole("dialog", { name: "New group" });
@@ -94,20 +130,28 @@ describe("NewGroupDialog", () => {
       within(dialog).getByRole("button", { name: "Create group" }),
     );
 
-    expect(client.createGroup).toHaveBeenCalledWith({
-      name: "Road Trip",
-      contactIds: ["c-bob"],
+    await waitFor(() => {
+      expect(client.createGroup).toHaveBeenCalledTimes(1);
     });
-    expect(
-      screen.queryByRole("dialog", { name: "New group" }),
-    ).not.toBeInTheDocument();
+    const createReq = client.createGroup.mock.calls[0]?.[0];
+    expect(createReq?.contactIds).toEqual(["c-bob"]);
+    expect(createReq?.encryptedName?.byteLength).toBeGreaterThan(0);
+    expect(createReq?.encryptedMetadataKeys).toHaveLength(1);
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "New group" }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("closes on Escape, restores focus, and ignores close while submitting", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();
+    const bobBundle = await createTestPeerPreKeyBundle("key-bob");
+    client.fetchPeerPreKeyBundle.mockResolvedValue(bobBundle.response);
 
-    renderApp(clients, "/chats");
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+    renderApp(clients, "/chats", undefined, e2ee.options);
 
     const trigger = await screen.findByRole("button", { name: "New group" });
     await user.click(trigger);
@@ -131,9 +175,16 @@ describe("NewGroupDialog", () => {
             id: "c-bob",
             displayName: "Bob",
             baseUrl: "https://bob.example.com",
+            keyId: bobBundle.serverKey.keyId,
+            publicKey: bobBundle.serverKey.publicKey,
+            suiteId: bobBundle.serverKey.suiteId,
           }),
         ],
       }),
+    );
+    const pendingEncName = await encryptTestGroupName(
+      "grp-pending",
+      "Pending Group",
     );
     client.createGroup.mockImplementation(
       () =>
@@ -144,7 +195,7 @@ describe("NewGroupDialog", () => {
                 conversation: create(ConversationSchema, {
                   id: "grp-pending",
                   kind: "group",
-                  name: "Pending Group",
+                  encryptedName: pendingEncName,
                 }),
               }),
             );
@@ -164,6 +215,9 @@ describe("NewGroupDialog", () => {
       within(pendingDialog).getByRole("button", { name: "Create group" }),
     );
 
+    await waitFor(() => {
+      expect(client.createGroup).toHaveBeenCalledTimes(1);
+    });
     expect(
       within(pendingDialog).getByRole("button", { name: "Close" }),
     ).toBeDisabled();
@@ -178,5 +232,78 @@ describe("NewGroupDialog", () => {
     expect(
       screen.queryByRole("dialog", { name: "New group" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("N1: displays decrypted contact nicknames, traps Tab focus, and keeps focus across parent re-renders", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "c-bob",
+            displayName: "Robert",
+            encryptedNickname: await encryptTestContactNickname(
+              "c-bob",
+              "Bobby Nickname",
+            ),
+            baseUrl: "https://bob.example.com",
+          }),
+        ],
+      }),
+    );
+
+    let triggerRerender: (() => void) | undefined;
+    const handleMount = (trigger: () => void) => {
+      triggerRerender = trigger;
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <E2EEProvider
+            options={{ keyCache: createMemoryKeyCache(TEST_MASTER_KEY) }}
+          >
+            <MemoryRouter>
+              <RerenderHarness onMount={handleMount} />
+            </MemoryRouter>
+          </E2EEProvider>
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "New group" });
+    expect(
+      await within(dialog).findByText("Bobby Nickname"),
+    ).toBeInTheDocument();
+
+    // Collision warning checks against decrypted nickname.
+    const nameInput = within(dialog).getByLabelText("Group name");
+    await user.type(nameInput, "Bobby Nickname");
+    expect(
+      within(dialog).getByText("Matches an existing contact name."),
+    ).toBeInTheDocument();
+
+    // Move focus to checkbox and force parent re-render with inline onClose -> focus MUST stay on checkbox.
+    const checkbox = within(dialog).getByRole("checkbox");
+    await user.click(checkbox);
+    expect(checkbox).toHaveFocus();
+    act(() => {
+      triggerRerender?.();
+    });
+    expect(checkbox).toHaveFocus();
+    // Tabbing from last focusable element (Create group button) wraps inside dialog.
+    const createBtn = within(dialog).getByRole("button", {
+      name: "Create group",
+    });
+    const closeBtn = within(dialog).getByRole("button", { name: "Close" });
+    createBtn.focus();
+    await user.tab();
+    expect(closeBtn).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(createBtn).toHaveFocus();
   });
 });

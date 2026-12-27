@@ -362,6 +362,9 @@ func validateGroupSnapshotFields(snap *wicketv1.GroupSnapshot) error {
 	if len(snap.GetIncludedEventIds()) > MaxSnapshotIncludedEventIDs {
 		return fmt.Errorf("%w: included_event_ids exceeds %d limit", ErrInvalidGroupSnapshot, MaxSnapshotIncludedEventIDs)
 	}
+	if err := ValidateEncryptedName(snap.GetEncryptedName()); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidGroupSnapshot, err)
+	}
 	for _, m := range snap.GetRoster() {
 		if m == nil {
 			return fmt.Errorf("%w: nil roster member", ErrInvalidGroupSnapshot)
@@ -394,6 +397,13 @@ func validateGroupEventFields(ev *wicketv1.DeliverGroupEventRequest) error {
 	if ev.GetTimestampUnixMs() <= 0 {
 		return fmt.Errorf("%w: non-positive timestamp_unix_ms", ErrInvalidGroupEvent)
 	}
+	if ev.GetEventType() == "GROUP_RENAMED" {
+		if err := ValidateEncryptedName(ev.GetEncryptedName()); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidGroupEvent, err)
+		}
+	} else if err := ValidateOptionalEncryptedName(ev.GetEncryptedName()); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidGroupEvent, err)
+	}
 	return nil
 }
 
@@ -409,7 +419,6 @@ func canonicalGroupEventBytes(ev *wicketv1.DeliverGroupEventRequest) ([]byte, er
 		ev.GetTargetKeyId(),
 		ev.GetTargetBaseUrl(),
 		ev.GetTargetDisplayName(),
-		ev.GetGroupName(),
 		ev.GetSuccessorKeyId(),
 		ev.GetInviteId(),
 	} {
@@ -417,22 +426,29 @@ func canonicalGroupEventBytes(ev *wicketv1.DeliverGroupEventRequest) ([]byte, er
 			return nil, err
 		}
 	}
+	if buf, err = appendLengthPrefixedBytes(buf, ev.GetEncryptedName()); err != nil {
+		return nil, err
+	}
 	buf = binary.BigEndian.AppendUint64(buf, uint64(ev.GetTimestampUnixMs())) //nolint:gosec // canonical wire encoding of int64 timestamp
 
 	proof := ev.GetInviteProof()
 	if proof == nil {
 		buf = append(buf, 0)
-		return buf, nil
+	} else {
+		buf = append(buf, 1)
+		var proofCanonical []byte
+		proofCanonical, err = canonicalGroupInviteProofBytes(proof)
+		if err != nil {
+			return nil, err
+		}
+		if buf, err = appendLengthPrefixedBytes(buf, proofCanonical); err != nil {
+			return nil, err
+		}
+		if buf, err = appendLengthPrefixedBytes(buf, proof.GetSignature()); err != nil {
+			return nil, err
+		}
 	}
-	buf = append(buf, 1)
-	proofCanonical, err := canonicalGroupInviteProofBytes(proof)
-	if err != nil {
-		return nil, err
-	}
-	if buf, err = appendLengthPrefixedBytes(buf, proofCanonical); err != nil {
-		return nil, err
-	}
-	return appendLengthPrefixedBytes(buf, proof.GetSignature())
+	return buf, nil
 }
 
 func canonicalGroupInviteProofBytes(proof *wicketv1.GroupInviteProof) ([]byte, error) {
@@ -474,7 +490,7 @@ func canonicalGroupSnapshotBytes(snap *wicketv1.GroupSnapshot) ([]byte, error) {
 	if buf, err = appendLengthPrefixedString(buf, snap.GetGroupId()); err != nil {
 		return nil, err
 	}
-	if buf, err = appendLengthPrefixedString(buf, snap.GetGroupName()); err != nil {
+	if buf, err = appendLengthPrefixedBytes(buf, snap.GetEncryptedName()); err != nil {
 		return nil, err
 	}
 	buf = binary.BigEndian.AppendUint64(buf, uint64(snap.GetSnapshotAtUnixMs())) //nolint:gosec // canonical wire encoding of int64 timestamp

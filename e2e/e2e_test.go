@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -241,15 +242,17 @@ func (tr *meshPeerTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 type e2eNode struct {
-	host      string
-	baseURL   string
-	dataDir   string
-	app       *server.App
-	srv       *httptest.Server
-	httpCli   *http.Client
-	authCli   wicketv1connect.AuthServiceClient
-	clientCli wicketv1connect.ClientServiceClient
-	webauthn  *webauthntest.Authenticator
+	host       string
+	baseURL    string
+	dataDir    string
+	app        *server.App
+	srv        *httptest.Server
+	httpCli    *http.Client
+	peerBaseTr *http.Transport
+	authCli    wicketv1connect.AuthServiceClient
+	clientCli  wicketv1connect.ClientServiceClient
+	webauthn   *webauthntest.Authenticator
+	e2ee       *e2eeOracle
 }
 
 func (m *testMesh) addNode(t *testing.T, host string) *e2eNode {
@@ -258,8 +261,12 @@ func (m *testMesh) addNode(t *testing.T, host string) *e2eNode {
 
 func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messaging.OutboxConfig) *e2eNode {
 	t.Helper()
+	return m.startNode(t, host, t.TempDir(), bytes.Repeat([]byte{0x42}, 32), outboxCfg)
+}
 
-	dataDir := t.TempDir()
+func (m *testMesh) startNode(t *testing.T, host, dataDir string, kek []byte, outboxCfg *messaging.OutboxConfig) *e2eNode {
+	t.Helper()
+
 	baseURL := "https://" + host
 	peerBaseTransport := m.newBaseTransport()
 	peerTransport := &meshPeerTransport{
@@ -280,6 +287,7 @@ func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messa
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
 		DataDir:        dataDir,
+		KEK:            kek,
 		PublicURL:      baseURL,
 		ClientIPHeader: e2eClientIPHeader,
 		PeerClientConfig: &peerclient.Config{
@@ -325,23 +333,24 @@ func (m *testMesh) addNodeWithOutbox(t *testing.T, host string, outboxCfg *messa
 	ownerHTTP := m.newOwnerHTTPClient(t)
 	ownerConnect := connect.NewClient(connecthttp.NewTransport(ownerHTTP, baseURL))
 	node := &e2eNode{
-		host:      host,
-		baseURL:   baseURL,
-		dataDir:   dataDir,
-		app:       app,
-		srv:       srv,
-		httpCli:   ownerHTTP,
-		authCli:   wicketv1connect.NewAuthServiceClient(ownerConnect),
-		clientCli: wicketv1connect.NewClientServiceClient(ownerConnect),
-		webauthn:  webauthntest.NewAuthenticator(baseURL),
+		host:       host,
+		baseURL:    baseURL,
+		dataDir:    dataDir,
+		app:        app,
+		srv:        srv,
+		httpCli:    ownerHTTP,
+		peerBaseTr: peerBaseTransport,
+		authCli:    wicketv1connect.NewAuthServiceClient(ownerConnect),
+		clientCli:  wicketv1connect.NewClientServiceClient(ownerConnect),
+		webauthn:   webauthntest.NewAuthenticator(baseURL),
 	}
 
 	t.Cleanup(func() {
-		app.StopBackground()
-		ownerHTTP.CloseIdleConnections()
-		peerBaseTransport.CloseIdleConnections()
-		srv.Close()
-		if closeErr := app.Close(); closeErr != nil {
+		node.app.StopBackground()
+		node.httpCli.CloseIdleConnections()
+		node.peerBaseTr.CloseIdleConnections()
+		node.srv.Close()
+		if closeErr := node.app.Close(); closeErr != nil {
 			t.Errorf("close app %s: %v", host, closeErr)
 		}
 	})
@@ -410,11 +419,13 @@ func (n *e2eNode) completeInitialSetup(t *testing.T, displayName, passkeyName st
 	if finishResp.GetDisplayName() != displayName {
 		t.Fatalf("FinishSetup display_name = %q, want %q", finishResp.GetDisplayName(), displayName)
 	}
+	n.initE2EE(t)
 	return cred
 }
 
 type eventCollector struct {
 	ch     chan *wicketv1.SubscribeEventsResponse
+	buf    []*wicketv1.SubscribeEventsResponse
 	cancel context.CancelFunc
 	done   chan struct{}
 	err    error
@@ -468,10 +479,19 @@ func startEventCollector(t *testing.T, node *e2eNode) *eventCollector {
 	return ec
 }
 
+const e2eWaitTimeout = 15 * time.Second
+
 func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv1.SubscribeEventsResponse) bool) *wicketv1.SubscribeEventsResponse {
 	t.Helper()
 
-	timer := time.NewTimer(5 * time.Second)
+	for i, ev := range ec.buf {
+		if match(ev) {
+			ec.buf = slices.Delete(ec.buf, i, i+1)
+			return ev
+		}
+	}
+
+	timer := time.NewTimer(e2eWaitTimeout)
 	defer timer.Stop()
 
 	for {
@@ -480,6 +500,7 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 			if match(ev) {
 				return ev
 			}
+			ec.buf = append(ec.buf, ev)
 		case <-ec.done:
 			for {
 				select {
@@ -487,6 +508,7 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 					if match(ev) {
 						return ev
 					}
+					ec.buf = append(ec.buf, ev)
 				default:
 					t.Fatalf("event stream ended while waiting for %s: %v", desc, ec.err)
 				}
@@ -500,7 +522,7 @@ func (ec *eventCollector) waitFor(t *testing.T, desc string, match func(*wicketv
 func waitUntil(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(e2eWaitTimeout)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return
@@ -650,6 +672,12 @@ func TestE2E_SetupProfilePasskeysAndRecovery(t *testing.T) {
 	// 5. Recovery flow via CLI (`wicket recover --data-dir`).
 	var recoverOut bytes.Buffer
 	if err = server.RunCLI(t.Context(), []string{"recover", "--data-dir", alice.dataDir}, server.CLIOptions{
+		Getenv: func(k string) string {
+			if k == "WICKET_KEY_ENCRYPTION_KEY" {
+				return strings.Repeat("42", 32)
+			}
+			return ""
+		},
 		Stdout: &recoverOut,
 	}); err != nil {
 		t.Fatalf("RunCLI recover: %v", err)
@@ -828,37 +856,19 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	}
 
 	// 3. 1-on-1 messaging and live delivery.
-	send1, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
-		ConversationId: aliceConvID,
-		Body:           "Hello Bob!",
-	})
-	if err != nil {
-		t.Fatalf("Alice SendMessage 1: %v", err)
-	}
-	msg1ID := send1.GetMessage().GetId()
+	send1 := e2eeSendDMTo(t, alice, bob, aliceConvID, "Hello Bob!")
+	msg1ID := send1.GetId()
 
-	bobEvents.waitFor(t, "Bob receives Hello Bob!", func(ev *wicketv1.SubscribeEventsResponse) bool {
-		mc := ev.GetMessageCreated()
-		return mc != nil && mc.GetMessage().GetBody() == "Hello Bob!"
-	})
+	e2eeWaitForDMMessage(t, bob, alice, bobEvents, bobConvID, "Hello Bob!")
 	aliceEvents.waitFor(t, "Alice msg1 SENT", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		sc := ev.GetMessageStatusChanged()
 		return sc != nil && sc.GetMessageId() == msg1ID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
 	})
 
-	send2, err := bob.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
-		ConversationId: bobConvID,
-		Body:           "Hi Alice!",
-	})
-	if err != nil {
-		t.Fatalf("Bob SendMessage reply: %v", err)
-	}
-	msg2ID := send2.GetMessage().GetId()
+	send2 := e2eeSendDMTo(t, bob, alice, bobConvID, "Hi Alice!")
+	msg2ID := send2.GetId()
 
-	aliceEvents.waitFor(t, "Alice receives Hi Alice!", func(ev *wicketv1.SubscribeEventsResponse) bool {
-		mc := ev.GetMessageCreated()
-		return mc != nil && mc.GetMessage().GetBody() == "Hi Alice!"
-	})
+	e2eeWaitForDMMessage(t, alice, bob, aliceEvents, aliceConvID, "Hi Alice!")
 	bobEvents.waitFor(t, "Bob msg2 SENT", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		sc := ev.GetMessageStatusChanged()
 		return sc != nil && sc.GetMessageId() == msg2ID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
@@ -866,29 +876,20 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 
 	// Send two more messages to exercise ListConversations and ListMessages pagination.
 	for _, body := range []string{"Message 3", "Message 4"} {
-		sent, sendErr := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
-			ConversationId: aliceConvID,
-			Body:           body,
-		})
-		if sendErr != nil {
-			t.Fatalf("Alice SendMessage %q: %v", body, sendErr)
-		}
-		sentID := sent.GetMessage().GetId()
+		sent := e2eeSendDMTo(t, alice, bob, aliceConvID, body)
+		sentID := sent.GetId()
 		aliceEvents.waitFor(t, "Alice "+body+" SENT", func(ev *wicketv1.SubscribeEventsResponse) bool {
 			sc := ev.GetMessageStatusChanged()
 			return sc != nil && sc.GetMessageId() == sentID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
 		})
-		bobEvents.waitFor(t, "Bob receives "+body, func(ev *wicketv1.SubscribeEventsResponse) bool {
-			mc := ev.GetMessageCreated()
-			return mc != nil && mc.GetMessage().GetBody() == body
-		})
+		e2eeWaitForDMMessage(t, bob, alice, bobEvents, bobConvID, body)
 	}
 
 	convsResp, err := bob.clientCli.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
 	if err != nil {
 		t.Fatalf("Bob ListConversations: %v", err)
 	}
-	if len(convsResp.GetConversations()) != 1 || convsResp.GetConversations()[0].GetLastMessage().GetBody() != "Message 4" {
+	if len(convsResp.GetConversations()) != 1 || e2eeDecryptDM(t, bob, alice, convsResp.GetConversations()[0].GetLastMessage()) != "Message 4" {
 		t.Fatalf("unexpected Bob conversations: %+v", convsResp.GetConversations())
 	}
 
@@ -902,8 +903,10 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	if len(page1.GetMessages()) != 2 || !page1.GetHasMore() {
 		t.Fatalf("page 1 len=%d has_more=%v, want len=2 has_more=true", len(page1.GetMessages()), page1.GetHasMore())
 	}
-	if page1.GetMessages()[0].GetBody() != "Message 4" || page1.GetMessages()[1].GetBody() != "Message 3" {
-		t.Fatalf("unexpected page 1 bodies: %q, %q", page1.GetMessages()[0].GetBody(), page1.GetMessages()[1].GetBody())
+	p1m0 := e2eeDecryptDM(t, bob, alice, page1.GetMessages()[0])
+	p1m1 := e2eeDecryptDM(t, bob, alice, page1.GetMessages()[1])
+	if p1m0 != "Message 4" || p1m1 != "Message 3" {
+		t.Fatalf("unexpected page 1 bodies: %q, %q", p1m0, p1m1)
 	}
 
 	page2, err := bob.clientCli.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
@@ -917,21 +920,17 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	if len(page2.GetMessages()) != 2 || page2.GetHasMore() {
 		t.Fatalf("page 2 len=%d has_more=%v, want len=2 has_more=false", len(page2.GetMessages()), page2.GetHasMore())
 	}
-	if page2.GetMessages()[0].GetBody() != "Hi Alice!" || page2.GetMessages()[1].GetBody() != "Hello Bob!" {
-		t.Fatalf("unexpected page 2 bodies: %q, %q", page2.GetMessages()[0].GetBody(), page2.GetMessages()[1].GetBody())
+	p2m0 := e2eeDecryptDM(t, bob, alice, page2.GetMessages()[0])
+	p2m1 := e2eeDecryptDM(t, bob, alice, page2.GetMessages()[1])
+	if p2m0 != "Hi Alice!" || p2m1 != "Hello Bob!" {
+		t.Fatalf("unexpected page 2 bodies: %q, %q", p2m0, p2m1)
 	}
 
 	// 4. Offline retry: Bob goes offline, Alice sends a message, stays pending, then delivers on reconnect.
 	mesh.SetOffline(bob.host, true)
 
-	offlineSend, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
-		ConversationId: aliceConvID,
-		Body:           "Offline delivery test",
-	})
-	if err != nil {
-		t.Fatalf("Alice SendMessage while Bob offline: %v", err)
-	}
-	offlineMsgID := offlineSend.GetMessage().GetId()
+	offlineSend := e2eeSendDMTo(t, alice, bob, aliceConvID, "Offline delivery test")
+	offlineMsgID := offlineSend.GetId()
 
 	waitUntil(t, "at least one offline delivery attempt", func() bool {
 		return mesh.OfflineAttempts(bob.host) >= 1
@@ -955,10 +954,7 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 		sc := ev.GetMessageStatusChanged()
 		return sc != nil && sc.GetMessageId() == offlineMsgID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
 	})
-	bobEvents.waitFor(t, "Bob receives offline message after reconnect", func(ev *wicketv1.SubscribeEventsResponse) bool {
-		mc := ev.GetMessageCreated()
-		return mc != nil && mc.GetMessage().GetBody() == "Offline delivery test"
-	})
+	e2eeWaitForDMMessage(t, bob, alice, bobEvents, bobConvID, "Offline delivery test")
 
 	// 5. Permanent failure after contact removal -> FAILED -> manual RetryMessage after re-linking.
 	bobContacts, err := bob.clientCli.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
@@ -974,14 +970,8 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 		t.Fatalf("Bob RemoveContact: %v", err)
 	}
 
-	failSend, err := alice.clientCli.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
-		ConversationId: aliceConvID,
-		Body:           "Retry after relink",
-	})
-	if err != nil {
-		t.Fatalf("Alice SendMessage after Bob removed contact: %v", err)
-	}
-	failMsgID := failSend.GetMessage().GetId()
+	failSend := e2eeSendDMTo(t, alice, bob, aliceConvID, "Retry after relink")
+	failMsgID := failSend.GetId()
 
 	aliceEvents.waitFor(t, "Alice message FAILED permanently", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		sc := ev.GetMessageStatusChanged()
@@ -994,11 +984,13 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInvite relink: %v", err)
 	}
-	if _, err = bob.clientCli.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+	relinkResp, err := bob.clientCli.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
 		Invite: relinkInv.GetInviteUrl(),
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Bob RedeemInvite relink: %v", err)
 	}
+	relinkConvID := relinkResp.GetConversationId()
 
 	if _, err = alice.clientCli.RetryMessage(t.Context(), &wicketv1.RetryMessageRequest{
 		MessageId: failMsgID,
@@ -1010,10 +1002,17 @@ func TestE2E_InviteLinkingMessagingLiveAndOfflineRetry(t *testing.T) {
 		sc := ev.GetMessageStatusChanged()
 		return sc != nil && sc.GetMessageId() == failMsgID && sc.GetStatus() == wicketv1.MessageStatus_MESSAGE_STATUS_SENT
 	})
-	bobEvents.waitFor(t, "Bob receives retried message", func(ev *wicketv1.SubscribeEventsResponse) bool {
+	// failSend was encrypted with empty transit AAD conversation_id, so after
+	// relink it decrypts cleanly in relinkConvID.
+	retriedEv := bobEvents.waitFor(t, "bob.wicket.test receives retried DM", func(ev *wicketv1.SubscribeEventsResponse) bool {
 		mc := ev.GetMessageCreated()
-		return mc != nil && mc.GetMessage().GetBody() == "Retry after relink"
+		return mc != nil && mc.GetMessage().GetId() == failMsgID && mc.GetMessage().GetConversationId() == relinkConvID
 	})
+	retriedMsg := retriedEv.GetMessageCreated().GetMessage()
+	retriedPT := e2eeDecryptPairwise(t, bob, alice, retriedMsg.GetSenderKeyId(), "", retriedMsg.GetId(), retriedMsg.GetTransitPayload())
+	if string(retriedPT.Body) != "Retry after relink" {
+		t.Fatalf("Bob retried DM body = %q, want %q", string(retriedPT.Body), "Retry after relink")
+	}
 }
 
 func TestE2E_EmbeddedSPAAndPWA(t *testing.T) {

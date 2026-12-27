@@ -10,7 +10,290 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file wicket/v1/peer.proto.
  */
 export const file_wicket_v1_peer: GenFile = /*@__PURE__*/
-  fileDesc("ChR3aWNrZXQvdjEvcGVlci5wcm90bxIJd2lja2V0LnYxIiQKE0dldFNlcnZlcktleVJlcXVlc3QSDQoFbm9uY2UYASABKAwiYQoUR2V0U2VydmVyS2V5UmVzcG9uc2USEAoIc3VpdGVfaWQYASABKAkSEgoKcHVibGljX2tleRgCIAEoDBIQCghiYXNlX3VybBgDIAEoCRIRCglzaWduYXR1cmUYBCABKAwilgEKDlNpZ25lZEVudmVsb3BlEhAKCHN1aXRlX2lkGAEgASgJEg4KBmtleV9pZBgCIAEoCRIWCg50aW1lc3RhbXBfdW5peBgDIAEoAxIPCgdwYXlsb2FkGAQgASgMEhEKCXNpZ25hdHVyZRgFIAEoDBIQCghhdWRpZW5jZRgGIAEoCRIUCgxyZXF1ZXN0X2hhc2gYByABKAwijAEKE0FjY2VwdEludml0ZVJlcXVlc3QSDQoFdG9rZW4YASABKAkSEAoIYmFzZV91cmwYAiABKAkSFAoMZGlzcGxheV9uYW1lGAMgASgJEhAKCHN1aXRlX2lkGAQgASgJEhIKCnB1YmxpY19rZXkYBSABKAwSGAoQc3VwcG9ydGVkX3N1aXRlcxgGIAMoCSJ+ChRBY2NlcHRJbnZpdGVSZXNwb25zZRIQCghiYXNlX3VybBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSEAoIc3VpdGVfaWQYAyABKAkSEgoKcHVibGljX2tleRgEIAEoDBIYChBzdXBwb3J0ZWRfc3VpdGVzGAUgAygJImgKFURlbGl2ZXJNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEhQKDGNvbnRlbnRfdHlwZRgCIAEoCRIMCgRib2R5GAMgASgJEhcKD3NlbnRfYXRfdW5peF9tcxgEIAEoAyJJChZEZWxpdmVyTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkSGwoTcmVjZWl2ZWRfYXRfdW5peF9tcxgCIAEoAyJWCg5Hcm91cE1lbWJlclJlZhIQCghiYXNlX3VybBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSDgoGa2V5X2lkGAMgASgJEgwKBHJvbGUYBCABKAkipQIKDUdyb3VwU25hcHNob3QSEAoIZ3JvdXBfaWQYASABKAkSEgoKZ3JvdXBfbmFtZRgCIAEoCRIbChNzbmFwc2hvdF9hdF91bml4X21zGAMgASgDEhAKCHN1aXRlX2lkGAQgASgJEhUKDXNpZ25lcl9rZXlfaWQYBSABKAkSKQoGcm9zdGVyGAYgAygLMhkud2lja2V0LnYxLkdyb3VwTWVtYmVyUmVmEhoKEmluY2x1ZGVkX2V2ZW50X2lkcxgHIAMoCRIbChNjb25zdW1lZF9pbnZpdGVfaWRzGAggAygJEhEKCXNpZ25hdHVyZRgJIAEoDBIaChJwcmV2X3NuYXBzaG90X2hhc2gYCiABKAkSFQoNc25hcHNob3RfaGFzaBgLIAEoCSLdAQoQR3JvdXBJbnZpdGVQcm9vZhIRCglpbnZpdGVfaWQYASABKAkSEAoIZ3JvdXBfaWQYAiABKAkSEAoIc3VpdGVfaWQYAyABKAkSFgoOaW52aXRlcl9rZXlfaWQYBCABKAkSGAoQaW52aXRlZV9iYXNlX3VybBgFIAEoCRIWCg5pbnZpdGVlX2tleV9pZBgGIAEoCRIaChJleHBpcmVzX2F0X3VuaXhfbXMYByABKAMSEQoJc2lnbmF0dXJlGAggASgMEhkKEWlzc3VlZF9hdF91bml4X21zGAkgASgDIqsBChlEZWxpdmVyR3JvdXBJbnZpdGVSZXF1ZXN0EioKBXByb29mGAEgASgLMhsud2lja2V0LnYxLkdyb3VwSW52aXRlUHJvb2YSGAoQaW52aXRlcl9iYXNlX3VybBgCIAEoCRIcChRpbnZpdGVyX2Rpc3BsYXlfbmFtZRgDIAEoCRIqCghzbmFwc2hvdBgEIAEoCzIYLndpY2tldC52MS5Hcm91cFNuYXBzaG90IkwKGkRlbGl2ZXJHcm91cEludml0ZVJlc3BvbnNlEhEKCWludml0ZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDIt0CChhEZWxpdmVyR3JvdXBFdmVudFJlcXVlc3QSEAoIZXZlbnRfaWQYASABKAkSEAoIZ3JvdXBfaWQYAiABKAkSEgoKZXZlbnRfdHlwZRgDIAEoCRIUCgxhY3Rvcl9rZXlfaWQYBCABKAkSFQoNdGFyZ2V0X2tleV9pZBgFIAEoCRIXCg90YXJnZXRfYmFzZV91cmwYBiABKAkSGwoTdGFyZ2V0X2Rpc3BsYXlfbmFtZRgHIAEoCRISCgpncm91cF9uYW1lGAggASgJEhgKEHN1Y2Nlc3Nvcl9rZXlfaWQYCSABKAkSMQoMaW52aXRlX3Byb29mGAogASgLMhsud2lja2V0LnYxLkdyb3VwSW52aXRlUHJvb2YSGQoRdGltZXN0YW1wX3VuaXhfbXMYCyABKAMSFwoPZXZlbnRfc2lnbmF0dXJlGAwgASgMEhEKCWludml0ZV9pZBgNIAEoCSJHChlEZWxpdmVyR3JvdXBFdmVudFJlc3BvbnNlEioKCHNuYXBzaG90GAEgASgLMhgud2lja2V0LnYxLkdyb3VwU25hcHNob3QifwoaRGVsaXZlckdyb3VwTWVzc2FnZVJlcXVlc3QSEAoIZ3JvdXBfaWQYASABKAkSEgoKbWVzc2FnZV9pZBgCIAEoCRIUCgxjb250ZW50X3R5cGUYAyABKAkSDAoEYm9keRgEIAEoCRIXCg9zZW50X2F0X3VuaXhfbXMYBSABKAMiTgobRGVsaXZlckdyb3VwTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkSGwoTcmVjZWl2ZWRfYXRfdW5peF9tcxgCIAEoAyKGAQobUmVxdWVzdERpcmVjdE1lc3NhZ2VSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSFwoPc2hhcmVkX2dyb3VwX2lkGAIgASgJEhoKEnJlcXVlc3Rlcl9iYXNlX3VybBgDIAEoCRIeChZyZXF1ZXN0ZXJfZGlzcGxheV9uYW1lGAQgASgJIk8KHFJlcXVlc3REaXJlY3RNZXNzYWdlUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDIkMKG1Jlc3BvbmREaXJlY3RNZXNzYWdlUmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCGFjY2VwdGVkGAIgASgIIk8KHFJlc3BvbmREaXJlY3RNZXNzYWdlUmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDMuwECgtQZWVyU2VydmljZRJECgxBY2NlcHRJbnZpdGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSRgoORGVsaXZlck1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTwoMR2V0U2VydmVyS2V5Eh4ud2lja2V0LnYxLkdldFNlcnZlcktleVJlcXVlc3QaHy53aWNrZXQudjEuR2V0U2VydmVyS2V5UmVzcG9uc2USSgoSRGVsaXZlckdyb3VwSW52aXRlEhkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlGhkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlEkkKEURlbGl2ZXJHcm91cEV2ZW50Ehkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlGhkud2lja2V0LnYxLlNpZ25lZEVudmVsb3BlEksKE0RlbGl2ZXJHcm91cE1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTAoUUmVxdWVzdERpcmVjdE1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSTAoUUmVzcG9uZERpcmVjdE1lc3NhZ2USGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGVCkwEKDWNvbS53aWNrZXQudjFCCVBlZXJQcm90b1ABWjJnaXRodWIuY29tL3dpY2tldG9yZy93aWNrZXQvZ2VuL3dpY2tldC92MTt3aWNrZXR2MaICA1dYWKoCCVdpY2tldC5WMcoCCVdpY2tldFxWMeICFVdpY2tldFxWMVxHUEJNZXRhZGF0YeoCCldpY2tldDo6VjFiBnByb3RvMw");
+  fileDesc("ChR3aWNrZXQvdjEvcGVlci5wcm90bxIJd2lja2V0LnYxIlsKEEVuY3J5cHRlZFBheWxvYWQSFAoMY2lwaGVyX3N1aXRlGAEgASgJEg4KBmhlYWRlchgCIAEoDBINCgVub25jZRgDIAEoDBISCgpjaXBoZXJ0ZXh0GAQgASgMIp4BChBPd25lckUyRUVCaW5kaW5nEhsKE2lkZW50aXR5X3gyNTUxOV9wdWIYASABKAwSHQoVaWRlbnRpdHlfbWxrZW03NjhfcHViGAIgASgMEhwKFGlkZW50aXR5X2VkMjU1MTlfcHViGAMgASgMEhYKDnNpZ25pbmdfa2V5X2lkGAQgASgJEhgKEHNlcnZlcl9zaWduYXR1cmUYBSABKAwipQIKDFByZUtleUJ1bmRsZRI1ChBpZGVudGl0eV9iaW5kaW5nGAEgASgLMhsud2lja2V0LnYxLk93bmVyRTJFRUJpbmRpbmcSIAoYc2lnbmVkX3ByZWtleV94MjU1MTlfcHViGAIgASgMEiIKGnNpZ25lZF9wcmVrZXlfbWxrZW03NjhfcHViGAMgASgMEhkKEXNpZ25lZF9wcmVrZXlfc2lnGAQgASgMEhkKEW9uZXRpbWVfcHJla2V5X2lkGAUgASgNEiEKGW9uZXRpbWVfcHJla2V5X3gyNTUxOV9wdWIYBiABKAwSIwobb25ldGltZV9wcmVrZXlfbWxrZW03NjhfcHViGAcgASgMEhoKEm9uZXRpbWVfcHJla2V5X3NpZxgIIAEoDCIaChhGZXRjaFByZUtleUJ1bmRsZVJlcXVlc3QiRAoZRmV0Y2hQcmVLZXlCdW5kbGVSZXNwb25zZRInCgZidW5kbGUYASABKAsyFy53aWNrZXQudjEuUHJlS2V5QnVuZGxlIpcBCiNEZWxpdmVyU2VuZGVyS2V5RGlzdHJpYnV0aW9uUmVxdWVzdBIQCghncm91cF9pZBgBIAEoCRIXCg9kaXN0cmlidXRpb25faWQYAiABKAkSLAoHcGF5bG9hZBgDIAEoCzIbLndpY2tldC52MS5FbmNyeXB0ZWRQYXlsb2FkEhcKD3NlbnRfYXRfdW5peF9tcxgEIAEoAyJDCiREZWxpdmVyU2VuZGVyS2V5RGlzdHJpYnV0aW9uUmVzcG9uc2USGwoTYWNjZXB0ZWRfYXRfdW5peF9tcxgBIAEoAyKeAQoUS2V5Um90YXRpb25TdGF0ZW1lbnQSEAoIc3VpdGVfaWQYASABKAkSEgoKb2xkX2tleV9pZBgCIAEoCRIWCg5uZXdfcHVibGljX2tleRgDIAEoDBIaChJyb3RhdGVkX2F0X3VuaXhfbXMYBCABKAMSFQoNb2xkX3NpZ25hdHVyZRgFIAEoDBIVCg1uZXdfc2lnbmF0dXJlGAYgASgMIn4KEFJvdGF0ZUtleVJlcXVlc3QSMgoJc3RhdGVtZW50GAEgASgLMh8ud2lja2V0LnYxLktleVJvdGF0aW9uU3RhdGVtZW50EjYKEXJlX3NpZ25lZF9iaW5kaW5nGAIgASgLMhsud2lja2V0LnYxLk93bmVyRTJFRUJpbmRpbmciMAoRUm90YXRlS2V5UmVzcG9uc2USGwoTYWNjZXB0ZWRfYXRfdW5peF9tcxgBIAEoAyIkChNHZXRTZXJ2ZXJLZXlSZXF1ZXN0Eg0KBW5vbmNlGAEgASgMItMBChRHZXRTZXJ2ZXJLZXlSZXNwb25zZRIQCghzdWl0ZV9pZBgBIAEoCRISCgpwdWJsaWNfa2V5GAIgASgMEhAKCGJhc2VfdXJsGAMgASgJEhEKCXNpZ25hdHVyZRgEIAEoDBI3Cg5yb3RhdGlvbl9jaGFpbhgFIAMoCzIfLndpY2tldC52MS5LZXlSb3RhdGlvblN0YXRlbWVudBI3ChJvd25lcl9lMmVlX2JpbmRpbmcYBiABKAsyGy53aWNrZXQudjEuT3duZXJFMkVFQmluZGluZyKvAQoOU2lnbmVkRW52ZWxvcGUSEAoIc3VpdGVfaWQYASABKAkSDgoGa2V5X2lkGAIgASgJEhYKDnRpbWVzdGFtcF91bml4GAMgASgDEg8KB3BheWxvYWQYBCABKAwSEQoJc2lnbmF0dXJlGAUgASgMEhAKCGF1ZGllbmNlGAYgASgJEhQKDHJlcXVlc3RfaGFzaBgHIAEoDBIXCg9zZW5kZXJfYmFzZV91cmwYCCABKAkijAEKE0FjY2VwdEludml0ZVJlcXVlc3QSDQoFdG9rZW4YASABKAkSEAoIYmFzZV91cmwYAiABKAkSFAoMZGlzcGxheV9uYW1lGAMgASgJEhAKCHN1aXRlX2lkGAQgASgJEhIKCnB1YmxpY19rZXkYBSABKAwSGAoQc3VwcG9ydGVkX3N1aXRlcxgGIAMoCSJ+ChRBY2NlcHRJbnZpdGVSZXNwb25zZRIQCghiYXNlX3VybBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSEAoIc3VpdGVfaWQYAyABKAkSEgoKcHVibGljX2tleRgEIAEoDBIYChBzdXBwb3J0ZWRfc3VpdGVzGAUgAygJIpIBChVEZWxpdmVyTWVzc2FnZVJlcXVlc3QSEgoKbWVzc2FnZV9pZBgBIAEoCRIXCg9zZW50X2F0X3VuaXhfbXMYBCABKAMSLAoHcGF5bG9hZBgFIAEoCzIbLndpY2tldC52MS5FbmNyeXB0ZWRQYXlsb2FkSgQIAhADSgQIAxAEUgxjb250ZW50X3R5cGVSBGJvZHkiSQoWRGVsaXZlck1lc3NhZ2VSZXNwb25zZRISCgptZXNzYWdlX2lkGAEgASgJEhsKE3JlY2VpdmVkX2F0X3VuaXhfbXMYAiABKAMiVgoOR3JvdXBNZW1iZXJSZWYSEAoIYmFzZV91cmwYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEg4KBmtleV9pZBgDIAEoCRIMCgRyb2xlGAQgASgJIrsCCg1Hcm91cFNuYXBzaG90EhAKCGdyb3VwX2lkGAEgASgJEhsKE3NuYXBzaG90X2F0X3VuaXhfbXMYAyABKAMSEAoIc3VpdGVfaWQYBCABKAkSFQoNc2lnbmVyX2tleV9pZBgFIAEoCRIpCgZyb3N0ZXIYBiADKAsyGS53aWNrZXQudjEuR3JvdXBNZW1iZXJSZWYSGgoSaW5jbHVkZWRfZXZlbnRfaWRzGAcgAygJEhsKE2NvbnN1bWVkX2ludml0ZV9pZHMYCCADKAkSEQoJc2lnbmF0dXJlGAkgASgMEhoKEnByZXZfc25hcHNob3RfaGFzaBgKIAEoCRIVCg1zbmFwc2hvdF9oYXNoGAsgASgJEhYKDmVuY3J5cHRlZF9uYW1lGAwgASgMSgQIAhADUgpncm91cF9uYW1lIt0BChBHcm91cEludml0ZVByb29mEhEKCWludml0ZV9pZBgBIAEoCRIQCghncm91cF9pZBgCIAEoCRIQCghzdWl0ZV9pZBgDIAEoCRIWCg5pbnZpdGVyX2tleV9pZBgEIAEoCRIYChBpbnZpdGVlX2Jhc2VfdXJsGAUgASgJEhYKDmludml0ZWVfa2V5X2lkGAYgASgJEhoKEmV4cGlyZXNfYXRfdW5peF9tcxgHIAEoAxIRCglzaWduYXR1cmUYCCABKAwSGQoRaXNzdWVkX2F0X3VuaXhfbXMYCSABKAMi6AEKGURlbGl2ZXJHcm91cEludml0ZVJlcXVlc3QSKgoFcHJvb2YYASABKAsyGy53aWNrZXQudjEuR3JvdXBJbnZpdGVQcm9vZhIYChBpbnZpdGVyX2Jhc2VfdXJsGAIgASgJEhwKFGludml0ZXJfZGlzcGxheV9uYW1lGAMgASgJEioKCHNuYXBzaG90GAQgASgLMhgud2lja2V0LnYxLkdyb3VwU25hcHNob3QSOwoWZW5jcnlwdGVkX21ldGFkYXRhX2tleRgFIAEoCzIbLndpY2tldC52MS5FbmNyeXB0ZWRQYXlsb2FkIkwKGkRlbGl2ZXJHcm91cEludml0ZVJlc3BvbnNlEhEKCWludml0ZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDIvMCChhEZWxpdmVyR3JvdXBFdmVudFJlcXVlc3QSEAoIZXZlbnRfaWQYASABKAkSEAoIZ3JvdXBfaWQYAiABKAkSEgoKZXZlbnRfdHlwZRgDIAEoCRIUCgxhY3Rvcl9rZXlfaWQYBCABKAkSFQoNdGFyZ2V0X2tleV9pZBgFIAEoCRIXCg90YXJnZXRfYmFzZV91cmwYBiABKAkSGwoTdGFyZ2V0X2Rpc3BsYXlfbmFtZRgHIAEoCRIYChBzdWNjZXNzb3Jfa2V5X2lkGAkgASgJEjEKDGludml0ZV9wcm9vZhgKIAEoCzIbLndpY2tldC52MS5Hcm91cEludml0ZVByb29mEhkKEXRpbWVzdGFtcF91bml4X21zGAsgASgDEhcKD2V2ZW50X3NpZ25hdHVyZRgMIAEoDBIRCglpbnZpdGVfaWQYDSABKAkSFgoOZW5jcnlwdGVkX25hbWUYDiABKAxKBAgIEAlSCmdyb3VwX25hbWUiRwoZRGVsaXZlckdyb3VwRXZlbnRSZXNwb25zZRIqCghzbmFwc2hvdBgBIAEoCzIYLndpY2tldC52MS5Hcm91cFNuYXBzaG90IqkBChpEZWxpdmVyR3JvdXBNZXNzYWdlUmVxdWVzdBIQCghncm91cF9pZBgBIAEoCRISCgptZXNzYWdlX2lkGAIgASgJEhcKD3NlbnRfYXRfdW5peF9tcxgFIAEoAxIsCgdwYXlsb2FkGAYgASgLMhsud2lja2V0LnYxLkVuY3J5cHRlZFBheWxvYWRKBAgDEARKBAgEEAVSDGNvbnRlbnRfdHlwZVIEYm9keSJOChtEZWxpdmVyR3JvdXBNZXNzYWdlUmVzcG9uc2USEgoKbWVzc2FnZV9pZBgBIAEoCRIbChNyZWNlaXZlZF9hdF91bml4X21zGAIgASgDIoYBChtSZXF1ZXN0RGlyZWN0TWVzc2FnZVJlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCRIXCg9zaGFyZWRfZ3JvdXBfaWQYAiABKAkSGgoScmVxdWVzdGVyX2Jhc2VfdXJsGAMgASgJEh4KFnJlcXVlc3Rlcl9kaXNwbGF5X25hbWUYBCABKAkiTwocUmVxdWVzdERpcmVjdE1lc3NhZ2VSZXNwb25zZRISCgpyZXF1ZXN0X2lkGAEgASgJEhsKE3JlY2VpdmVkX2F0X3VuaXhfbXMYAiABKAMiQwobUmVzcG9uZERpcmVjdE1lc3NhZ2VSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSEAoIYWNjZXB0ZWQYAiABKAgiTwocUmVzcG9uZERpcmVjdE1lc3NhZ2VSZXNwb25zZRISCgpyZXF1ZXN0X2lkGAEgASgJEhsKE3JlY2VpdmVkX2F0X3VuaXhfbXMYAiABKAMy0AYKC1BlZXJTZXJ2aWNlEkQKDEFjY2VwdEludml0ZRIZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRoZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRJGCg5EZWxpdmVyTWVzc2FnZRIZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRoZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRJPCgxHZXRTZXJ2ZXJLZXkSHi53aWNrZXQudjEuR2V0U2VydmVyS2V5UmVxdWVzdBofLndpY2tldC52MS5HZXRTZXJ2ZXJLZXlSZXNwb25zZRJKChJEZWxpdmVyR3JvdXBJbnZpdGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSSQoRRGVsaXZlckdyb3VwRXZlbnQSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSSwoTRGVsaXZlckdyb3VwTWVzc2FnZRIZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRoZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRJMChRSZXF1ZXN0RGlyZWN0TWVzc2FnZRIZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRoZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRJMChRSZXNwb25kRGlyZWN0TWVzc2FnZRIZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRoZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRJBCglSb3RhdGVLZXkSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSSQoRRmV0Y2hQcmVLZXlCdW5kbGUSGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUaGS53aWNrZXQudjEuU2lnbmVkRW52ZWxvcGUSVAocRGVsaXZlclNlbmRlcktleURpc3RyaWJ1dGlvbhIZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZRoZLndpY2tldC52MS5TaWduZWRFbnZlbG9wZUKTAQoNY29tLndpY2tldC52MUIJUGVlclByb3RvUAFaMmdpdGh1Yi5jb20vd2lja2V0b3JnL3dpY2tldC9nZW4vd2lja2V0L3YxO3dpY2tldHYxogIDV1hYqgIJV2lja2V0LlYxygIJV2lja2V0XFYx4gIVV2lja2V0XFYxXEdQQk1ldGFkYXRh6gIKV2lja2V0OjpWMWIGcHJvdG8z");
+
+/**
+ * @generated from message wicket.v1.EncryptedPayload
+ */
+export type EncryptedPayload = Message<"wicket.v1.EncryptedPayload"> & {
+  /**
+   * "pqxdh-dr-v1" | "sender-key-v1" | "sk-dist-v1"
+   *
+   * @generated from field: string cipher_suite = 1;
+   */
+  cipherSuite: string;
+
+  /**
+   * @generated from field: bytes header = 2;
+   */
+  header: Uint8Array;
+
+  /**
+   * @generated from field: bytes nonce = 3;
+   */
+  nonce: Uint8Array;
+
+  /**
+   * @generated from field: bytes ciphertext = 4;
+   */
+  ciphertext: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.EncryptedPayload.
+ * Use `create(EncryptedPayloadSchema)` to create a new message.
+ */
+export const EncryptedPayloadSchema: GenMessage<EncryptedPayload> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 0);
+
+/**
+ * @generated from message wicket.v1.OwnerE2EEBinding
+ */
+export type OwnerE2EEBinding = Message<"wicket.v1.OwnerE2EEBinding"> & {
+  /**
+   * @generated from field: bytes identity_x25519_pub = 1;
+   */
+  identityX25519Pub: Uint8Array;
+
+  /**
+   * @generated from field: bytes identity_mlkem768_pub = 2;
+   */
+  identityMlkem768Pub: Uint8Array;
+
+  /**
+   * @generated from field: bytes identity_ed25519_pub = 3;
+   */
+  identityEd25519Pub: Uint8Array;
+
+  /**
+   * @generated from field: string signing_key_id = 4;
+   */
+  signingKeyId: string;
+
+  /**
+   * @generated from field: bytes server_signature = 5;
+   */
+  serverSignature: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.OwnerE2EEBinding.
+ * Use `create(OwnerE2EEBindingSchema)` to create a new message.
+ */
+export const OwnerE2EEBindingSchema: GenMessage<OwnerE2EEBinding> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 1);
+
+/**
+ * @generated from message wicket.v1.PreKeyBundle
+ */
+export type PreKeyBundle = Message<"wicket.v1.PreKeyBundle"> & {
+  /**
+   * @generated from field: wicket.v1.OwnerE2EEBinding identity_binding = 1;
+   */
+  identityBinding?: OwnerE2EEBinding | undefined;
+
+  /**
+   * @generated from field: bytes signed_prekey_x25519_pub = 2;
+   */
+  signedPrekeyX25519Pub: Uint8Array;
+
+  /**
+   * @generated from field: bytes signed_prekey_mlkem768_pub = 3;
+   */
+  signedPrekeyMlkem768Pub: Uint8Array;
+
+  /**
+   * @generated from field: bytes signed_prekey_sig = 4;
+   */
+  signedPrekeySig: Uint8Array;
+
+  /**
+   * @generated from field: uint32 onetime_prekey_id = 5;
+   */
+  onetimePrekeyId: number;
+
+  /**
+   * @generated from field: bytes onetime_prekey_x25519_pub = 6;
+   */
+  onetimePrekeyX25519Pub: Uint8Array;
+
+  /**
+   * @generated from field: bytes onetime_prekey_mlkem768_pub = 7;
+   */
+  onetimePrekeyMlkem768Pub: Uint8Array;
+
+  /**
+   * @generated from field: bytes onetime_prekey_sig = 8;
+   */
+  onetimePrekeySig: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.PreKeyBundle.
+ * Use `create(PreKeyBundleSchema)` to create a new message.
+ */
+export const PreKeyBundleSchema: GenMessage<PreKeyBundle> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 2);
+
+/**
+ * @generated from message wicket.v1.FetchPreKeyBundleRequest
+ */
+export type FetchPreKeyBundleRequest = Message<"wicket.v1.FetchPreKeyBundleRequest"> & {
+};
+
+/**
+ * Describes the message wicket.v1.FetchPreKeyBundleRequest.
+ * Use `create(FetchPreKeyBundleRequestSchema)` to create a new message.
+ */
+export const FetchPreKeyBundleRequestSchema: GenMessage<FetchPreKeyBundleRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 3);
+
+/**
+ * @generated from message wicket.v1.FetchPreKeyBundleResponse
+ */
+export type FetchPreKeyBundleResponse = Message<"wicket.v1.FetchPreKeyBundleResponse"> & {
+  /**
+   * @generated from field: wicket.v1.PreKeyBundle bundle = 1;
+   */
+  bundle?: PreKeyBundle | undefined;
+};
+
+/**
+ * Describes the message wicket.v1.FetchPreKeyBundleResponse.
+ * Use `create(FetchPreKeyBundleResponseSchema)` to create a new message.
+ */
+export const FetchPreKeyBundleResponseSchema: GenMessage<FetchPreKeyBundleResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 4);
+
+/**
+ * @generated from message wicket.v1.DeliverSenderKeyDistributionRequest
+ */
+export type DeliverSenderKeyDistributionRequest = Message<"wicket.v1.DeliverSenderKeyDistributionRequest"> & {
+  /**
+   * @generated from field: string group_id = 1;
+   */
+  groupId: string;
+
+  /**
+   * @generated from field: string distribution_id = 2;
+   */
+  distributionId: string;
+
+  /**
+   * @generated from field: wicket.v1.EncryptedPayload payload = 3;
+   */
+  payload?: EncryptedPayload | undefined;
+
+  /**
+   * @generated from field: int64 sent_at_unix_ms = 4;
+   */
+  sentAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverSenderKeyDistributionRequest.
+ * Use `create(DeliverSenderKeyDistributionRequestSchema)` to create a new message.
+ */
+export const DeliverSenderKeyDistributionRequestSchema: GenMessage<DeliverSenderKeyDistributionRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 5);
+
+/**
+ * @generated from message wicket.v1.DeliverSenderKeyDistributionResponse
+ */
+export type DeliverSenderKeyDistributionResponse = Message<"wicket.v1.DeliverSenderKeyDistributionResponse"> & {
+  /**
+   * @generated from field: int64 accepted_at_unix_ms = 1;
+   */
+  acceptedAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.DeliverSenderKeyDistributionResponse.
+ * Use `create(DeliverSenderKeyDistributionResponseSchema)` to create a new message.
+ */
+export const DeliverSenderKeyDistributionResponseSchema: GenMessage<DeliverSenderKeyDistributionResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 6);
+
+/**
+ * @generated from message wicket.v1.KeyRotationStatement
+ */
+export type KeyRotationStatement = Message<"wicket.v1.KeyRotationStatement"> & {
+  /**
+   * @generated from field: string suite_id = 1;
+   */
+  suiteId: string;
+
+  /**
+   * @generated from field: string old_key_id = 2;
+   */
+  oldKeyId: string;
+
+  /**
+   * @generated from field: bytes new_public_key = 3;
+   */
+  newPublicKey: Uint8Array;
+
+  /**
+   * @generated from field: int64 rotated_at_unix_ms = 4;
+   */
+  rotatedAtUnixMs: bigint;
+
+  /**
+   * @generated from field: bytes old_signature = 5;
+   */
+  oldSignature: Uint8Array;
+
+  /**
+   * @generated from field: bytes new_signature = 6;
+   */
+  newSignature: Uint8Array;
+};
+
+/**
+ * Describes the message wicket.v1.KeyRotationStatement.
+ * Use `create(KeyRotationStatementSchema)` to create a new message.
+ */
+export const KeyRotationStatementSchema: GenMessage<KeyRotationStatement> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 7);
+
+/**
+ * @generated from message wicket.v1.RotateKeyRequest
+ */
+export type RotateKeyRequest = Message<"wicket.v1.RotateKeyRequest"> & {
+  /**
+   * @generated from field: wicket.v1.KeyRotationStatement statement = 1;
+   */
+  statement?: KeyRotationStatement | undefined;
+
+  /**
+   * @generated from field: wicket.v1.OwnerE2EEBinding re_signed_binding = 2;
+   */
+  reSignedBinding?: OwnerE2EEBinding | undefined;
+};
+
+/**
+ * Describes the message wicket.v1.RotateKeyRequest.
+ * Use `create(RotateKeyRequestSchema)` to create a new message.
+ */
+export const RotateKeyRequestSchema: GenMessage<RotateKeyRequest> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 8);
+
+/**
+ * @generated from message wicket.v1.RotateKeyResponse
+ */
+export type RotateKeyResponse = Message<"wicket.v1.RotateKeyResponse"> & {
+  /**
+   * @generated from field: int64 accepted_at_unix_ms = 1;
+   */
+  acceptedAtUnixMs: bigint;
+};
+
+/**
+ * Describes the message wicket.v1.RotateKeyResponse.
+ * Use `create(RotateKeyResponseSchema)` to create a new message.
+ */
+export const RotateKeyResponseSchema: GenMessage<RotateKeyResponse> = /*@__PURE__*/
+  messageDesc(file_wicket_v1_peer, 9);
 
 /**
  * @generated from message wicket.v1.GetServerKeyRequest
@@ -29,7 +312,7 @@ export type GetServerKeyRequest = Message<"wicket.v1.GetServerKeyRequest"> & {
  * Use `create(GetServerKeyRequestSchema)` to create a new message.
  */
 export const GetServerKeyRequestSchema: GenMessage<GetServerKeyRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 0);
+  messageDesc(file_wicket_v1_peer, 10);
 
 /**
  * @generated from message wicket.v1.GetServerKeyResponse
@@ -56,6 +339,18 @@ export type GetServerKeyResponse = Message<"wicket.v1.GetServerKeyResponse"> & {
    * @generated from field: bytes signature = 4;
    */
   signature: Uint8Array;
+
+  /**
+   * ordered oldest -> newest
+   *
+   * @generated from field: repeated wicket.v1.KeyRotationStatement rotation_chain = 5;
+   */
+  rotationChain: KeyRotationStatement[];
+
+  /**
+   * @generated from field: wicket.v1.OwnerE2EEBinding owner_e2ee_binding = 6;
+   */
+  ownerE2eeBinding?: OwnerE2EEBinding | undefined;
 };
 
 /**
@@ -63,7 +358,7 @@ export type GetServerKeyResponse = Message<"wicket.v1.GetServerKeyResponse"> & {
  * Use `create(GetServerKeyResponseSchema)` to create a new message.
  */
 export const GetServerKeyResponseSchema: GenMessage<GetServerKeyResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 1);
+  messageDesc(file_wicket_v1_peer, 11);
 
 /**
  * @generated from message wicket.v1.SignedEnvelope
@@ -107,6 +402,13 @@ export type SignedEnvelope = Message<"wicket.v1.SignedEnvelope"> & {
    * @generated from field: bytes request_hash = 7;
    */
   requestHash: Uint8Array;
+
+  /**
+   * Requests only: unauthenticated routing hint for offline key-rotation catch-up.
+   *
+   * @generated from field: string sender_base_url = 8;
+   */
+  senderBaseUrl: string;
 };
 
 /**
@@ -114,7 +416,7 @@ export type SignedEnvelope = Message<"wicket.v1.SignedEnvelope"> & {
  * Use `create(SignedEnvelopeSchema)` to create a new message.
  */
 export const SignedEnvelopeSchema: GenMessage<SignedEnvelope> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 2);
+  messageDesc(file_wicket_v1_peer, 12);
 
 /**
  * @generated from message wicket.v1.AcceptInviteRequest
@@ -156,7 +458,7 @@ export type AcceptInviteRequest = Message<"wicket.v1.AcceptInviteRequest"> & {
  * Use `create(AcceptInviteRequestSchema)` to create a new message.
  */
 export const AcceptInviteRequestSchema: GenMessage<AcceptInviteRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 3);
+  messageDesc(file_wicket_v1_peer, 13);
 
 /**
  * @generated from message wicket.v1.AcceptInviteResponse
@@ -193,7 +495,7 @@ export type AcceptInviteResponse = Message<"wicket.v1.AcceptInviteResponse"> & {
  * Use `create(AcceptInviteResponseSchema)` to create a new message.
  */
 export const AcceptInviteResponseSchema: GenMessage<AcceptInviteResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 4);
+  messageDesc(file_wicket_v1_peer, 14);
 
 /**
  * @generated from message wicket.v1.DeliverMessageRequest
@@ -205,19 +507,14 @@ export type DeliverMessageRequest = Message<"wicket.v1.DeliverMessageRequest"> &
   messageId: string;
 
   /**
-   * @generated from field: string content_type = 2;
-   */
-  contentType: string;
-
-  /**
-   * @generated from field: string body = 3;
-   */
-  body: string;
-
-  /**
    * @generated from field: int64 sent_at_unix_ms = 4;
    */
   sentAtUnixMs: bigint;
+
+  /**
+   * @generated from field: wicket.v1.EncryptedPayload payload = 5;
+   */
+  payload?: EncryptedPayload | undefined;
 };
 
 /**
@@ -225,7 +522,7 @@ export type DeliverMessageRequest = Message<"wicket.v1.DeliverMessageRequest"> &
  * Use `create(DeliverMessageRequestSchema)` to create a new message.
  */
 export const DeliverMessageRequestSchema: GenMessage<DeliverMessageRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 5);
+  messageDesc(file_wicket_v1_peer, 15);
 
 /**
  * @generated from message wicket.v1.DeliverMessageResponse
@@ -247,7 +544,7 @@ export type DeliverMessageResponse = Message<"wicket.v1.DeliverMessageResponse">
  * Use `create(DeliverMessageResponseSchema)` to create a new message.
  */
 export const DeliverMessageResponseSchema: GenMessage<DeliverMessageResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 6);
+  messageDesc(file_wicket_v1_peer, 16);
 
 /**
  * @generated from message wicket.v1.GroupMemberRef
@@ -281,7 +578,7 @@ export type GroupMemberRef = Message<"wicket.v1.GroupMemberRef"> & {
  * Use `create(GroupMemberRefSchema)` to create a new message.
  */
 export const GroupMemberRefSchema: GenMessage<GroupMemberRef> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 7);
+  messageDesc(file_wicket_v1_peer, 17);
 
 /**
  * @generated from message wicket.v1.GroupSnapshot
@@ -291,11 +588,6 @@ export type GroupSnapshot = Message<"wicket.v1.GroupSnapshot"> & {
    * @generated from field: string group_id = 1;
    */
   groupId: string;
-
-  /**
-   * @generated from field: string group_name = 2;
-   */
-  groupName: string;
 
   /**
    * @generated from field: int64 snapshot_at_unix_ms = 3;
@@ -347,6 +639,11 @@ export type GroupSnapshot = Message<"wicket.v1.GroupSnapshot"> & {
    * @generated from field: string snapshot_hash = 11;
    */
   snapshotHash: string;
+
+  /**
+   * @generated from field: bytes encrypted_name = 12;
+   */
+  encryptedName: Uint8Array;
 };
 
 /**
@@ -354,7 +651,7 @@ export type GroupSnapshot = Message<"wicket.v1.GroupSnapshot"> & {
  * Use `create(GroupSnapshotSchema)` to create a new message.
  */
 export const GroupSnapshotSchema: GenMessage<GroupSnapshot> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 8);
+  messageDesc(file_wicket_v1_peer, 18);
 
 /**
  * @generated from message wicket.v1.GroupInviteProof
@@ -413,7 +710,7 @@ export type GroupInviteProof = Message<"wicket.v1.GroupInviteProof"> & {
  * Use `create(GroupInviteProofSchema)` to create a new message.
  */
 export const GroupInviteProofSchema: GenMessage<GroupInviteProof> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 9);
+  messageDesc(file_wicket_v1_peer, 19);
 
 /**
  * @generated from message wicket.v1.DeliverGroupInviteRequest
@@ -438,6 +735,11 @@ export type DeliverGroupInviteRequest = Message<"wicket.v1.DeliverGroupInviteReq
    * @generated from field: wicket.v1.GroupSnapshot snapshot = 4;
    */
   snapshot?: GroupSnapshot | undefined;
+
+  /**
+   * @generated from field: wicket.v1.EncryptedPayload encrypted_metadata_key = 5;
+   */
+  encryptedMetadataKey?: EncryptedPayload | undefined;
 };
 
 /**
@@ -445,7 +747,7 @@ export type DeliverGroupInviteRequest = Message<"wicket.v1.DeliverGroupInviteReq
  * Use `create(DeliverGroupInviteRequestSchema)` to create a new message.
  */
 export const DeliverGroupInviteRequestSchema: GenMessage<DeliverGroupInviteRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 10);
+  messageDesc(file_wicket_v1_peer, 20);
 
 /**
  * @generated from message wicket.v1.DeliverGroupInviteResponse
@@ -467,7 +769,7 @@ export type DeliverGroupInviteResponse = Message<"wicket.v1.DeliverGroupInviteRe
  * Use `create(DeliverGroupInviteResponseSchema)` to create a new message.
  */
 export const DeliverGroupInviteResponseSchema: GenMessage<DeliverGroupInviteResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 11);
+  messageDesc(file_wicket_v1_peer, 21);
 
 /**
  * @generated from message wicket.v1.DeliverGroupEventRequest
@@ -513,11 +815,6 @@ export type DeliverGroupEventRequest = Message<"wicket.v1.DeliverGroupEventReque
   targetDisplayName: string;
 
   /**
-   * @generated from field: string group_name = 8;
-   */
-  groupName: string;
-
-  /**
    * @generated from field: string successor_key_id = 9;
    */
   successorKeyId: string;
@@ -545,6 +842,11 @@ export type DeliverGroupEventRequest = Message<"wicket.v1.DeliverGroupEventReque
    * @generated from field: string invite_id = 13;
    */
   inviteId: string;
+
+  /**
+   * @generated from field: bytes encrypted_name = 14;
+   */
+  encryptedName: Uint8Array;
 };
 
 /**
@@ -552,7 +854,7 @@ export type DeliverGroupEventRequest = Message<"wicket.v1.DeliverGroupEventReque
  * Use `create(DeliverGroupEventRequestSchema)` to create a new message.
  */
 export const DeliverGroupEventRequestSchema: GenMessage<DeliverGroupEventRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 12);
+  messageDesc(file_wicket_v1_peer, 22);
 
 /**
  * @generated from message wicket.v1.DeliverGroupEventResponse
@@ -571,7 +873,7 @@ export type DeliverGroupEventResponse = Message<"wicket.v1.DeliverGroupEventResp
  * Use `create(DeliverGroupEventResponseSchema)` to create a new message.
  */
 export const DeliverGroupEventResponseSchema: GenMessage<DeliverGroupEventResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 13);
+  messageDesc(file_wicket_v1_peer, 23);
 
 /**
  * @generated from message wicket.v1.DeliverGroupMessageRequest
@@ -588,19 +890,14 @@ export type DeliverGroupMessageRequest = Message<"wicket.v1.DeliverGroupMessageR
   messageId: string;
 
   /**
-   * @generated from field: string content_type = 3;
-   */
-  contentType: string;
-
-  /**
-   * @generated from field: string body = 4;
-   */
-  body: string;
-
-  /**
    * @generated from field: int64 sent_at_unix_ms = 5;
    */
   sentAtUnixMs: bigint;
+
+  /**
+   * @generated from field: wicket.v1.EncryptedPayload payload = 6;
+   */
+  payload?: EncryptedPayload | undefined;
 };
 
 /**
@@ -608,7 +905,7 @@ export type DeliverGroupMessageRequest = Message<"wicket.v1.DeliverGroupMessageR
  * Use `create(DeliverGroupMessageRequestSchema)` to create a new message.
  */
 export const DeliverGroupMessageRequestSchema: GenMessage<DeliverGroupMessageRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 14);
+  messageDesc(file_wicket_v1_peer, 24);
 
 /**
  * @generated from message wicket.v1.DeliverGroupMessageResponse
@@ -630,7 +927,7 @@ export type DeliverGroupMessageResponse = Message<"wicket.v1.DeliverGroupMessage
  * Use `create(DeliverGroupMessageResponseSchema)` to create a new message.
  */
 export const DeliverGroupMessageResponseSchema: GenMessage<DeliverGroupMessageResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 15);
+  messageDesc(file_wicket_v1_peer, 25);
 
 /**
  * @generated from message wicket.v1.RequestDirectMessageRequest
@@ -662,7 +959,7 @@ export type RequestDirectMessageRequest = Message<"wicket.v1.RequestDirectMessag
  * Use `create(RequestDirectMessageRequestSchema)` to create a new message.
  */
 export const RequestDirectMessageRequestSchema: GenMessage<RequestDirectMessageRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 16);
+  messageDesc(file_wicket_v1_peer, 26);
 
 /**
  * @generated from message wicket.v1.RequestDirectMessageResponse
@@ -684,7 +981,7 @@ export type RequestDirectMessageResponse = Message<"wicket.v1.RequestDirectMessa
  * Use `create(RequestDirectMessageResponseSchema)` to create a new message.
  */
 export const RequestDirectMessageResponseSchema: GenMessage<RequestDirectMessageResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 17);
+  messageDesc(file_wicket_v1_peer, 27);
 
 /**
  * @generated from message wicket.v1.RespondDirectMessageRequest
@@ -706,7 +1003,7 @@ export type RespondDirectMessageRequest = Message<"wicket.v1.RespondDirectMessag
  * Use `create(RespondDirectMessageRequestSchema)` to create a new message.
  */
 export const RespondDirectMessageRequestSchema: GenMessage<RespondDirectMessageRequest> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 18);
+  messageDesc(file_wicket_v1_peer, 28);
 
 /**
  * @generated from message wicket.v1.RespondDirectMessageResponse
@@ -728,7 +1025,7 @@ export type RespondDirectMessageResponse = Message<"wicket.v1.RespondDirectMessa
  * Use `create(RespondDirectMessageResponseSchema)` to create a new message.
  */
 export const RespondDirectMessageResponseSchema: GenMessage<RespondDirectMessageResponse> = /*@__PURE__*/
-  messageDesc(file_wicket_v1_peer, 19);
+  messageDesc(file_wicket_v1_peer, 29);
 
 /**
  * @generated from service wicket.v1.PeerService
@@ -796,6 +1093,30 @@ export const PeerService: GenService<{
    * @generated from rpc wicket.v1.PeerService.RespondDirectMessage
    */
   respondDirectMessage: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.RotateKey
+   */
+  rotateKey: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.FetchPreKeyBundle
+   */
+  fetchPreKeyBundle: {
+    methodKind: "unary";
+    input: typeof SignedEnvelopeSchema;
+    output: typeof SignedEnvelopeSchema;
+  },
+  /**
+   * @generated from rpc wicket.v1.PeerService.DeliverSenderKeyDistribution
+   */
+  deliverSenderKeyDistribution: {
     methodKind: "unary";
     input: typeof SignedEnvelopeSchema;
     output: typeof SignedEnvelopeSchema;

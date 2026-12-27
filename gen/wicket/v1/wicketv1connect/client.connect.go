@@ -119,6 +119,52 @@ const (
 	// ClientServiceSetPeerBlockedProcedure is the procedure name of the ClientService's SetPeerBlocked
 	// RPC.
 	ClientServiceSetPeerBlockedProcedure = "/wicket.v1.ClientService/SetPeerBlocked"
+	// ClientServiceRotateServerKeyProcedure is the procedure name of the ClientService's
+	// RotateServerKey RPC.
+	ClientServiceRotateServerKeyProcedure = "/wicket.v1.ClientService/RotateServerKey"
+	// ClientServicePutKeyVaultProcedure is the procedure name of the ClientService's PutKeyVault RPC.
+	ClientServicePutKeyVaultProcedure = "/wicket.v1.ClientService/PutKeyVault"
+	// ClientServiceGetKeyVaultProcedure is the procedure name of the ClientService's GetKeyVault RPC.
+	ClientServiceGetKeyVaultProcedure = "/wicket.v1.ClientService/GetKeyVault"
+	// ClientServiceUploadPreKeyBundleProcedure is the procedure name of the ClientService's
+	// UploadPreKeyBundle RPC.
+	ClientServiceUploadPreKeyBundleProcedure = "/wicket.v1.ClientService/UploadPreKeyBundle"
+	// ClientServiceFetchPeerPreKeyBundleProcedure is the procedure name of the ClientService's
+	// FetchPeerPreKeyBundle RPC.
+	ClientServiceFetchPeerPreKeyBundleProcedure = "/wicket.v1.ClientService/FetchPeerPreKeyBundle"
+	// ClientServiceGetRatchetStateProcedure is the procedure name of the ClientService's
+	// GetRatchetState RPC.
+	ClientServiceGetRatchetStateProcedure = "/wicket.v1.ClientService/GetRatchetState"
+	// ClientServicePutRatchetStateProcedure is the procedure name of the ClientService's
+	// PutRatchetState RPC.
+	ClientServicePutRatchetStateProcedure = "/wicket.v1.ClientService/PutRatchetState"
+	// ClientServiceSaveMessageVaultCiphertextProcedure is the procedure name of the ClientService's
+	// SaveMessageVaultCiphertext RPC.
+	ClientServiceSaveMessageVaultCiphertextProcedure = "/wicket.v1.ClientService/SaveMessageVaultCiphertext"
+	// ClientServiceSendSenderKeyDistributionProcedure is the procedure name of the ClientService's
+	// SendSenderKeyDistribution RPC.
+	ClientServiceSendSenderKeyDistributionProcedure = "/wicket.v1.ClientService/SendSenderKeyDistribution"
+	// ClientServiceListPendingSenderKeyDistributionsProcedure is the procedure name of the
+	// ClientService's ListPendingSenderKeyDistributions RPC.
+	ClientServiceListPendingSenderKeyDistributionsProcedure = "/wicket.v1.ClientService/ListPendingSenderKeyDistributions"
+	// ClientServiceAckSenderKeyDistributionProcedure is the procedure name of the ClientService's
+	// AckSenderKeyDistribution RPC.
+	ClientServiceAckSenderKeyDistributionProcedure = "/wicket.v1.ClientService/AckSenderKeyDistribution"
+	// ClientServiceUpdateEncryptedContactNameProcedure is the procedure name of the ClientService's
+	// UpdateEncryptedContactName RPC.
+	ClientServiceUpdateEncryptedContactNameProcedure = "/wicket.v1.ClientService/UpdateEncryptedContactName"
+	// ClientServiceCreatePairingSessionProcedure is the procedure name of the ClientService's
+	// CreatePairingSession RPC.
+	ClientServiceCreatePairingSessionProcedure = "/wicket.v1.ClientService/CreatePairingSession"
+	// ClientServiceSubmitPairingPayloadProcedure is the procedure name of the ClientService's
+	// SubmitPairingPayload RPC.
+	ClientServiceSubmitPairingPayloadProcedure = "/wicket.v1.ClientService/SubmitPairingPayload"
+	// ClientServiceClaimPairingSessionProcedure is the procedure name of the ClientService's
+	// ClaimPairingSession RPC.
+	ClientServiceClaimPairingSessionProcedure = "/wicket.v1.ClientService/ClaimPairingSession"
+	// ClientServiceCancelPairingSessionProcedure is the procedure name of the ClientService's
+	// CancelPairingSession RPC.
+	ClientServiceCancelPairingSessionProcedure = "/wicket.v1.ClientService/CancelPairingSession"
 )
 
 var (
@@ -374,6 +420,118 @@ var (
 			Procedure:  ClientServiceSetPeerBlockedProcedure,
 		}
 	})
+	clientServiceRotateServerKeySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("RotateServerKey"),
+			Procedure:  ClientServiceRotateServerKeyProcedure,
+		}
+	})
+	clientServicePutKeyVaultSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("PutKeyVault"),
+			Procedure:  ClientServicePutKeyVaultProcedure,
+		}
+	})
+	clientServiceGetKeyVaultSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("GetKeyVault"),
+			Procedure:  ClientServiceGetKeyVaultProcedure,
+		}
+	})
+	clientServiceUploadPreKeyBundleSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("UploadPreKeyBundle"),
+			Procedure:  ClientServiceUploadPreKeyBundleProcedure,
+		}
+	})
+	clientServiceFetchPeerPreKeyBundleSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("FetchPeerPreKeyBundle"),
+			Procedure:  ClientServiceFetchPeerPreKeyBundleProcedure,
+		}
+	})
+	clientServiceGetRatchetStateSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("GetRatchetState"),
+			Procedure:  ClientServiceGetRatchetStateProcedure,
+		}
+	})
+	clientServicePutRatchetStateSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("PutRatchetState"),
+			Procedure:  ClientServicePutRatchetStateProcedure,
+		}
+	})
+	clientServiceSaveMessageVaultCiphertextSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("SaveMessageVaultCiphertext"),
+			Procedure:  ClientServiceSaveMessageVaultCiphertextProcedure,
+		}
+	})
+	clientServiceSendSenderKeyDistributionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("SendSenderKeyDistribution"),
+			Procedure:  ClientServiceSendSenderKeyDistributionProcedure,
+		}
+	})
+	clientServiceListPendingSenderKeyDistributionsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ListPendingSenderKeyDistributions"),
+			Procedure:  ClientServiceListPendingSenderKeyDistributionsProcedure,
+		}
+	})
+	clientServiceAckSenderKeyDistributionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("AckSenderKeyDistribution"),
+			Procedure:  ClientServiceAckSenderKeyDistributionProcedure,
+		}
+	})
+	clientServiceUpdateEncryptedContactNameSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("UpdateEncryptedContactName"),
+			Procedure:  ClientServiceUpdateEncryptedContactNameProcedure,
+		}
+	})
+	clientServiceCreatePairingSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("CreatePairingSession"),
+			Procedure:  ClientServiceCreatePairingSessionProcedure,
+		}
+	})
+	clientServiceSubmitPairingPayloadSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("SubmitPairingPayload"),
+			Procedure:  ClientServiceSubmitPairingPayloadProcedure,
+		}
+	})
+	clientServiceClaimPairingSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("ClaimPairingSession"),
+			Procedure:  ClientServiceClaimPairingSessionProcedure,
+		}
+	})
+	clientServiceCancelPairingSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_client_proto.Services().ByName("ClientService").Methods().ByName("CancelPairingSession"),
+			Procedure:  ClientServiceCancelPairingSessionProcedure,
+		}
+	})
 )
 
 // ClientServiceClient is a client for the wicket.v1.ClientService service.
@@ -415,6 +573,23 @@ type ClientServiceClient interface {
 	RespondDMRequest(context.Context, *v1.RespondDMRequestRequest) (*v1.RespondDMRequestResponse, error)
 	CancelDMRequest(context.Context, *v1.CancelDMRequestRequest) (*v1.CancelDMRequestResponse, error)
 	SetPeerBlocked(context.Context, *v1.SetPeerBlockedRequest) (*v1.SetPeerBlockedResponse, error)
+	// Step-up required. Rotates this server's signing key and notifies all peers.
+	RotateServerKey(context.Context, *v1.RotateServerKeyRequest) (*v1.RotateServerKeyResponse, error)
+	PutKeyVault(context.Context, *v1.PutKeyVaultRequest) (*v1.PutKeyVaultResponse, error)
+	GetKeyVault(context.Context, *v1.GetKeyVaultRequest) (*v1.GetKeyVaultResponse, error)
+	UploadPreKeyBundle(context.Context, *v1.UploadPreKeyBundleRequest) (*v1.UploadPreKeyBundleResponse, error)
+	FetchPeerPreKeyBundle(context.Context, *v1.FetchPeerPreKeyBundleRequest) (*v1.FetchPeerPreKeyBundleResponse, error)
+	GetRatchetState(context.Context, *v1.GetRatchetStateRequest) (*v1.GetRatchetStateResponse, error)
+	PutRatchetState(context.Context, *v1.PutRatchetStateRequest) (*v1.PutRatchetStateResponse, error)
+	SaveMessageVaultCiphertext(context.Context, *v1.SaveMessageVaultCiphertextRequest) (*v1.SaveMessageVaultCiphertextResponse, error)
+	SendSenderKeyDistribution(context.Context, *v1.SendSenderKeyDistributionRequest) (*v1.SendSenderKeyDistributionResponse, error)
+	ListPendingSenderKeyDistributions(context.Context, *v1.ListPendingSenderKeyDistributionsRequest) (*v1.ListPendingSenderKeyDistributionsResponse, error)
+	AckSenderKeyDistribution(context.Context, *v1.AckSenderKeyDistributionRequest) (*v1.AckSenderKeyDistributionResponse, error)
+	UpdateEncryptedContactName(context.Context, *v1.UpdateEncryptedContactNameRequest) (*v1.UpdateEncryptedContactNameResponse, error)
+	CreatePairingSession(context.Context, *v1.CreatePairingSessionRequest) (*v1.CreatePairingSessionResponse, error)
+	SubmitPairingPayload(context.Context, *v1.SubmitPairingPayloadRequest) (*v1.SubmitPairingPayloadResponse, error)
+	ClaimPairingSession(context.Context, *v1.ClaimPairingSessionRequest) (*v1.ClaimPairingSessionResponse, error)
+	CancelPairingSession(context.Context, *v1.CancelPairingSessionRequest) (*v1.CancelPairingSessionResponse, error)
 }
 
 // NewClientServiceClient constructs a client for the wicket.v1.ClientService service. Multiple
@@ -483,6 +658,23 @@ type ClientServiceHandler interface {
 	RespondDMRequest(context.Context, *v1.RespondDMRequestRequest) (*v1.RespondDMRequestResponse, error)
 	CancelDMRequest(context.Context, *v1.CancelDMRequestRequest) (*v1.CancelDMRequestResponse, error)
 	SetPeerBlocked(context.Context, *v1.SetPeerBlockedRequest) (*v1.SetPeerBlockedResponse, error)
+	// Step-up required. Rotates this server's signing key and notifies all peers.
+	RotateServerKey(context.Context, *v1.RotateServerKeyRequest) (*v1.RotateServerKeyResponse, error)
+	PutKeyVault(context.Context, *v1.PutKeyVaultRequest) (*v1.PutKeyVaultResponse, error)
+	GetKeyVault(context.Context, *v1.GetKeyVaultRequest) (*v1.GetKeyVaultResponse, error)
+	UploadPreKeyBundle(context.Context, *v1.UploadPreKeyBundleRequest) (*v1.UploadPreKeyBundleResponse, error)
+	FetchPeerPreKeyBundle(context.Context, *v1.FetchPeerPreKeyBundleRequest) (*v1.FetchPeerPreKeyBundleResponse, error)
+	GetRatchetState(context.Context, *v1.GetRatchetStateRequest) (*v1.GetRatchetStateResponse, error)
+	PutRatchetState(context.Context, *v1.PutRatchetStateRequest) (*v1.PutRatchetStateResponse, error)
+	SaveMessageVaultCiphertext(context.Context, *v1.SaveMessageVaultCiphertextRequest) (*v1.SaveMessageVaultCiphertextResponse, error)
+	SendSenderKeyDistribution(context.Context, *v1.SendSenderKeyDistributionRequest) (*v1.SendSenderKeyDistributionResponse, error)
+	ListPendingSenderKeyDistributions(context.Context, *v1.ListPendingSenderKeyDistributionsRequest) (*v1.ListPendingSenderKeyDistributionsResponse, error)
+	AckSenderKeyDistribution(context.Context, *v1.AckSenderKeyDistributionRequest) (*v1.AckSenderKeyDistributionResponse, error)
+	UpdateEncryptedContactName(context.Context, *v1.UpdateEncryptedContactNameRequest) (*v1.UpdateEncryptedContactNameResponse, error)
+	CreatePairingSession(context.Context, *v1.CreatePairingSessionRequest) (*v1.CreatePairingSessionResponse, error)
+	SubmitPairingPayload(context.Context, *v1.SubmitPairingPayloadRequest) (*v1.SubmitPairingPayloadResponse, error)
+	ClaimPairingSession(context.Context, *v1.ClaimPairingSessionRequest) (*v1.ClaimPairingSessionResponse, error)
+	CancelPairingSession(context.Context, *v1.CancelPairingSessionRequest) (*v1.CancelPairingSessionResponse, error)
 }
 
 // RegisterClientServiceHandler registers svc as the wicket.v1.ClientService implementation on
@@ -526,6 +718,22 @@ func RegisterClientServiceHandler(server *connect.Server, svc ClientServiceHandl
 		connect.Method{Spec: clientServiceRespondDMRequestSpec(), Handler: adapter.respondDMRequest},
 		connect.Method{Spec: clientServiceCancelDMRequestSpec(), Handler: adapter.cancelDMRequest},
 		connect.Method{Spec: clientServiceSetPeerBlockedSpec(), Handler: adapter.setPeerBlocked},
+		connect.Method{Spec: clientServiceRotateServerKeySpec(), Handler: adapter.rotateServerKey},
+		connect.Method{Spec: clientServicePutKeyVaultSpec(), Handler: adapter.putKeyVault},
+		connect.Method{Spec: clientServiceGetKeyVaultSpec(), Handler: adapter.getKeyVault},
+		connect.Method{Spec: clientServiceUploadPreKeyBundleSpec(), Handler: adapter.uploadPreKeyBundle},
+		connect.Method{Spec: clientServiceFetchPeerPreKeyBundleSpec(), Handler: adapter.fetchPeerPreKeyBundle},
+		connect.Method{Spec: clientServiceGetRatchetStateSpec(), Handler: adapter.getRatchetState},
+		connect.Method{Spec: clientServicePutRatchetStateSpec(), Handler: adapter.putRatchetState},
+		connect.Method{Spec: clientServiceSaveMessageVaultCiphertextSpec(), Handler: adapter.saveMessageVaultCiphertext},
+		connect.Method{Spec: clientServiceSendSenderKeyDistributionSpec(), Handler: adapter.sendSenderKeyDistribution},
+		connect.Method{Spec: clientServiceListPendingSenderKeyDistributionsSpec(), Handler: adapter.listPendingSenderKeyDistributions},
+		connect.Method{Spec: clientServiceAckSenderKeyDistributionSpec(), Handler: adapter.ackSenderKeyDistribution},
+		connect.Method{Spec: clientServiceUpdateEncryptedContactNameSpec(), Handler: adapter.updateEncryptedContactName},
+		connect.Method{Spec: clientServiceCreatePairingSessionSpec(), Handler: adapter.createPairingSession},
+		connect.Method{Spec: clientServiceSubmitPairingPayloadSpec(), Handler: adapter.submitPairingPayload},
+		connect.Method{Spec: clientServiceClaimPairingSessionSpec(), Handler: adapter.claimPairingSession},
+		connect.Method{Spec: clientServiceCancelPairingSessionSpec(), Handler: adapter.cancelPairingSession},
 	)
 }
 
@@ -690,6 +898,70 @@ func (UnimplementedClientServiceHandler) CancelDMRequest(context.Context, *v1.Ca
 
 func (UnimplementedClientServiceHandler) SetPeerBlocked(context.Context, *v1.SetPeerBlockedRequest) (*v1.SetPeerBlockedResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.SetPeerBlocked is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) RotateServerKey(context.Context, *v1.RotateServerKeyRequest) (*v1.RotateServerKeyResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.RotateServerKey is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) PutKeyVault(context.Context, *v1.PutKeyVaultRequest) (*v1.PutKeyVaultResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.PutKeyVault is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) GetKeyVault(context.Context, *v1.GetKeyVaultRequest) (*v1.GetKeyVaultResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.GetKeyVault is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) UploadPreKeyBundle(context.Context, *v1.UploadPreKeyBundleRequest) (*v1.UploadPreKeyBundleResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.UploadPreKeyBundle is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) FetchPeerPreKeyBundle(context.Context, *v1.FetchPeerPreKeyBundleRequest) (*v1.FetchPeerPreKeyBundleResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.FetchPeerPreKeyBundle is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) GetRatchetState(context.Context, *v1.GetRatchetStateRequest) (*v1.GetRatchetStateResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.GetRatchetState is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) PutRatchetState(context.Context, *v1.PutRatchetStateRequest) (*v1.PutRatchetStateResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.PutRatchetState is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) SaveMessageVaultCiphertext(context.Context, *v1.SaveMessageVaultCiphertextRequest) (*v1.SaveMessageVaultCiphertextResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.SaveMessageVaultCiphertext is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) SendSenderKeyDistribution(context.Context, *v1.SendSenderKeyDistributionRequest) (*v1.SendSenderKeyDistributionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.SendSenderKeyDistribution is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) ListPendingSenderKeyDistributions(context.Context, *v1.ListPendingSenderKeyDistributionsRequest) (*v1.ListPendingSenderKeyDistributionsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.ListPendingSenderKeyDistributions is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) AckSenderKeyDistribution(context.Context, *v1.AckSenderKeyDistributionRequest) (*v1.AckSenderKeyDistributionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.AckSenderKeyDistribution is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) UpdateEncryptedContactName(context.Context, *v1.UpdateEncryptedContactNameRequest) (*v1.UpdateEncryptedContactNameResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.UpdateEncryptedContactName is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) CreatePairingSession(context.Context, *v1.CreatePairingSessionRequest) (*v1.CreatePairingSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.CreatePairingSession is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) SubmitPairingPayload(context.Context, *v1.SubmitPairingPayloadRequest) (*v1.SubmitPairingPayloadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.SubmitPairingPayload is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) ClaimPairingSession(context.Context, *v1.ClaimPairingSessionRequest) (*v1.ClaimPairingSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.ClaimPairingSession is not implemented")
+}
+
+func (UnimplementedClientServiceHandler) CancelPairingSession(context.Context, *v1.CancelPairingSessionRequest) (*v1.CancelPairingSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.ClientService.CancelPairingSession is not implemented")
 }
 
 type clientServiceClient struct {
@@ -979,6 +1251,134 @@ func (c *clientServiceClient) CancelDMRequest(ctx context.Context, req *v1.Cance
 func (c *clientServiceClient) SetPeerBlocked(ctx context.Context, req *v1.SetPeerBlockedRequest) (*v1.SetPeerBlockedResponse, error) {
 	var res v1.SetPeerBlockedResponse
 	if err := c.client.CallUnary(ctx, clientServiceSetPeerBlockedSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) RotateServerKey(ctx context.Context, req *v1.RotateServerKeyRequest) (*v1.RotateServerKeyResponse, error) {
+	var res v1.RotateServerKeyResponse
+	if err := c.client.CallUnary(ctx, clientServiceRotateServerKeySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) PutKeyVault(ctx context.Context, req *v1.PutKeyVaultRequest) (*v1.PutKeyVaultResponse, error) {
+	var res v1.PutKeyVaultResponse
+	if err := c.client.CallUnary(ctx, clientServicePutKeyVaultSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) GetKeyVault(ctx context.Context, req *v1.GetKeyVaultRequest) (*v1.GetKeyVaultResponse, error) {
+	var res v1.GetKeyVaultResponse
+	if err := c.client.CallUnary(ctx, clientServiceGetKeyVaultSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) UploadPreKeyBundle(ctx context.Context, req *v1.UploadPreKeyBundleRequest) (*v1.UploadPreKeyBundleResponse, error) {
+	var res v1.UploadPreKeyBundleResponse
+	if err := c.client.CallUnary(ctx, clientServiceUploadPreKeyBundleSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) FetchPeerPreKeyBundle(ctx context.Context, req *v1.FetchPeerPreKeyBundleRequest) (*v1.FetchPeerPreKeyBundleResponse, error) {
+	var res v1.FetchPeerPreKeyBundleResponse
+	if err := c.client.CallUnary(ctx, clientServiceFetchPeerPreKeyBundleSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) GetRatchetState(ctx context.Context, req *v1.GetRatchetStateRequest) (*v1.GetRatchetStateResponse, error) {
+	var res v1.GetRatchetStateResponse
+	if err := c.client.CallUnary(ctx, clientServiceGetRatchetStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) PutRatchetState(ctx context.Context, req *v1.PutRatchetStateRequest) (*v1.PutRatchetStateResponse, error) {
+	var res v1.PutRatchetStateResponse
+	if err := c.client.CallUnary(ctx, clientServicePutRatchetStateSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) SaveMessageVaultCiphertext(ctx context.Context, req *v1.SaveMessageVaultCiphertextRequest) (*v1.SaveMessageVaultCiphertextResponse, error) {
+	var res v1.SaveMessageVaultCiphertextResponse
+	if err := c.client.CallUnary(ctx, clientServiceSaveMessageVaultCiphertextSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) SendSenderKeyDistribution(ctx context.Context, req *v1.SendSenderKeyDistributionRequest) (*v1.SendSenderKeyDistributionResponse, error) {
+	var res v1.SendSenderKeyDistributionResponse
+	if err := c.client.CallUnary(ctx, clientServiceSendSenderKeyDistributionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ListPendingSenderKeyDistributions(ctx context.Context, req *v1.ListPendingSenderKeyDistributionsRequest) (*v1.ListPendingSenderKeyDistributionsResponse, error) {
+	var res v1.ListPendingSenderKeyDistributionsResponse
+	if err := c.client.CallUnary(ctx, clientServiceListPendingSenderKeyDistributionsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) AckSenderKeyDistribution(ctx context.Context, req *v1.AckSenderKeyDistributionRequest) (*v1.AckSenderKeyDistributionResponse, error) {
+	var res v1.AckSenderKeyDistributionResponse
+	if err := c.client.CallUnary(ctx, clientServiceAckSenderKeyDistributionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) UpdateEncryptedContactName(ctx context.Context, req *v1.UpdateEncryptedContactNameRequest) (*v1.UpdateEncryptedContactNameResponse, error) {
+	var res v1.UpdateEncryptedContactNameResponse
+	if err := c.client.CallUnary(ctx, clientServiceUpdateEncryptedContactNameSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) CreatePairingSession(ctx context.Context, req *v1.CreatePairingSessionRequest) (*v1.CreatePairingSessionResponse, error) {
+	var res v1.CreatePairingSessionResponse
+	if err := c.client.CallUnary(ctx, clientServiceCreatePairingSessionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) SubmitPairingPayload(ctx context.Context, req *v1.SubmitPairingPayloadRequest) (*v1.SubmitPairingPayloadResponse, error) {
+	var res v1.SubmitPairingPayloadResponse
+	if err := c.client.CallUnary(ctx, clientServiceSubmitPairingPayloadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) ClaimPairingSession(ctx context.Context, req *v1.ClaimPairingSessionRequest) (*v1.ClaimPairingSessionResponse, error) {
+	var res v1.ClaimPairingSessionResponse
+	if err := c.client.CallUnary(ctx, clientServiceClaimPairingSessionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *clientServiceClient) CancelPairingSession(ctx context.Context, req *v1.CancelPairingSessionRequest) (*v1.CancelPairingSessionResponse, error) {
+	var res v1.CancelPairingSessionResponse
+	if err := c.client.CallUnary(ctx, clientServiceCancelPairingSessionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -1408,6 +1808,198 @@ func (h clientServiceHandler) setPeerBlocked(ctx context.Context, _ connect.Spec
 		return err
 	}
 	res, err := h.svc.SetPeerBlocked(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) rotateServerKey(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RotateServerKeyRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RotateServerKey(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) putKeyVault(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PutKeyVaultRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PutKeyVault(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) getKeyVault(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetKeyVaultRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetKeyVault(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) uploadPreKeyBundle(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UploadPreKeyBundleRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UploadPreKeyBundle(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) fetchPeerPreKeyBundle(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FetchPeerPreKeyBundleRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FetchPeerPreKeyBundle(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) getRatchetState(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetRatchetStateRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetRatchetState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) putRatchetState(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PutRatchetStateRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PutRatchetState(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) saveMessageVaultCiphertext(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SaveMessageVaultCiphertextRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SaveMessageVaultCiphertext(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) sendSenderKeyDistribution(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SendSenderKeyDistributionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SendSenderKeyDistribution(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) listPendingSenderKeyDistributions(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListPendingSenderKeyDistributionsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListPendingSenderKeyDistributions(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) ackSenderKeyDistribution(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AckSenderKeyDistributionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AckSenderKeyDistribution(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) updateEncryptedContactName(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdateEncryptedContactNameRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdateEncryptedContactName(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) createPairingSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CreatePairingSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CreatePairingSession(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) submitPairingPayload(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SubmitPairingPayloadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SubmitPairingPayload(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) claimPairingSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ClaimPairingSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ClaimPairingSession(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h clientServiceHandler) cancelPairingSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CancelPairingSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CancelPairingSession(ctx, &req)
 	if err != nil {
 		return err
 	}

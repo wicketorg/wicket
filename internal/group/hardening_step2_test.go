@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -33,17 +32,28 @@ func seedGroupMemberWithKey(t *testing.T, st *store.Store, convID int64, baseURL
 	}
 	keyID := peercrypto.KeyID(suite.ID(), pub)
 
+	urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, displayName)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var p sqlcgen.Peer
 	var pk sqlcgen.PeerKey
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var pErr error
 		p, pErr = q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-			PublicID:        uuid.NewV7().String(),
-			BaseUrl:         baseURL,
-			DisplayName:     displayName,
-			SupportedSuites: suite.ID(),
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              uuid.NewV7().String(),
+			BaseUrlCiphertext:     urlCT,
+			BaseUrlNonce:          urlNonce,
+			BaseUrlBlindIndex:     urlIdx,
+			DisplayNameCiphertext: nameCT,
+			DisplayNameNonce:      nameNonce,
+			SupportedSuites:       suite.ID(),
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if pErr != nil {
 			return pErr
@@ -108,7 +118,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
 	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name: "Hardened",
+		EncryptedName: testEncNameInt("Hardened"),
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -129,7 +139,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		snap, sErr := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 			GroupId:          groupID,
-			GroupName:        "Hardened",
+			EncryptedName:    testEncNameInt("Hardened"),
 			SnapshotAtUnixMs: nowMs,
 			SuiteId:          localKey.SuiteID,
 			SignerKeyId:      localKey.KeyID,
@@ -148,11 +158,16 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		if sErr != nil {
 			return sErr
 		}
+		snapCT, snapNonce, encErr := st.EncryptConversationBaseSnapshot(groupID, snapBytes)
+		if encErr != nil {
+			return encErr
+		}
 		return q.UpdateGroupBaseSnapshot(t.Context(), sqlcgen.UpdateGroupBaseSnapshotParams{
-			BaseSnapshot:     snapBytes,
-			BaseSnapshotHash: snapHash,
-			UpdatedAt:        nowMs,
-			ID:               conv.ID,
+			BaseSnapshotCiphertext: snapCT,
+			BaseSnapshotNonce:      snapNonce,
+			BaseSnapshotHash:       snapHash,
+			UpdatedAt:              nowMs,
+			ID:                     conv.ID,
 		})
 	})
 	if err != nil {
@@ -166,7 +181,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		GroupId:         "not-a-uuid",
 		EventType:       EventGroupRenamed,
 		ActorKeyId:      adminKey.KeyID,
-		GroupName:       "Bad",
+		EncryptedName:   testEncNameInt("Bad"),
 		TimestampUnixMs: nowMs,
 	})
 	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), badGroupEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
@@ -185,25 +200,31 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		t.Fatalf("invalid invite_id code = %v, want CodeInvalidArgument", connect.CodeOf(rpcErr))
 	}
 
-	// 2b. Invalid GROUP_RENAMED names (empty / >MaxGroupNameLen) -> CodeInvalidArgument.
+	// 2b. Invalid GROUP_RENAMED encrypted_name (too short / oversized) -> CodeInvalidArgument.
 	for _, tc := range []struct {
-		name      string
-		groupName string
+		name    string
+		encName []byte
 	}{
-		{"empty group_name", "   "},
-		{"overlong group_name", strings.Repeat("a", MaxGroupNameLen+1)},
+		{"short encrypted_name", []byte{1, 2, 3}},
+		{"overlong encrypted_name", make([]byte, peercrypto.MaxEncryptedNameBytes+1)},
 	} {
-		ev, badNameEnv := signEventEnvelope(t, now, adminKey.SuiteID, adminKey.KeyID, adminPriv, &wicketv1.DeliverGroupEventRequest{
+		badEv := &wicketv1.DeliverGroupEventRequest{
 			GroupId:         groupID,
 			EventType:       EventGroupRenamed,
 			ActorKeyId:      adminKey.KeyID,
-			GroupName:       tc.groupName,
+			EncryptedName:   tc.encName,
+			EventSignature:  []byte{1},
+			EventId:         "bad-name-ev",
 			TimestampUnixMs: nowMs + 2,
-		})
+		}
+		badNameEnv, signErr := coder.SignMessage(wicketv1connect.PeerServiceDeliverGroupEventProcedure, peercrypto.DirectionRequest, adminKey.SuiteID, adminKey.KeyID, adminPriv, "https://owner.example.com", nil, badEv)
+		if signErr != nil {
+			t.Fatalf("SignMessage %s: %v", tc.name, signErr)
+		}
 		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), badNameEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
 			t.Fatalf("%s code = %v, want CodeInvalidArgument", tc.name, connect.CodeOf(rpcErr))
 		}
-		if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), ev.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
+		if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), badEv.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
 			t.Fatalf("%s event was inserted into group_events", tc.name)
 		}
 	}
@@ -213,7 +234,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		GroupId:         groupID,
 		EventType:       EventGroupRenamed,
 		ActorKeyId:      adminKey.KeyID,
-		GroupName:       "Valid",
+		EncryptedName:   testEncNameInt("Valid"),
 		TimestampUnixMs: nowMs + 1,
 	})
 	badIDEv := proto.CloneOf(validEv)
@@ -239,7 +260,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 			GroupId:         groupID,
 			EventType:       EventGroupRenamed,
 			ActorKeyId:      adminKey.KeyID,
-			GroupName:       tc.name,
+			EncryptedName:   testEncNameInt(tc.name),
 			TimestampUnixMs: tc.ts,
 		})
 		if _, rpcErr := svc.DeliverGroupEvent(t.Context(), env); connect.CodeOf(rpcErr) != connect.CodeFailedPrecondition {
@@ -250,35 +271,35 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 		}
 	}
 
-	// 5. Accept one valid rename event at nowMs + 100, then verify:
+	// 5. Deliver events from the same actor:
 	//    - replaying the same event_id succeeds idempotently
-	//    - a NEW event with ts <= nowMs + 100 from the same actor is rejected as non-monotonic
-	acceptedEv, acceptedEnv := signEventEnvelope(t, now, adminKey.SuiteID, adminKey.KeyID, adminPriv, &wicketv1.DeliverGroupEventRequest{
+	//    - backdated event (ts <= actor's latest event) is rejected with CodeInvalidArgument
+	newerEv, newerEnv := signEventEnvelope(t, now, adminKey.SuiteID, adminKey.KeyID, adminPriv, &wicketv1.DeliverGroupEventRequest{
 		GroupId:         groupID,
 		EventType:       EventGroupRenamed,
 		ActorKeyId:      adminKey.KeyID,
-		GroupName:       "Renamed Once",
-		TimestampUnixMs: nowMs + 100,
+		EncryptedName:   testEncNameInt("Renamed Newer"),
+		TimestampUnixMs: nowMs + 101,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), acceptedEnv); rpcErr != nil {
-		t.Fatalf("first valid event: %v", rpcErr)
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), newerEnv); rpcErr != nil {
+		t.Fatalf("newer event (ts+1): %v", rpcErr)
 	}
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), acceptedEnv); rpcErr != nil {
-		t.Fatalf("idempotent replay of %s: %v", acceptedEv.GetEventId(), rpcErr)
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), newerEnv); rpcErr != nil {
+		t.Fatalf("idempotent replay of %s: %v", newerEv.GetEventId(), rpcErr)
 	}
 
-	nonMonoEv, nonMonoEnv := signEventEnvelope(t, now, adminKey.SuiteID, adminKey.KeyID, adminPriv, &wicketv1.DeliverGroupEventRequest{
+	olderEv, olderEnv := signEventEnvelope(t, now, adminKey.SuiteID, adminKey.KeyID, adminPriv, &wicketv1.DeliverGroupEventRequest{
 		GroupId:         groupID,
 		EventType:       EventGroupRenamed,
 		ActorKeyId:      adminKey.KeyID,
-		GroupName:       "Older",
+		EncryptedName:   testEncNameInt("Renamed Older"),
 		TimestampUnixMs: nowMs + 100,
 	})
-	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), nonMonoEnv); connect.CodeOf(rpcErr) != connect.CodeFailedPrecondition {
-		t.Fatalf("non-monotonic event code = %v, want CodeFailedPrecondition", connect.CodeOf(rpcErr))
+	if _, rpcErr := svc.DeliverGroupEvent(t.Context(), olderEnv); connect.CodeOf(rpcErr) != connect.CodeInvalidArgument {
+		t.Fatalf("backdated older event (ts) code = %v, want CodeInvalidArgument (err=%v)", connect.CodeOf(rpcErr), rpcErr)
 	}
-	if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), nonMonoEv.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
-		t.Fatal("non-monotonic event was inserted into group_events")
+	if _, lookupErr := st.Reader().GetGroupEventByEventID(t.Context(), olderEv.GetEventId()); !errors.Is(lookupErr, sql.ErrNoRows) {
+		t.Fatalf("backdated event %s should not be persisted (err=%v)", olderEv.GetEventId(), lookupErr)
 	}
 
 	// 6. Unauthorized events (pre-insert rejection with CodePermissionDenied).
@@ -320,7 +341,7 @@ func TestDeliverGroupEventValidationAndPreInsertRejection(t *testing.T) {
 				GroupId:         groupID,
 				EventType:       EventGroupRenamed,
 				ActorKeyId:      memberKey.KeyID,
-				GroupName:       "Member Rename",
+				EncryptedName:   testEncNameInt("Member Rename"),
 				TimestampUnixMs: nowMs + 202,
 			},
 		},
@@ -344,7 +365,7 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
 	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name: "Roles",
+		EncryptedName: testEncNameInt("Roles"),
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -359,7 +380,7 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		snap, sErr := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 			GroupId:          groupID,
-			GroupName:        "Roles",
+			EncryptedName:    testEncNameInt("Roles"),
 			SnapshotAtUnixMs: nowMs,
 			SuiteId:          localKey.SuiteID,
 			SignerKeyId:      localKey.KeyID,
@@ -375,11 +396,16 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 		if mErr != nil {
 			return mErr
 		}
+		snapCT, snapNonce, encErr := st.EncryptConversationBaseSnapshot(groupID, b)
+		if encErr != nil {
+			return encErr
+		}
 		return q.UpdateGroupBaseSnapshot(t.Context(), sqlcgen.UpdateGroupBaseSnapshotParams{
-			BaseSnapshot:     b,
-			BaseSnapshotHash: snap.GetSnapshotHash(),
-			UpdatedAt:        nowMs,
-			ID:               conv.ID,
+			BaseSnapshotCiphertext: snapCT,
+			BaseSnapshotNonce:      snapNonce,
+			BaseSnapshotHash:       snap.GetSnapshotHash(),
+			UpdatedAt:              nowMs,
+			ID:                     conv.ID,
 		})
 	})
 	if err != nil {
@@ -428,20 +454,52 @@ func TestDemoteGroupAdminAndInviteRevokedEndToEnd(t *testing.T) {
 	}
 
 	revokedInviteID := uuid.NewV7().String()
+	inviterCT, inviterNonce, err := st.EncryptGroupInviteInviterBaseURL(revokedInviteID, "https://owner.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviterNameCT, inviterNameNonce, err := st.EncryptGroupInviteInviterDisplayName(revokedInviteID, "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteeCT, inviteeNonce, err := st.EncryptGroupInviteInviteeBaseURL(revokedInviteID, "https://newbie.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteeNameCT, inviteeNameNonce, err := st.EncryptGroupInviteInviteeDisplayName(revokedInviteID, "Newbie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proofCT, proofNonce, err := st.EncryptGroupInviteProof(revokedInviteID, []byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invSnapCT, invSnapNonce, err := st.EncryptGroupInviteSnapshot(revokedInviteID, []byte{2})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = st.Writer().InsertGroupInvite(t.Context(), sqlcgen.InsertGroupInviteParams{
-		InviteID:       revokedInviteID,
-		GroupID:        groupID,
-		Direction:      inviteDirectionOutgoing,
-		InviterBaseUrl: "https://owner.example.com",
-		InviterKeyID:   localKey.KeyID,
-		InviteeBaseUrl: "https://newbie.example.com",
-		InviteeKeyID:   "newbie-key",
-		Proof:          []byte{1},
-		Snapshot:       []byte{2},
-		Status:         InviteStatusPending,
-		ExpiresAt:      nowMs + int64(time.Hour/time.Millisecond),
-		CreatedAt:      nowMs,
-		UpdatedAt:      nowMs,
+		InviteID:                     revokedInviteID,
+		GroupID:                      groupID,
+		Direction:                    inviteDirectionOutgoing,
+		InviterBaseUrlCiphertext:     inviterCT,
+		InviterBaseUrlNonce:          inviterNonce,
+		InviterDisplayNameCiphertext: inviterNameCT,
+		InviterDisplayNameNonce:      inviterNameNonce,
+		InviterKeyID:                 localKey.KeyID,
+		InviteeBaseUrlCiphertext:     inviteeCT,
+		InviteeBaseUrlNonce:          inviteeNonce,
+		InviteeDisplayNameCiphertext: inviteeNameCT,
+		InviteeDisplayNameNonce:      inviteeNameNonce,
+		InviteeKeyID:                 "newbie-key",
+		ProofCiphertext:              proofCT,
+		ProofNonce:                   proofNonce,
+		SnapshotCiphertext:           invSnapCT,
+		SnapshotNonce:                invSnapNonce,
+		Status:                       InviteStatusPending,
+		ExpiresAt:                    nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:                    nowMs,
+		UpdatedAt:                    nowMs,
 	})
 	if err != nil {
 		t.Fatalf("InsertGroupInvite: %v", err)
@@ -482,7 +540,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
 	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name: "Compact",
+		EncryptedName: testEncNameInt("Compact"),
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -504,13 +562,13 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 				GroupId:         groupID,
 				EventType:       EventGroupRenamed,
 				ActorKeyId:      localKey.KeyID,
-				GroupName:       fmt.Sprintf("Name %03d", i),
+				EncryptedName:   testEncNameInt(fmt.Sprintf("Name %03d", i)),
 				TimestampUnixMs: nowMs + int64(i+1),
 			})
 			if signErr != nil {
 				return signErr
 			}
-			if insErr := insertGroupEventFromReqTx(t.Context(), q, evReq, nowMs+int64(i+1)); insErr != nil {
+			if insErr := svc.insertGroupEventFromReqTx(t.Context(), q, evReq, nowMs+int64(i+1)); insErr != nil {
 				return insErr
 			}
 		}
@@ -527,8 +585,12 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	if afterCompact.BaseSnapshotHash == "" || afterCompact.BaseSnapshotHash == initialHash {
 		t.Fatalf("base_snapshot_hash did not advance on compaction: got %q, initial %q", afterCompact.BaseSnapshotHash, initialHash)
 	}
+	afterCompactSnapBytes, decErr := st.DecryptConversationBaseSnapshot(afterCompact.PublicID, afterCompact.BaseSnapshotCiphertext, afterCompact.BaseSnapshotNonce)
+	if decErr != nil {
+		t.Fatalf("decrypt compacted snapshot: %v", decErr)
+	}
 	var compactedSnap wicketv1.GroupSnapshot
-	if unmErr := unmarshalDiscardUnknown(afterCompact.BaseSnapshot, &compactedSnap); unmErr != nil {
+	if unmErr := unmarshalDiscardUnknown(afterCompactSnapBytes, &compactedSnap); unmErr != nil {
 		t.Fatalf("unmarshal compacted snapshot: %v", unmErr)
 	}
 	if compactedSnap.GetPrevSnapshotHash() != initialHash {
@@ -565,7 +627,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	// Future snapshot (> now + 5m) must be ignored.
 	futureSnap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
-		GroupName:        "Future",
+		EncryptedName:    testEncNameInt("Future"),
 		SnapshotAtUnixMs: nowMs + int64(5*time.Minute/time.Millisecond) + 5000,
 		SuiteId:          adminKey.SuiteID,
 		SignerKeyId:      adminKey.KeyID,
@@ -593,14 +655,14 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 		GroupId:         groupID,
 		EventType:       EventGroupRenamed,
 		ActorKeyId:      localKey.KeyID,
-		GroupName:       "Old Pre-Reconcile",
+		EncryptedName:   testEncNameInt("Old Pre-Reconcile"),
 		TimestampUnixMs: nowMs + 250,
 	})
 	if err != nil {
 		t.Fatalf("SignGroupEvent(old): %v", err)
 	}
-	if insErr := insertGroupEventFromReqTx(t.Context(), st.Writer(), oldEv, nowMs+250); insErr != nil {
-		t.Fatalf("insertGroupEventFromReqTx(old): %v", insErr)
+	if insErr := svc.insertGroupEventFromReqTx(t.Context(), st.Writer(), oldEv, nowMs+250); insErr != nil {
+		t.Fatalf("svc.insertGroupEventFromReqTx(old): %v", insErr)
 	}
 
 	// Seed admin in base_snapshot first so admin is a known admin in folded state.
@@ -608,7 +670,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		snapWithAdmin, sErr := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 			GroupId:          groupID,
-			GroupName:        "Compact",
+			EncryptedName:    testEncNameInt("Compact"),
 			SnapshotAtUnixMs: compactedSnap.GetSnapshotAtUnixMs(),
 			SuiteId:          localKey.SuiteID,
 			SignerKeyId:      localKey.KeyID,
@@ -626,11 +688,16 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 		if mErr != nil {
 			return mErr
 		}
+		snapCT, snapNonce, encErr := st.EncryptConversationBaseSnapshot(groupID, b)
+		if encErr != nil {
+			return encErr
+		}
 		return q.UpdateGroupBaseSnapshot(t.Context(), sqlcgen.UpdateGroupBaseSnapshotParams{
-			BaseSnapshot:     b,
-			BaseSnapshotHash: seededAdminSnapHash,
-			UpdatedAt:        compactedSnap.GetSnapshotAtUnixMs(),
-			ID:               conv.ID,
+			BaseSnapshotCiphertext: snapCT,
+			BaseSnapshotNonce:      snapNonce,
+			BaseSnapshotHash:       seededAdminSnapHash,
+			UpdatedAt:              compactedSnap.GetSnapshotAtUnixMs(),
+			ID:                     conv.ID,
 		})
 	})
 	if err != nil {
@@ -639,7 +706,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 
 	descSnap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
-		GroupName:        "Descendant",
+		EncryptedName:    testEncNameInt("Descendant"),
 		SnapshotAtUnixMs: nowMs + 300,
 		SuiteId:          adminKey.SuiteID,
 		SignerKeyId:      adminKey.KeyID,
@@ -670,7 +737,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		snapWithMember, sErr := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 			GroupId:          groupID,
-			GroupName:        "Descendant",
+			EncryptedName:    testEncNameInt("Descendant"),
 			SnapshotAtUnixMs: nowMs + 310,
 			SuiteId:          localKey.SuiteID,
 			SignerKeyId:      localKey.KeyID,
@@ -688,11 +755,16 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 		if mErr != nil {
 			return mErr
 		}
+		snapCT, snapNonce, encErr := st.EncryptConversationBaseSnapshot(groupID, b)
+		if encErr != nil {
+			return encErr
+		}
 		return q.UpdateGroupBaseSnapshot(t.Context(), sqlcgen.UpdateGroupBaseSnapshotParams{
-			BaseSnapshot:     b,
-			BaseSnapshotHash: snapWithMember.GetSnapshotHash(),
-			UpdatedAt:        nowMs + 310,
-			ID:               conv.ID,
+			BaseSnapshotCiphertext: snapCT,
+			BaseSnapshotNonce:      snapNonce,
+			BaseSnapshotHash:       snapWithMember.GetSnapshotHash(),
+			UpdatedAt:              nowMs + 310,
+			ID:                     conv.ID,
 		})
 	})
 	if err != nil {
@@ -704,7 +776,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	}
 	rogueMemberSnap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
-		GroupName:        "Hijacked",
+		EncryptedName:    testEncNameInt("Hijacked"),
 		SnapshotAtUnixMs: nowMs + 320,
 		SuiteId:          memberKey.SuiteID,
 		SignerKeyId:      memberKey.KeyID,
@@ -734,7 +806,7 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	outsiderPeer, outsiderKey, outsiderPriv := seedGroupMemberWithKey(t, st, conv.ID, "https://outsider.example.com", "Outsider", RoleMember, nowMs)
 	outsiderSnap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
-		GroupName:        "Outsider Hijack",
+		EncryptedName:    testEncNameInt("Outsider Hijack"),
 		SnapshotAtUnixMs: nowMs + 330,
 		SuiteId:          outsiderKey.SuiteID,
 		SignerKeyId:      outsiderKey.KeyID,
@@ -772,12 +844,12 @@ func TestSnapshotFreshnessDescendantChainingAnd200EventCompaction(t *testing.T) 
 	if err != nil {
 		t.Fatalf("SignGroupEvent(remove admin): %v", err)
 	}
-	if insErr := insertGroupEventFromReqTx(t.Context(), st.Writer(), removeAdminEv, nowMs+340); insErr != nil {
-		t.Fatalf("insertGroupEventFromReqTx(remove admin): %v", insErr)
+	if insErr := svc.insertGroupEventFromReqTx(t.Context(), st.Writer(), removeAdminEv, nowMs+340); insErr != nil {
+		t.Fatalf("svc.insertGroupEventFromReqTx(remove admin): %v", insErr)
 	}
 	removedAdminSnap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
-		GroupName:        "Removed Admin Hijack",
+		EncryptedName:    testEncNameInt("Removed Admin Hijack"),
 		SnapshotAtUnixMs: nowMs + 350,
 		SuiteId:          adminKey.SuiteID,
 		SignerKeyId:      adminKey.KeyID,
@@ -808,7 +880,7 @@ func TestNextLocalEventTimestampMonotonicAfterCompaction(t *testing.T) {
 	svc, st, localKey := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
 
 	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name: "Monotonic",
+		EncryptedName: testEncNameInt("Monotonic"),
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -828,13 +900,13 @@ func TestNextLocalEventTimestampMonotonicAfterCompaction(t *testing.T) {
 				GroupId:         groupID,
 				EventType:       EventGroupRenamed,
 				ActorKeyId:      localKey.KeyID,
-				GroupName:       fmt.Sprintf("M %03d", i),
+				EncryptedName:   testEncNameInt(fmt.Sprintf("M %03d", i)),
 				TimestampUnixMs: nowMs + int64(i+1),
 			})
 			if signErr != nil {
 				return signErr
 			}
-			if insErr := insertGroupEventFromReqTx(t.Context(), q, evReq, nowMs+int64(i+1)); insErr != nil {
+			if insErr := svc.insertGroupEventFromReqTx(t.Context(), q, evReq, nowMs+int64(i+1)); insErr != nil {
 				return insErr
 			}
 		}
@@ -858,12 +930,219 @@ func TestNextLocalEventTimestampMonotonicAfterCompaction(t *testing.T) {
 		{"equal to snapshot", snapAt, snapAt + 1},
 		{"after snapshot", snapAt + 10, snapAt + 10},
 	} {
-		ts, tsErr := nextLocalEventTimestampTx(t.Context(), st.Reader(), compactedConv, localKey.KeyID, tc.nowMs)
+		ts, tsErr := nextLocalEventTimestampTx(t.Context(), st, st.Reader(), compactedConv, localKey.KeyID, tc.nowMs)
 		if tsErr != nil {
 			t.Fatalf("%s: nextLocalEventTimestampTx error: %v", tc.name, tsErr)
 		}
 		if ts != tc.want {
 			t.Fatalf("%s: nextLocalEventTimestampTx = %d, want %d", tc.name, ts, tc.want)
 		}
+	}
+}
+
+func TestVerifyMemberJoinedProofRejectsExpiredKeysAndExcessTTL(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC)
+	nowMs := now.UnixMilli()
+	svc, st, localK1 := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
+
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
+		EncryptedName: testEncNameInt("KeyExpiry"),
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	groupID := createResp.GetConversation().GetId()
+	conv, err := st.Reader().GetConversationByPublicID(t.Context(), groupID)
+	if err != nil {
+		t.Fatalf("GetConversationByPublicID: %v", err)
+	}
+
+	_, adminK1, adminK1Priv := seedGroupMemberWithKey(t, st, conv.ID, "https://admin.example.com", "Admin", RoleAdmin, nowMs)
+	graceMs := peercrypto.KeyRotationGracePeriod.Milliseconds()
+	validUntilMs := nowMs + graceMs
+
+	// Retire peer admin K1 with valid_until = nowMs + grace.
+	if err = st.Writer().SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+		ValidUntil: sql.NullInt64{Int64: validUntilMs, Valid: true},
+		KeyID:      adminK1.KeyID,
+	}); err != nil {
+		t.Fatalf("SetPeerKeyValidUntil: %v", err)
+	}
+
+	// Retire local K1 and insert local K2 so local K1 has retired_at = nowMs.
+	suite, err := peercrypto.DefaultRegistry().Get(localK1.SuiteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localK2Pub, localK2Priv, err := suite.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	localK2ID := peercrypto.KeyID(suite.ID(), localK2Pub)
+	localK2PrivCT, localK2PrivNonce, err := st.EncryptServerPrivateKey(localK2ID, localK2Priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if retErr := q.RetireServerKey(t.Context(), sqlcgen.RetireServerKeyParams{
+			RetiredAt: sql.NullInt64{Int64: nowMs, Valid: true},
+			ID:        localK1.ID,
+		}); retErr != nil {
+			return retErr
+		}
+		_, insErr := q.InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
+			SuiteID:              suite.ID(),
+			KeyID:                localK2ID,
+			PublicKey:            localK2Pub,
+			PrivateKeyCiphertext: localK2PrivCT,
+			PrivateKeyNonce:      localK2PrivNonce,
+			IsActive:             1,
+			CreatedAt:            nowMs,
+		})
+		return insErr
+	}); err != nil {
+		t.Fatalf("rotate local key in test: %v", err)
+	}
+	localK2 := store.ServerKey{
+		SuiteID:    suite.ID(),
+		KeyID:      localK2ID,
+		PublicKey:  localK2Pub,
+		PrivateKey: localK2Priv,
+	}
+
+	makeJoinReq := func(inviterSuite, inviterKeyID string, inviterPriv []byte, issuedAt, expiresAt int64) *wicketv1.DeliverGroupEventRequest {
+		t.Helper()
+		inviteePub, _, genErr := suite.GenerateKey()
+		if genErr != nil {
+			t.Fatal(genErr)
+		}
+		inviteeKeyID := peercrypto.KeyID(suite.ID(), inviteePub)
+		proof, signErr := peercrypto.SignGroupInviteProof(peercrypto.DefaultRegistry(), &wicketv1.GroupInviteProof{
+			InviteId:        uuid.NewV7().String(),
+			GroupId:         groupID,
+			InviterKeyId:    inviterKeyID,
+			InviteeKeyId:    inviteeKeyID,
+			InviteeBaseUrl:  "https://joiner.example.com",
+			SuiteId:         inviterSuite,
+			IssuedAtUnixMs:  issuedAt,
+			ExpiresAtUnixMs: expiresAt,
+		}, inviterPriv)
+		if signErr != nil {
+			t.Fatalf("SignGroupInviteProof: %v", signErr)
+		}
+		return &wicketv1.DeliverGroupEventRequest{
+			GroupId:     groupID,
+			EventType:   EventMemberJoined,
+			ActorKeyId:  inviteeKeyID,
+			InviteProof: proof,
+		}
+	}
+
+	// 1. Peer admin K1 inside grace with valid TTL -> accepted.
+	insidePeer := makeJoinReq(adminK1.SuiteID, adminK1.KeyID, adminK1Priv, nowMs, nowMs+DefaultInviteTTL.Milliseconds())
+	if err = svc.verifyMemberJoinedProof(t.Context(), conv, localK2, insidePeer, nowMs); err != nil {
+		t.Fatalf("peer K1 inside grace rejected: %v", err)
+	}
+
+	// 2. Peer admin K1 after grace ends -> rejected with PermissionDenied.
+	afterGraceMs := validUntilMs + 1
+	afterPeer := makeJoinReq(adminK1.SuiteID, adminK1.KeyID, adminK1Priv, afterGraceMs, afterGraceMs+time.Hour.Milliseconds())
+	if err = svc.verifyMemberJoinedProof(t.Context(), conv, localK2, afterPeer, afterGraceMs); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("peer K1 after grace = %v, want PermissionDenied", err)
+	}
+
+	// 3. Peer admin K1 with issued_at > valid_until (even while check nowMs <= validUntilMs) -> rejected.
+	issuedAfterExpiry := makeJoinReq(adminK1.SuiteID, adminK1.KeyID, adminK1Priv, validUntilMs+1, validUntilMs+time.Hour.Milliseconds())
+	if err = svc.verifyMemberJoinedProof(t.Context(), conv, localK2, issuedAfterExpiry, validUntilMs); err == nil {
+		t.Fatal("expected proof issued after peer K1 valid_until to be rejected")
+	}
+
+	// 4. Local retired K1 inside grace -> accepted; after grace -> rejected.
+	insideLocal := makeJoinReq(localK1.SuiteID, localK1.KeyID, localK1.PrivateKey, nowMs, nowMs+time.Hour.Milliseconds())
+	if err = svc.verifyMemberJoinedProof(t.Context(), conv, localK2, insideLocal, nowMs); err != nil {
+		t.Fatalf("local K1 inside grace rejected: %v", err)
+	}
+	afterLocal := makeJoinReq(localK1.SuiteID, localK1.KeyID, localK1.PrivateKey, afterGraceMs, afterGraceMs+time.Hour.Milliseconds())
+	if err = svc.verifyMemberJoinedProof(t.Context(), conv, localK2, afterLocal, afterGraceMs); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("local K1 after grace = %v, want PermissionDenied", err)
+	}
+
+	// 5. Proof lifetime exceeding DefaultInviteTTL -> rejected with InvalidArgument.
+	excessTTL := makeJoinReq(localK2.SuiteID, localK2.KeyID, localK2.PrivateKey, nowMs, nowMs+DefaultInviteTTL.Milliseconds()+1)
+	if err = svc.verifyMemberJoinedProof(t.Context(), conv, localK2, excessTTL, nowMs); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("excess TTL proof = %v, want InvalidArgument", err)
+	}
+}
+
+func TestPruneControlOutboxRemovesQueuedSKDistributions(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 20, 17, 0, 0, 0, time.UTC)
+	nowMs := now.UnixMilli()
+	_, st, _ := newWhiteboxGroupService(t, "https://owner.example.com", func() time.Time { return now })
+
+	createResp := uuid.NewV7().String()
+	otherGroupID := uuid.NewV7().String()
+	conv, err := st.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+		PublicID:  createResp,
+		OwnRole:   RoleOwner,
+		CreatedAt: nowMs,
+		UpdatedAt: nowMs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerRow, _, _ := seedGroupMemberWithKey(t, st, conv.ID, "https://member.example.com", "Member", RoleMember, nowMs)
+
+	enqueue := func(groupID, distID string) {
+		t.Helper()
+		payload, mErr := proto.Marshal(&wicketv1.DeliverSenderKeyDistributionRequest{
+			GroupId:        groupID,
+			DistributionId: distID,
+			SentAtUnixMs:   nowMs,
+		})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		enc, encErr := controloutbox.EncryptPayload(st, controloutbox.RPCTypeDeliverSenderKeyDistribution, peerRow.ID, distID, payload)
+		if encErr != nil {
+			t.Fatal(encErr)
+		}
+		if txErr := st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+			_, eErr := controloutbox.EnqueueEncryptedTx(
+				t.Context(),
+				q,
+				controloutbox.RPCTypeDeliverSenderKeyDistribution,
+				peerRow.ID,
+				distID,
+				enc,
+				nowMs,
+				controloutbox.DefaultMaxRetryWindow,
+			)
+			return eErr
+		}); txErr != nil {
+			t.Fatal(txErr)
+		}
+	}
+
+	targetDist := uuid.NewV7().String()
+	otherDist := uuid.NewV7().String()
+	enqueue(createResp, targetDist)
+	enqueue(otherGroupID, otherDist)
+
+	if err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		return pruneControlOutboxForGroupPeerTx(t.Context(), st, q, createResp, peerRow.ID)
+	}); err != nil {
+		t.Fatalf("pruneControlOutboxForGroupPeerTx: %v", err)
+	}
+
+	rows, err := st.Reader().ListControlOutboxByPeerID(t.Context(), peerRow.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].DedupeKey != otherDist {
+		t.Fatalf("remaining control_outbox rows = %+v, want only %s", rows, otherDist)
 	}
 }

@@ -2,16 +2,21 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
   FinishAddPasskeyResponseSchema,
   GetProfileResponseSchema,
   ListPasskeysResponseSchema,
   PasskeySchema,
+  RotateServerKeyResponseSchema,
 } from "../gen/wicket/v1/client_pb";
 import { THEME_STORAGE_KEY } from "../lib/theme";
-import { createMockClients, renderApp } from "../test/mockClients";
+import {
+  createMockClients,
+  createUnlockedTestE2EE,
+  renderApp,
+} from "../test/mockClients";
 
 function createMemoryStorage(): Storage {
   const store = new Map<string, string>();
@@ -453,5 +458,347 @@ describe("SettingsPage", () => {
 
     const term = await screen.findByText("Server version");
     expect(term.nextElementSibling).toHaveTextContent("-");
+  });
+
+  it("rotates the server key with confirmation and passkey step-up retry", async () => {
+    const user = userEvent.setup();
+    const { clients, auth, client, webauthn } = createMockClients();
+
+    client.getProfile
+      .mockResolvedValueOnce(
+        create(GetProfileResponseSchema, {
+          displayName: "Alice",
+          publicUrl: "https://alice.example.com",
+          keyId: "key-fp-1",
+        }),
+      )
+      .mockResolvedValue(
+        create(GetProfileResponseSchema, {
+          displayName: "Alice",
+          publicUrl: "https://alice.example.com",
+          keyId: "key-fp-2",
+        }),
+      );
+    client.rotateServerKey
+      .mockRejectedValueOnce(
+        new ConnectError("step-up required", Code.PermissionDenied),
+      )
+      .mockResolvedValueOnce(
+        create(RotateServerKeyResponseSchema, {
+          keyId: "key-fp-2",
+          rotatedAtUnixMs: 1700000500000n,
+          notifiedPeerCount: 3,
+        }),
+      );
+
+    renderApp(clients, "/settings");
+
+    await screen.findByText("key-fp-1");
+
+    // Cancel confirmation first: moves focus to Confirm rotation, returns it on Cancel, and must not invoke rotateServerKey.
+    await user.click(screen.getByRole("button", { name: "Rotate server key" }));
+    expect(
+      screen.getByRole("button", { name: "Confirm rotation" }),
+    ).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(client.rotateServerKey).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Rotate server key" }),
+    ).toHaveFocus();
+
+    // Confirm rotation -> step-up required -> passkey re-auth -> retry succeeds.
+    await user.click(screen.getByRole("button", { name: "Rotate server key" }));
+    const confirmRotationBtn = screen.getByRole("button", {
+      name: "Confirm rotation",
+    });
+    expect(confirmRotationBtn).toHaveFocus();
+    await user.click(confirmRotationBtn);
+
+    const confirmStepUpBtn = await screen.findByRole("button", {
+      name: "Confirm with your passkey",
+    });
+    expect(confirmStepUpBtn).toHaveFocus();
+    await user.click(confirmStepUpBtn);
+
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent(
+      "Server key rotated. New key ID: key-fp-2. Notifying 3 peers.",
+    );
+    expect(await screen.findByText("key-fp-2")).toBeInTheDocument();
+    expect(auth.beginLogin).toHaveBeenCalledTimes(1);
+    expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+    expect(auth.finishLogin).toHaveBeenCalledTimes(1);
+    expect(client.rotateServerKey).toHaveBeenCalledTimes(2);
+    expect(client.rotateServerKey).toHaveBeenLastCalledWith({});
+    await waitFor(() => {
+      const rotateBtn = screen.getByRole("button", {
+        name: "Rotate server key",
+      });
+      expect(rotateBtn).toBeEnabled();
+      expect(rotateBtn).toHaveFocus();
+    });
+  });
+
+  it("clears a stale server key step-up prompt when reopening rotation confirmation", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.rotateServerKey
+      .mockRejectedValueOnce(
+        new ConnectError("step-up required", Code.PermissionDenied),
+      )
+      .mockRejectedValueOnce(
+        new ConnectError("rotation failed", Code.Internal),
+      );
+
+    renderApp(clients, "/settings");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Rotate server key" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
+    expect(
+      await screen.findByRole("button", { name: "Confirm with your passkey" }),
+    ).toBeInTheDocument();
+
+    // Reopen confirmation without completing step-up: stale prompt must clear.
+    await user.click(screen.getByRole("button", { name: "Rotate server key" }));
+    expect(
+      screen.queryByRole("button", { name: "Confirm with your passkey" }),
+    ).not.toBeInTheDocument();
+    const confirmRotationBtn = screen.getByRole("button", {
+      name: "Confirm rotation",
+    });
+    expect(confirmRotationBtn).toHaveFocus();
+
+    await user.click(confirmRotationBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Rotation failed",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Confirm with your passkey" }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      const rotateBtn = screen.getByRole("button", {
+        name: "Rotate server key",
+      });
+      expect(rotateBtn).toBeEnabled();
+      expect(rotateBtn).toHaveFocus();
+    });
+  });
+
+  it("shows singular peer wording and error states when rotating the server key", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.rotateServerKey
+      .mockRejectedValueOnce(
+        new ConnectError("rotation temporarily unavailable", Code.Internal),
+      )
+      .mockResolvedValueOnce(
+        create(RotateServerKeyResponseSchema, {
+          keyId: "key-fp-single",
+          rotatedAtUnixMs: 1700000600000n,
+          notifiedPeerCount: 1,
+        }),
+      );
+
+    renderApp(clients, "/settings");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Rotate server key" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Rotation temporarily unavailable",
+    );
+    await waitFor(() => {
+      const rotateBtn = screen.getByRole("button", {
+        name: "Rotate server key",
+      });
+      expect(rotateBtn).toBeEnabled();
+      expect(rotateBtn).toHaveFocus();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Rotate server key" }));
+    await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
+
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent(
+      "Server key rotated. New key ID: key-fp-single. Notifying 1 peer.",
+    );
+    await waitFor(() => {
+      const rotateBtn = screen.getByRole("button", {
+        name: "Rotate server key",
+      });
+      expect(rotateBtn).toBeEnabled();
+      expect(rotateBtn).toHaveFocus();
+    });
+  });
+
+  it("refreshes e2ee localSigningKeyId and calls handleLocalServerKeyRotated on server key rotation", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+    const spy = vi.spyOn(e2ee.manager, "handleLocalServerKeyRotated");
+    client.rotateServerKey.mockResolvedValueOnce(
+      create(RotateServerKeyResponseSchema, {
+        keyId: "key-fp-rotated-9",
+        rotatedAtUnixMs: 1700000700000n,
+        notifiedPeerCount: 2,
+      }),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Rotate server key" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
+
+    await waitFor(() => {
+      expect(spy).toHaveBeenCalledWith("key-fp-rotated-9");
+    });
+    expect(e2ee.manager.getLocalSigningKeyId()).toBe("key-fp-rotated-9");
+  });
+
+  it("N1: still calls auth.logout when e2ee.signOut throws and warns the user", async () => {
+    const user = userEvent.setup();
+    const { clients, auth } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+    vi.spyOn(e2ee.manager, "signOut").mockRejectedValueOnce(
+      new Error("IndexedDB wipe failed"),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(auth.logout).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not clear local encryption keys/i,
+    );
+  });
+
+  it("asks for a passkey step-up and retries enabling PRF fast-unlock", async () => {
+    const user = userEvent.setup();
+    const { clients, client, auth, webauthn } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    webauthn.startAuthentication.mockImplementation(async () => ({
+      id: "cred-prf-1",
+      rawId: "AQIDBA",
+      type: "public-key",
+      response: {
+        clientDataJSON: "BQ",
+        authenticatorData: "Bg",
+        signature: "Bw",
+      },
+      clientExtensionResults: {
+        prf: {
+          results: {
+            first: new Uint8Array(32).fill(0x42).buffer,
+          },
+        },
+      } as AuthenticationExtensionsClientOutputs,
+    }));
+
+    client.putKeyVault.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Enable passkey fast-unlock" }),
+    );
+
+    expect(
+      await screen.findByText("This action needs a recent passkey sign-in."),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Confirm with your passkey" }),
+    );
+
+    expect(
+      await screen.findByText("Passkey fast-unlock enabled for this device."),
+    ).toBeInTheDocument();
+    expect(auth.finishLogin).toHaveBeenCalledTimes(1);
+    expect(client.putKeyVault).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops late-resolving camera tracks when QR scan is cancelled or unmounted while getUserMedia is pending", async () => {
+    const user = userEvent.setup();
+    const stopTrack = vi.fn();
+    let resolveStream!: (stream: {
+      getTracks: () => Array<{ stop: () => void }>;
+    }) => void;
+    const origMediaDevices = navigator.mediaDevices;
+    const origBarcodeDetector = (
+      globalThis as unknown as { BarcodeDetector?: unknown }
+    ).BarcodeDetector;
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(
+          () =>
+            new Promise((resolve) => {
+              resolveStream = resolve;
+            }),
+        ),
+      },
+    });
+    (globalThis as unknown as { BarcodeDetector?: unknown }).BarcodeDetector =
+      class {
+        async detect() {
+          return [];
+        }
+      };
+
+    try {
+      const { clients } = createMockClients();
+      const e2ee = await createUnlockedTestE2EE(clients.client);
+      const { unmount } = renderApp(
+        clients,
+        "/settings",
+        undefined,
+        e2ee.options,
+      );
+
+      await user.click(
+        await screen.findByRole("button", { name: "Pair another device" }),
+      );
+      await user.click(await screen.findByRole("button", { name: "Scan QR" }));
+      await user.click(
+        await screen.findByRole("button", { name: "Stop camera" }),
+      );
+
+      resolveStream({ getTracks: () => [{ stop: stopTrack }] });
+      await waitFor(() => {
+        expect(stopTrack).toHaveBeenCalledTimes(1);
+      });
+
+      // Also verify unmount while getUserMedia is still pending stops late tracks.
+      const stopTrackUnmount = vi.fn();
+      await user.click(await screen.findByRole("button", { name: "Scan QR" }));
+      unmount();
+      resolveStream({ getTracks: () => [{ stop: stopTrackUnmount }] });
+      await waitFor(() => {
+        expect(stopTrackUnmount).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: origMediaDevices,
+      });
+      (globalThis as unknown as { BarcodeDetector?: unknown }).BarcodeDetector =
+        origBarcodeDetector;
+    }
   });
 });

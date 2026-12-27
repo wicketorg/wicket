@@ -2,6 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import {
+  useDecryptedGroupNames,
+  useDecryptedInviteNames,
+} from "../lib/e2ee/hooks";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
 import {
   extractVerifiedHost,
@@ -13,6 +18,7 @@ import { ChevronDownIcon } from "./Icons";
 
 export function PendingRequestsSection() {
   const { client } = useWicketClients();
+  const e2ee = useE2EE();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
@@ -34,9 +40,36 @@ export function PendingRequestsSection() {
     queryFn: () => client.listContacts({}),
   });
 
+  const conversationsQuery = useQuery({
+    queryKey: queryKeys.conversations,
+    queryFn: () => client.listConversations({}),
+  });
+
   const respondInviteMutation = useMutation({
-    mutationFn: (vars: { inviteId: string; accept: boolean }) =>
-      client.respondGroupInvite(vars),
+    mutationFn: async (vars: { inviteId: string; accept: boolean }) => {
+      if (vars.accept) {
+        if (e2ee.status !== "unlocked") {
+          throw new Error(
+            "Unlock your encryption keys before accepting this invite.",
+          );
+        }
+        const inv = (groupInvitesQuery.data?.invites ?? []).find(
+          (item) => item.inviteId === vars.inviteId,
+        );
+        if (inv) {
+          const decrypted = await e2ee.manager.decryptGroupInviteMetadata(
+            inv,
+            contactsQuery.data?.contacts ?? [],
+          );
+          if (decrypted === null) {
+            throw new Error(
+              "Could not decrypt this group invite. Try again before accepting.",
+            );
+          }
+        }
+      }
+      return client.respondGroupInvite(vars);
+    },
     onSuccess: (resp, vars) => {
       setActionError(null);
       void queryClient.invalidateQueries({ queryKey: queryKeys.groupInvites });
@@ -96,6 +129,13 @@ export function PendingRequestsSection() {
   });
 
   const contacts = contactsQuery.data?.contacts ?? [];
+  const conversations = conversationsQuery.data?.conversations ?? [];
+  const decryptedGroupNames = useDecryptedGroupNames(conversations);
+  const allGroupInvites = groupInvitesQuery.data?.invites ?? [];
+  const decryptedInviteNames = useDecryptedInviteNames(
+    allGroupInvites,
+    contacts,
+  );
   const contactByPeerId = new Map<string, (typeof contacts)[number]>();
   const contactByKeyId = new Map<string, (typeof contacts)[number]>();
   const contactByBaseUrl = new Map<string, (typeof contacts)[number]>();
@@ -227,6 +267,8 @@ export function PendingRequestsSection() {
                   respondInviteMutation.isPending &&
                   respondInviteMutation.variables?.inviteId === inv.inviteId;
 
+                const decryptedInviteGroupName =
+                  decryptedInviteNames.get(inv.inviteId) || "Untitled group";
                 return (
                   <li
                     key={inv.inviteId}
@@ -234,13 +276,13 @@ export function PendingRequestsSection() {
                   >
                     <div className="flex items-start gap-2.5">
                       <Avatar
-                        name={inv.groupName || "Group"}
+                        name={decryptedInviteGroupName}
                         shape="group"
                         size="sm"
                       />
                       <div className="min-w-0 flex-1">
                         <p className="truncate font-semibold text-wk-text">
-                          <bdi>{inv.groupName || "Untitled group"}</bdi>
+                          <bdi>{decryptedInviteGroupName}</bdi>
                         </p>
                         <p className="mt-0.5 text-xs text-wk-muted">
                           Invited by{" "}
@@ -330,12 +372,17 @@ export function PendingRequestsSection() {
                     <div className="mt-2.5 flex items-center gap-2">
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={isBusy || e2ee.status !== "unlocked"}
                         onClick={() =>
                           respondInviteMutation.mutate({
                             inviteId: inv.inviteId,
                             accept: true,
                           })
+                        }
+                        title={
+                          e2ee.status !== "unlocked"
+                            ? "Unlock your encryption keys to accept this invite."
+                            : undefined
                         }
                         className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-wk-own px-3 py-1.5 text-xs font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side disabled:opacity-50"
                       >
@@ -358,6 +405,11 @@ export function PendingRequestsSection() {
                         Decline
                       </button>
                     </div>
+                    {e2ee.status !== "unlocked" ? (
+                      <p className="mt-1.5 text-[11px] text-wk-muted">
+                        Unlock encryption keys to accept.
+                      </p>
+                    ) : null}
                   </li>
                 );
               })}
@@ -368,7 +420,9 @@ export function PendingRequestsSection() {
             <ul className="space-y-2" aria-label="Direct message requests">
               {incomingDMRequests.map((req) => {
                 const peerHost = extractVerifiedHost(req.peerBaseUrl);
-                const sharedGroupList = req.sharedGroupNames.filter(Boolean);
+                const sharedGroupList = req.sharedGroupIds
+                  .map((id) => decryptedGroupNames.get(id) ?? "")
+                  .filter(Boolean);
                 const sharedGroupsLabel =
                   sharedGroupList.length === 1
                     ? "Shared group:"
@@ -460,7 +514,9 @@ export function PendingRequestsSection() {
             >
               {outgoingDMRequests.map((req) => {
                 const peerHost = extractVerifiedHost(req.peerBaseUrl);
-                const sharedGroupList = req.sharedGroupNames.filter(Boolean);
+                const sharedGroupList = req.sharedGroupIds
+                  .map((id) => decryptedGroupNames.get(id) ?? "")
+                  .filter(Boolean);
                 const sharedGroupsLabel =
                   sharedGroupList.length === 1
                     ? "Shared group:"

@@ -54,7 +54,8 @@ func newChallengeStore(ttl time.Duration, now func() time.Time) *challengeStore 
 
 // put stores entry under the client key of ctx and returns its challenge ID.
 // A client key with maxPendingChallengesPerClient entries loses its oldest one.
-// A full store refuses the entry with Connect resource_exhausted.
+// A full store evicts the globally oldest entry so unauthenticated callers
+// cannot lock the owner out of sign-in.
 // Calls without a client key (only tests that call services directly) share the key "".
 func (c *challengeStore) put(ctx context.Context, entry challengeEntry) (string, error) {
 	id, err := randomBase64URL(24)
@@ -72,7 +73,7 @@ func (c *challengeStore) put(ctx context.Context, entry challengeEntry) (string,
 	c.pruneLocked(now)
 	c.evictClientOldestLocked(entry.clientKey)
 	if len(c.entries) >= maxPendingChallenges {
-		return "", connect.NewError(connect.CodeResourceExhausted, "too many pending passkey requests; wait a few minutes and try again")
+		c.evictGlobalOldestLocked()
 	}
 	c.entries[id] = entry
 	return id, nil
@@ -127,6 +128,22 @@ func (c *challengeStore) evictClientOldestLocked(clientKey string) {
 		count++
 	}
 	if count >= maxPendingChallengesPerClient {
+		delete(c.entries, oldestID)
+	}
+}
+
+func (c *challengeStore) evictGlobalOldestLocked() {
+	var oldestID string
+	var oldestExp time.Time
+	first := true
+	for id, entry := range c.entries {
+		if first || entry.expiresAt.Before(oldestExp) {
+			oldestID = id
+			oldestExp = entry.expiresAt
+			first = false
+		}
+	}
+	if !first {
 		delete(c.entries, oldestID)
 	}
 }

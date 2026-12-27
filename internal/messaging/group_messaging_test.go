@@ -17,18 +17,18 @@ import (
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
-func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole string, leftAt sql.NullInt64, peerIDs []int64, nowMs int64) sqlcgen.Conversation {
+func seedGroupConversation(t *testing.T, node *testNode, groupID, ownRole string, leftAt sql.NullInt64, peerIDs []int64, nowMs int64) sqlcgen.Conversation {
 	t.Helper()
 	var created sqlcgen.Conversation
 	if err := node.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		conv, err := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-			PublicID:     groupID,
-			Name:         name,
-			OwnRole:      ownRole,
-			BaseSnapshot: nil,
-			LeftAt:       leftAt,
-			CreatedAt:    nowMs,
-			UpdatedAt:    nowMs,
+			PublicID:               groupID,
+			OwnRole:                ownRole,
+			BaseSnapshotCiphertext: nil,
+			BaseSnapshotNonce:      nil,
+			LeftAt:                 leftAt,
+			CreatedAt:              nowMs,
+			UpdatedAt:              nowMs,
 		})
 		if err != nil {
 			return err
@@ -53,15 +53,26 @@ func seedGroupConversation(t *testing.T, node *testNode, groupID, name, ownRole 
 
 func insertVerifiedGroupPeer(t *testing.T, host, remote *testNode, nowMs int64) sqlcgen.Peer {
 	t.Helper()
+	urlCT, urlNonce, urlIdx, err := host.store.EncryptPeerBaseURL(remote.server.URL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := host.store.EncryptPeerDisplayName(urlIdx, remote.name)
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	var peerRow sqlcgen.Peer
 	if err := host.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		p, err := q.InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
-			PublicID:        "peer-" + remote.name,
-			BaseUrl:         remote.server.URL,
-			DisplayName:     remote.name,
-			SupportedSuites: remote.key.SuiteID,
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              "peer-" + remote.name,
+			BaseUrlCiphertext:     urlCT,
+			BaseUrlNonce:          urlNonce,
+			BaseUrlBlindIndex:     urlIdx,
+			DisplayNameCiphertext: nameCT,
+			DisplayNameNonce:      nameNonce,
+			SupportedSuites:       remote.key.SuiteID,
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if err != nil {
 			return err
@@ -85,13 +96,24 @@ func insertVerifiedGroupPeer(t *testing.T, host, remote *testNode, nowMs int64) 
 
 func insertPendingPeer(t *testing.T, host, remote *testNode, convID int64, expectedKeyID string, nowMs int64) {
 	t.Helper()
+	urlCT, urlNonce, urlIdx, err := host.store.EncryptPendingPeerBaseURL(convID, expectedKeyID, remote.server.URL)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := host.store.EncryptPendingPeerDisplayName(convID, expectedKeyID, remote.name)
+	if err != nil {
+		t.Fatalf("EncryptPendingPeerDisplayName: %v", err)
+	}
 	if _, err := host.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: convID,
-		ExpectedKeyID:  expectedKeyID,
-		BaseUrl:        remote.server.URL,
-		DisplayName:    remote.name,
-		NextAttemptAt:  nowMs,
-		CreatedAt:      nowMs,
+		ConversationID:        convID,
+		ExpectedKeyID:         expectedKeyID,
+		BaseUrlCiphertext:     urlCT,
+		BaseUrlNonce:          urlNonce,
+		BaseUrlBlindIndex:     urlIdx,
+		DisplayNameCiphertext: nameCT,
+		DisplayNameNonce:      nameNonce,
+		NextAttemptAt:         nowMs,
+		CreatedAt:             nowMs,
 	}); err != nil {
 		t.Fatalf("insertPendingPeer(%s->%s): %v", host.name, remote.name, err)
 	}
@@ -108,7 +130,7 @@ func listStoredEvents(t *testing.T, node *testNode) []*wicketv1.SubscribeEventsR
 	}
 	out := make([]*wicketv1.SubscribeEventsResponse, 0, len(rows))
 	for _, r := range rows {
-		ev, decErr := events.Decode(r.ID, r.Payload)
+		ev, decErr := events.DecodeRow(node.store, r)
 		if decErr != nil {
 			t.Fatalf("Decode event %d: %v", r.ID, decErr)
 		}
@@ -140,9 +162,9 @@ func TestGroupMessageFanoutPartialFailureRetryWhilePendingAndDeliveries(t *testi
 	aliceOnCarol := insertVerifiedGroupPeer(t, carol, alice, nowMs)
 	bobOnCarol := insertVerifiedGroupPeer(t, carol, bob, nowMs)
 
-	seedGroupConversation(t, alice, groupID, "Core Team", "admin", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
-	seedGroupConversation(t, bob, groupID, "Core Team", "member", sql.NullInt64{}, []int64{aliceOnBob.ID, carolOnBob.ID}, nowMs)
-	seedGroupConversation(t, carol, groupID, "Core Team", "member", sql.NullInt64{}, []int64{aliceOnCarol.ID, bobOnCarol.ID}, nowMs)
+	seedGroupConversation(t, alice, groupID, "admin", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
+	seedGroupConversation(t, bob, groupID, "member", sql.NullInt64{}, []int64{aliceOnBob.ID, carolOnBob.ID}, nowMs)
+	seedGroupConversation(t, carol, groupID, "member", sql.NullInt64{}, []int64{aliceOnCarol.ID, bobOnCarol.ID}, nowMs)
 
 	// Hold Bob's delivery in-flight (so Bob stays pending) while Carol permanently fails with CodeUnimplemented.
 	bobReached := make(chan struct{})
@@ -171,7 +193,7 @@ func TestGroupMessageFanoutPartialFailureRetryWhilePendingAndDeliveries(t *testi
 
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "hello everyone",
+		TransitPayload: testGroupPayload("hello everyone"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage(group): %v", err)
@@ -314,7 +336,7 @@ func TestGroupMessageFanoutPartialFailureRetryWhilePendingAndDeliveries(t *testi
 			t.Fatalf("%s len(messages) = %d, want 1", recipient.name, len(msgsResp.GetMessages()))
 		}
 		m := msgsResp.GetMessages()[0]
-		if m.GetBody() != "hello everyone" ||
+		if m.GetTransitPayload().GetCipherSuite() != peercrypto.CipherSuiteSenderKey ||
 			m.GetSenderDisplayName() != "Alice" ||
 			m.GetSenderBaseUrl() != alice.server.URL ||
 			m.GetSenderPeerId() == "" ||
@@ -350,16 +372,16 @@ func TestGroupMessageGuardsAndIdempotency(t *testing.T) {
 	_ = insertVerifiedGroupPeer(t, bob, outsider, nowMs)
 
 	// Left group on Alice rejects SendMessage with CodeFailedPrecondition.
-	seedGroupConversation(t, alice, "grp-left", "Old Group", "", sql.NullInt64{Int64: nowMs, Valid: true}, []int64{bobOnAlice.ID}, nowMs)
+	seedGroupConversation(t, alice, "grp-left", "", sql.NullInt64{Int64: nowMs, Valid: true}, []int64{bobOnAlice.ID}, nowMs)
 	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: "grp-left",
-		Body:           "after leaving",
+		TransitPayload: testGroupPayload("after leaving"),
 	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("SendMessage(left group) code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
 
 	// Active group on Bob with Alice as member, Outsider NOT a member.
-	seedGroupConversation(t, bob, groupID, "Active Group", "member", sql.NullInt64{}, []int64{aliceOnBob.ID}, nowMs)
+	seedGroupConversation(t, bob, groupID, "member", sql.NullInt64{}, []int64{aliceOnBob.ID}, nowMs)
 
 	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
 	signGroupMsg := func(sender *testNode, gID, mID, body string) *wicketv1.SignedEnvelope {
@@ -375,8 +397,7 @@ func TestGroupMessageGuardsAndIdempotency(t *testing.T) {
 			&wicketv1.DeliverGroupMessageRequest{
 				GroupId:      gID,
 				MessageId:    mID,
-				ContentType:  "text/plain",
-				Body:         body,
+				Payload:      testGroupPayload(body),
 				SentAtUnixMs: nowMs,
 			},
 		)
@@ -415,7 +436,7 @@ func TestGroupMessageGuardsAndIdempotency(t *testing.T) {
 	}
 
 	// Left group on Bob rejects DeliverGroupMessage with CodeFailedPrecondition.
-	seedGroupConversation(t, bob, "grp-bob-left", "Left Group", "", sql.NullInt64{Int64: nowMs, Valid: true}, []int64{aliceOnBob.ID}, nowMs)
+	seedGroupConversation(t, bob, "grp-bob-left", "", sql.NullInt64{Int64: nowMs, Valid: true}, []int64{aliceOnBob.ID}, nowMs)
 	if _, err := bob.msgSvc.DeliverGroupMessage(t.Context(), signGroupMsg(alice, "grp-bob-left", "m-left", "hi")); connect.CodeOf(err) != connect.CodeFailedPrecondition {
 		t.Fatalf("DeliverGroupMessage(left group) code = %v, want CodeFailedPrecondition", connect.CodeOf(err))
 	}
@@ -438,8 +459,8 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 
 	// On Alice: Bob is in group_pending_peers with the right expected_key_id;
 	// Carol is in group_pending_peers with a WRONG expected_key_id (must be deleted permanently!).
-	aliceConv := seedGroupConversation(t, alice, groupID, "Stage1 Group", "admin", sql.NullInt64{}, nil, nowMs)
-	bobConv := seedGroupConversation(t, bob, groupID, "Stage1 Group", "member", sql.NullInt64{}, nil, nowMs)
+	aliceConv := seedGroupConversation(t, alice, groupID, "admin", sql.NullInt64{}, nil, nowMs)
+	bobConv := seedGroupConversation(t, bob, groupID, "member", sql.NullInt64{}, nil, nowMs)
 	insertPendingPeer(t, alice, bob, aliceConv.ID, bob.key.KeyID, nowMs)
 	insertPendingPeer(t, alice, carol, aliceConv.ID, "wrong-key-id", nowMs)
 
@@ -461,7 +482,7 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 
 	// Wait for Bob to be promoted into peers + conversation_members and Carol to be deleted.
 	waitFor(t, "Bob promoted from group_pending_peers and Carol deleted on key mismatch", func() bool {
-		_, bobErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+		_, bobErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.server.URL))
 		if bobErr != nil {
 			return false
 		}
@@ -471,7 +492,7 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 		})
 		return errors.Is(carolPendErr, sql.ErrNoRows)
 	})
-	if _, carolPeerErr := alice.store.Reader().GetPeerByBaseURL(t.Context(), carol.server.URL); !errors.Is(carolPeerErr, sql.ErrNoRows) {
+	if _, carolPeerErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(carol.server.URL)); !errors.Is(carolPeerErr, sql.ErrNoRows) {
 		t.Fatalf("mismatched Carol should never enter peers table, err=%v", carolPeerErr)
 	}
 
@@ -479,7 +500,7 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "stage 1 hello",
+		TransitPayload: testGroupPayload("stage 1 hello"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage(stage1 group): %v", err)
@@ -503,7 +524,7 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 	})
 
 	// Bob's view of Alice must now be promoted into peers.
-	if _, err = bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.server.URL); err != nil {
+	if _, err = bob.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), bob.store.PeerBaseURLBlindIndex(alice.server.URL)); err != nil {
 		t.Fatalf("Bob's Alice peer after inbound promotion err=%v", err)
 	}
 
@@ -528,7 +549,7 @@ func TestGroupMessageStage1PromotionOutboundAndInbound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Bob ListMessages: %v", err)
 	}
-	if len(bobMsgs.GetMessages()) != 1 || bobMsgs.GetMessages()[0].GetBody() != "stage 1 hello" {
+	if len(bobMsgs.GetMessages()) != 1 || bobMsgs.GetMessages()[0].GetTransitPayload().GetCipherSuite() != peercrypto.CipherSuiteSenderKey {
 		t.Fatalf("unexpected Bob messages: %+v", bobMsgs.GetMessages())
 	}
 }
@@ -545,7 +566,7 @@ func TestConsecutiveFailuresIncrementOnRetryableAndResetOnSuccess(t *testing.T) 
 	bob := newTestNode(t, "Bob", 20531, clock, netw)
 	convID, _ := linkNodes(t, alice, bob)
 
-	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.server.URL))
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL(bob): %v", err)
 	}
@@ -563,7 +584,7 @@ func TestConsecutiveFailuresIncrementOnRetryableAndResetOnSuccess(t *testing.T) 
 
 	if _, err = alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: convID,
-		Body:           "flaky delivery",
+		TransitPayload: testDMPayload("flaky delivery"),
 	}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}

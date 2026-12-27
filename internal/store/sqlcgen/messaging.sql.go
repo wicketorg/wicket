@@ -37,7 +37,7 @@ func (q *Queries) DeleteConversationByID(ctx context.Context, id int64) (int64, 
 }
 
 const getConversationByID = `-- name: GetConversationByID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+SELECT id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 FROM conversations
 WHERE id = ?
 `
@@ -51,17 +51,18 @@ func (q *Queries) GetConversationByID(ctx context.Context, id int64) (Conversati
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Name,
 		&i.OwnRole,
-		&i.BaseSnapshot,
+		&i.BaseSnapshotCiphertext,
+		&i.BaseSnapshotNonce,
 		&i.BaseSnapshotHash,
 		&i.LeftAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
 
 const getConversationByPublicID = `-- name: GetConversationByPublicID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+SELECT id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 FROM conversations
 WHERE public_id = ?
 `
@@ -75,17 +76,18 @@ func (q *Queries) GetConversationByPublicID(ctx context.Context, publicID string
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Name,
 		&i.OwnRole,
-		&i.BaseSnapshot,
+		&i.BaseSnapshotCiphertext,
+		&i.BaseSnapshotNonce,
 		&i.BaseSnapshotHash,
 		&i.LeftAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
 
 const getDMConversationByPeerID = `-- name: GetDMConversationByPeerID :one
-SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.base_snapshot_hash, c.left_at
+SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.own_role, c.base_snapshot_ciphertext, c.base_snapshot_nonce, c.base_snapshot_hash, c.left_at, c.encrypted_name
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'dm' AND cm.peer_id = ?
@@ -101,17 +103,18 @@ func (q *Queries) GetDMConversationByPeerID(ctx context.Context, peerID int64) (
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Name,
 		&i.OwnRole,
-		&i.BaseSnapshot,
+		&i.BaseSnapshotCiphertext,
+		&i.BaseSnapshotNonce,
 		&i.BaseSnapshotHash,
 		&i.LeftAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
 
 const getLatestMessageByConversationID = `-- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -127,20 +130,27 @@ func (q *Queries) GetLatestMessageByConversationID(ctx context.Context, conversa
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
 
 const getMessageByConversationAndPublicID = `-- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -161,20 +171,27 @@ func (q *Queries) GetMessageByConversationAndPublicID(ctx context.Context, arg G
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
 
 const getMessageByID = `-- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE id = ?
 `
@@ -188,20 +205,27 @@ func (q *Queries) GetMessageByID(ctx context.Context, id int64) (Message, error)
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
 
 const getOwnerMessageByPublicID = `-- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing'
 `
@@ -215,20 +239,27 @@ func (q *Queries) GetOwnerMessageByPublicID(ctx context.Context, publicID string
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
 
 const getPeerMessageByPublicID = `-- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?
 `
@@ -247,14 +278,21 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
@@ -262,7 +300,7 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 const insertConversation = `-- name: InsertConversation :one
 INSERT INTO conversations (public_id, kind, created_at, updated_at)
 VALUES (?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 `
 
 type InsertConversationParams struct {
@@ -286,11 +324,12 @@ func (q *Queries) InsertConversation(ctx context.Context, arg InsertConversation
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Name,
 		&i.OwnRole,
-		&i.BaseSnapshot,
+		&i.BaseSnapshotCiphertext,
+		&i.BaseSnapshotNonce,
 		&i.BaseSnapshotHash,
 		&i.LeftAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
@@ -317,28 +356,42 @@ INSERT INTO messages (
     conversation_id,
     sender_peer_id,
     direction,
-    content_type,
-    body,
+    cipher_suite,
+    sender_key_id,
+    transit_header,
+    transit_nonce,
+    transit_ciphertext,
+    vault_nonce,
+    vault_ciphertext,
+    signed_envelope_ciphertext,
+    signed_envelope_nonce,
     status,
     error_message,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 `
 
 type InsertMessageParams struct {
-	PublicID       string
-	ConversationID int64
-	SenderPeerID   sql.NullInt64
-	Direction      string
-	ContentType    string
-	Body           string
-	Status         string
-	ErrorMessage   string
-	CreatedAt      int64
-	UpdatedAt      int64
+	PublicID                 string
+	ConversationID           int64
+	SenderPeerID             sql.NullInt64
+	Direction                string
+	CipherSuite              string
+	SenderKeyID              string
+	TransitHeader            []byte
+	TransitNonce             []byte
+	TransitCiphertext        []byte
+	VaultNonce               []byte
+	VaultCiphertext          []byte
+	SignedEnvelopeCiphertext []byte
+	SignedEnvelopeNonce      []byte
+	Status                   string
+	ErrorMessage             string
+	CreatedAt                int64
+	UpdatedAt                int64
 }
 
 func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (Message, error) {
@@ -347,8 +400,15 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (M
 		arg.ConversationID,
 		arg.SenderPeerID,
 		arg.Direction,
-		arg.ContentType,
-		arg.Body,
+		arg.CipherSuite,
+		arg.SenderKeyID,
+		arg.TransitHeader,
+		arg.TransitNonce,
+		arg.TransitCiphertext,
+		arg.VaultNonce,
+		arg.VaultCiphertext,
+		arg.SignedEnvelopeCiphertext,
+		arg.SignedEnvelopeNonce,
 		arg.Status,
 		arg.ErrorMessage,
 		arg.CreatedAt,
@@ -361,14 +421,21 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (M
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
@@ -379,8 +446,6 @@ INSERT INTO messages (
     conversation_id,
     sender_peer_id,
     direction,
-    content_type,
-    body,
     status,
     error_message,
     created_at,
@@ -388,14 +453,13 @@ INSERT INTO messages (
     is_system,
     system_event_json
 )
-VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+VALUES (?, ?, NULL, 'incoming', 'received', '', ?, ?, 1, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 `
 
 type InsertSystemMessageParams struct {
 	PublicID        string
 	ConversationID  int64
-	Body            string
 	CreatedAt       int64
 	UpdatedAt       int64
 	SystemEventJson string
@@ -405,7 +469,6 @@ func (q *Queries) InsertSystemMessage(ctx context.Context, arg InsertSystemMessa
 	row := q.db.QueryRowContext(ctx, insertSystemMessage,
 		arg.PublicID,
 		arg.ConversationID,
-		arg.Body,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.SystemEventJson,
@@ -417,14 +480,21 @@ func (q *Queries) InsertSystemMessage(ctx context.Context, arg InsertSystemMessa
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
@@ -480,7 +550,7 @@ func (q *Queries) ListConversationMemberPeerIDs(ctx context.Context, conversatio
 }
 
 const listConversations = `-- name: ListConversations :many
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+SELECT id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 FROM conversations
 ORDER BY updated_at DESC, id DESC
 `
@@ -500,11 +570,12 @@ func (q *Queries) ListConversations(ctx context.Context) ([]Conversation, error)
 			&i.Kind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.Name,
 			&i.OwnRole,
-			&i.BaseSnapshot,
+			&i.BaseSnapshotCiphertext,
+			&i.BaseSnapshotNonce,
 			&i.BaseSnapshotHash,
 			&i.LeftAt,
+			&i.EncryptedName,
 		); err != nil {
 			return nil, err
 		}
@@ -524,7 +595,7 @@ SELECT
     c.id,
     c.public_id,
     c.kind,
-    c.name,
+    c.encrypted_name,
     c.own_role,
     c.left_at,
     CAST(CASE
@@ -537,28 +608,57 @@ SELECT
     c.updated_at,
     CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,
     p.public_id AS peer_public_id,
-    p.display_name AS peer_display_name,
-    p.base_url AS peer_base_url,
+    p.display_name_ciphertext AS peer_display_name_ciphertext,
+    p.display_name_nonce AS peer_display_name_nonce,
+    p.base_url_ciphertext AS peer_base_url_ciphertext,
+    p.base_url_nonce AS peer_base_url_nonce,
+    p.base_url_blind_index AS peer_base_url_blind_index,
+    p.encrypted_nickname AS peer_encrypted_nickname,
     p.created_at AS peer_created_at,
     CAST(COALESCE((
         SELECT pk.key_id
         FROM peer_keys pk
         WHERE pk.peer_id = p.id
-        ORDER BY pk.id DESC
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
         LIMIT 1
     ), '') AS TEXT) AS peer_key_id,
+    CAST(COALESCE((
+        SELECT pk.public_key
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), x'') AS BLOB) AS peer_public_key,
+    CAST(COALESCE((
+        SELECT pk.suite_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS peer_suite_id,
+    p.id AS peer_id,
     lm.public_id AS last_message_public_id,
     lm.direction AS last_message_direction,
-    lm.content_type AS last_message_content_type,
-    lm.body AS last_message_body,
+    lm.cipher_suite AS last_message_cipher_suite,
+    lm.sender_key_id AS last_message_sender_key_id,
+    lm.transit_header AS last_message_transit_header,
+    lm.transit_nonce AS last_message_transit_nonce,
+    lm.transit_ciphertext AS last_message_transit_ciphertext,
+    lm.vault_nonce AS last_message_vault_nonce,
+    lm.vault_ciphertext AS last_message_vault_ciphertext,
+    lm.signed_envelope_ciphertext AS last_message_signed_envelope_ciphertext,
+    lm.signed_envelope_nonce AS last_message_signed_envelope_nonce,
     lm.status AS last_message_status,
     lm.error_message AS last_message_error_message,
     lm.created_at AS last_message_created_at,
     CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
     CAST(COALESCE(lm.system_event_json, '') AS TEXT) AS last_message_system_event_json,
     CAST(COALESCE(lsp.public_id, '') AS TEXT) AS last_message_sender_peer_public_id,
-    CAST(COALESCE(lsp.display_name, '') AS TEXT) AS last_message_sender_display_name,
-    CAST(COALESCE(lsp.base_url, '') AS TEXT) AS last_message_sender_base_url,
+    lsp.display_name_ciphertext AS last_message_sender_display_name_ciphertext,
+    lsp.display_name_nonce AS last_message_sender_display_name_nonce,
+    lsp.base_url_ciphertext AS last_message_sender_base_url_ciphertext,
+    lsp.base_url_nonce AS last_message_sender_base_url_nonce,
+    lsp.base_url_blind_index AS last_message_sender_base_url_blind_index,
     CAST(CASE
         WHEN lm.id IS NOT NULL AND lm.direction = 'outgoing' THEN
             (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = lm.id AND md.status = 'sent')
@@ -595,36 +695,53 @@ ORDER BY COALESCE(lm.created_at, c.updated_at, c.created_at) DESC, COALESCE(lm.i
 `
 
 type ListConversationsWithDetailsRow struct {
-	ID                            int64
-	PublicID                      string
-	Kind                          string
-	Name                          string
-	OwnRole                       string
-	LeftAt                        sql.NullInt64
-	MemberCount                   int64
-	CreatedAt                     int64
-	UpdatedAt                     int64
-	LatestActivityAt              int64
-	PeerPublicID                  sql.NullString
-	PeerDisplayName               sql.NullString
-	PeerBaseUrl                   sql.NullString
-	PeerCreatedAt                 sql.NullInt64
-	PeerKeyID                     string
-	LastMessagePublicID           sql.NullString
-	LastMessageDirection          sql.NullString
-	LastMessageContentType        sql.NullString
-	LastMessageBody               sql.NullString
-	LastMessageStatus             sql.NullString
-	LastMessageErrorMessage       sql.NullString
-	LastMessageCreatedAt          sql.NullInt64
-	LastMessageIsSystem           int64
-	LastMessageSystemEventJson    string
-	LastMessageSenderPeerPublicID string
-	LastMessageSenderDisplayName  string
-	LastMessageSenderBaseUrl      string
-	LastMessageDeliveredCount     int64
-	LastMessagePendingCount       int64
-	LastMessageFailedCount        int64
+	ID                                     int64
+	PublicID                               string
+	Kind                                   string
+	EncryptedName                          []byte
+	OwnRole                                string
+	LeftAt                                 sql.NullInt64
+	MemberCount                            int64
+	CreatedAt                              int64
+	UpdatedAt                              int64
+	LatestActivityAt                       int64
+	PeerPublicID                           sql.NullString
+	PeerDisplayNameCiphertext              []byte
+	PeerDisplayNameNonce                   []byte
+	PeerBaseUrlCiphertext                  []byte
+	PeerBaseUrlNonce                       []byte
+	PeerBaseUrlBlindIndex                  []byte
+	PeerEncryptedNickname                  []byte
+	PeerCreatedAt                          sql.NullInt64
+	PeerKeyID                              string
+	PeerPublicKey                          []byte
+	PeerSuiteID                            string
+	PeerID                                 sql.NullInt64
+	LastMessagePublicID                    sql.NullString
+	LastMessageDirection                   sql.NullString
+	LastMessageCipherSuite                 sql.NullString
+	LastMessageSenderKeyID                 sql.NullString
+	LastMessageTransitHeader               []byte
+	LastMessageTransitNonce                []byte
+	LastMessageTransitCiphertext           []byte
+	LastMessageVaultNonce                  []byte
+	LastMessageVaultCiphertext             []byte
+	LastMessageSignedEnvelopeCiphertext    []byte
+	LastMessageSignedEnvelopeNonce         []byte
+	LastMessageStatus                      sql.NullString
+	LastMessageErrorMessage                sql.NullString
+	LastMessageCreatedAt                   sql.NullInt64
+	LastMessageIsSystem                    int64
+	LastMessageSystemEventJson             string
+	LastMessageSenderPeerPublicID          string
+	LastMessageSenderDisplayNameCiphertext []byte
+	LastMessageSenderDisplayNameNonce      []byte
+	LastMessageSenderBaseUrlCiphertext     []byte
+	LastMessageSenderBaseUrlNonce          []byte
+	LastMessageSenderBaseUrlBlindIndex     []byte
+	LastMessageDeliveredCount              int64
+	LastMessagePendingCount                int64
+	LastMessageFailedCount                 int64
 }
 
 func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConversationsWithDetailsRow, error) {
@@ -640,7 +757,7 @@ func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConve
 			&i.ID,
 			&i.PublicID,
 			&i.Kind,
-			&i.Name,
+			&i.EncryptedName,
 			&i.OwnRole,
 			&i.LeftAt,
 			&i.MemberCount,
@@ -648,22 +765,39 @@ func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConve
 			&i.UpdatedAt,
 			&i.LatestActivityAt,
 			&i.PeerPublicID,
-			&i.PeerDisplayName,
-			&i.PeerBaseUrl,
+			&i.PeerDisplayNameCiphertext,
+			&i.PeerDisplayNameNonce,
+			&i.PeerBaseUrlCiphertext,
+			&i.PeerBaseUrlNonce,
+			&i.PeerBaseUrlBlindIndex,
+			&i.PeerEncryptedNickname,
 			&i.PeerCreatedAt,
 			&i.PeerKeyID,
+			&i.PeerPublicKey,
+			&i.PeerSuiteID,
+			&i.PeerID,
 			&i.LastMessagePublicID,
 			&i.LastMessageDirection,
-			&i.LastMessageContentType,
-			&i.LastMessageBody,
+			&i.LastMessageCipherSuite,
+			&i.LastMessageSenderKeyID,
+			&i.LastMessageTransitHeader,
+			&i.LastMessageTransitNonce,
+			&i.LastMessageTransitCiphertext,
+			&i.LastMessageVaultNonce,
+			&i.LastMessageVaultCiphertext,
+			&i.LastMessageSignedEnvelopeCiphertext,
+			&i.LastMessageSignedEnvelopeNonce,
 			&i.LastMessageStatus,
 			&i.LastMessageErrorMessage,
 			&i.LastMessageCreatedAt,
 			&i.LastMessageIsSystem,
 			&i.LastMessageSystemEventJson,
 			&i.LastMessageSenderPeerPublicID,
-			&i.LastMessageSenderDisplayName,
-			&i.LastMessageSenderBaseUrl,
+			&i.LastMessageSenderDisplayNameCiphertext,
+			&i.LastMessageSenderDisplayNameNonce,
+			&i.LastMessageSenderBaseUrlCiphertext,
+			&i.LastMessageSenderBaseUrlNonce,
+			&i.LastMessageSenderBaseUrlBlindIndex,
 			&i.LastMessageDeliveredCount,
 			&i.LastMessagePendingCount,
 			&i.LastMessageFailedCount,
@@ -688,8 +822,15 @@ SELECT
     m.conversation_id,
     m.sender_peer_id,
     m.direction,
-    m.content_type,
-    m.body,
+    m.cipher_suite,
+    m.sender_key_id,
+    m.transit_header,
+    m.transit_nonce,
+    m.transit_ciphertext,
+    m.vault_nonce,
+    m.vault_ciphertext,
+    m.signed_envelope_ciphertext,
+    m.signed_envelope_nonce,
     m.status,
     m.error_message,
     m.created_at,
@@ -697,8 +838,11 @@ SELECT
     m.is_system,
     m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
-    CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
-    CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
+    sp.display_name_ciphertext AS sender_display_name_ciphertext,
+    sp.display_name_nonce AS sender_display_name_nonce,
+    sp.base_url_ciphertext AS sender_base_url_ciphertext,
+    sp.base_url_nonce AS sender_base_url_nonce,
+    sp.base_url_blind_index AS sender_base_url_blind_index,
     CAST(CASE
         WHEN m.direction = 'outgoing' THEN
             (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'sent')
@@ -727,25 +871,35 @@ type ListMessagesParams struct {
 }
 
 type ListMessagesRow struct {
-	ID                 int64
-	PublicID           string
-	ConversationID     int64
-	SenderPeerID       sql.NullInt64
-	Direction          string
-	ContentType        string
-	Body               string
-	Status             string
-	ErrorMessage       string
-	CreatedAt          int64
-	UpdatedAt          int64
-	IsSystem           int64
-	SystemEventJson    string
-	SenderPeerPublicID string
-	SenderDisplayName  string
-	SenderBaseUrl      string
-	DeliveredCount     int64
-	PendingCount       int64
-	FailedCount        int64
+	ID                          int64
+	PublicID                    string
+	ConversationID              int64
+	SenderPeerID                sql.NullInt64
+	Direction                   string
+	CipherSuite                 string
+	SenderKeyID                 string
+	TransitHeader               []byte
+	TransitNonce                []byte
+	TransitCiphertext           []byte
+	VaultNonce                  []byte
+	VaultCiphertext             []byte
+	SignedEnvelopeCiphertext    []byte
+	SignedEnvelopeNonce         []byte
+	Status                      string
+	ErrorMessage                string
+	CreatedAt                   int64
+	UpdatedAt                   int64
+	IsSystem                    int64
+	SystemEventJson             string
+	SenderPeerPublicID          string
+	SenderDisplayNameCiphertext []byte
+	SenderDisplayNameNonce      []byte
+	SenderBaseUrlCiphertext     []byte
+	SenderBaseUrlNonce          []byte
+	SenderBaseUrlBlindIndex     []byte
+	DeliveredCount              int64
+	PendingCount                int64
+	FailedCount                 int64
 }
 
 func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]ListMessagesRow, error) {
@@ -763,8 +917,15 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 			&i.ConversationID,
 			&i.SenderPeerID,
 			&i.Direction,
-			&i.ContentType,
-			&i.Body,
+			&i.CipherSuite,
+			&i.SenderKeyID,
+			&i.TransitHeader,
+			&i.TransitNonce,
+			&i.TransitCiphertext,
+			&i.VaultNonce,
+			&i.VaultCiphertext,
+			&i.SignedEnvelopeCiphertext,
+			&i.SignedEnvelopeNonce,
 			&i.Status,
 			&i.ErrorMessage,
 			&i.CreatedAt,
@@ -772,8 +933,11 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 			&i.IsSystem,
 			&i.SystemEventJson,
 			&i.SenderPeerPublicID,
-			&i.SenderDisplayName,
-			&i.SenderBaseUrl,
+			&i.SenderDisplayNameCiphertext,
+			&i.SenderDisplayNameNonce,
+			&i.SenderBaseUrlCiphertext,
+			&i.SenderBaseUrlNonce,
+			&i.SenderBaseUrlBlindIndex,
 			&i.DeliveredCount,
 			&i.PendingCount,
 			&i.FailedCount,
@@ -798,8 +962,15 @@ SELECT
     m.conversation_id,
     m.sender_peer_id,
     m.direction,
-    m.content_type,
-    m.body,
+    m.cipher_suite,
+    m.sender_key_id,
+    m.transit_header,
+    m.transit_nonce,
+    m.transit_ciphertext,
+    m.vault_nonce,
+    m.vault_ciphertext,
+    m.signed_envelope_ciphertext,
+    m.signed_envelope_nonce,
     m.status,
     m.error_message,
     m.created_at,
@@ -807,8 +978,11 @@ SELECT
     m.is_system,
     m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
-    CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
-    CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
+    sp.display_name_ciphertext AS sender_display_name_ciphertext,
+    sp.display_name_nonce AS sender_display_name_nonce,
+    sp.base_url_ciphertext AS sender_base_url_ciphertext,
+    sp.base_url_nonce AS sender_base_url_nonce,
+    sp.base_url_blind_index AS sender_base_url_blind_index,
     CAST(CASE
         WHEN m.direction = 'outgoing' THEN
             (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'sent')
@@ -838,25 +1012,35 @@ type ListMessagesBeforeIDParams struct {
 }
 
 type ListMessagesBeforeIDRow struct {
-	ID                 int64
-	PublicID           string
-	ConversationID     int64
-	SenderPeerID       sql.NullInt64
-	Direction          string
-	ContentType        string
-	Body               string
-	Status             string
-	ErrorMessage       string
-	CreatedAt          int64
-	UpdatedAt          int64
-	IsSystem           int64
-	SystemEventJson    string
-	SenderPeerPublicID string
-	SenderDisplayName  string
-	SenderBaseUrl      string
-	DeliveredCount     int64
-	PendingCount       int64
-	FailedCount        int64
+	ID                          int64
+	PublicID                    string
+	ConversationID              int64
+	SenderPeerID                sql.NullInt64
+	Direction                   string
+	CipherSuite                 string
+	SenderKeyID                 string
+	TransitHeader               []byte
+	TransitNonce                []byte
+	TransitCiphertext           []byte
+	VaultNonce                  []byte
+	VaultCiphertext             []byte
+	SignedEnvelopeCiphertext    []byte
+	SignedEnvelopeNonce         []byte
+	Status                      string
+	ErrorMessage                string
+	CreatedAt                   int64
+	UpdatedAt                   int64
+	IsSystem                    int64
+	SystemEventJson             string
+	SenderPeerPublicID          string
+	SenderDisplayNameCiphertext []byte
+	SenderDisplayNameNonce      []byte
+	SenderBaseUrlCiphertext     []byte
+	SenderBaseUrlNonce          []byte
+	SenderBaseUrlBlindIndex     []byte
+	DeliveredCount              int64
+	PendingCount                int64
+	FailedCount                 int64
 }
 
 func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBeforeIDParams) ([]ListMessagesBeforeIDRow, error) {
@@ -874,8 +1058,15 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 			&i.ConversationID,
 			&i.SenderPeerID,
 			&i.Direction,
-			&i.ContentType,
-			&i.Body,
+			&i.CipherSuite,
+			&i.SenderKeyID,
+			&i.TransitHeader,
+			&i.TransitNonce,
+			&i.TransitCiphertext,
+			&i.VaultNonce,
+			&i.VaultCiphertext,
+			&i.SignedEnvelopeCiphertext,
+			&i.SignedEnvelopeNonce,
 			&i.Status,
 			&i.ErrorMessage,
 			&i.CreatedAt,
@@ -883,8 +1074,11 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 			&i.IsSystem,
 			&i.SystemEventJson,
 			&i.SenderPeerPublicID,
-			&i.SenderDisplayName,
-			&i.SenderBaseUrl,
+			&i.SenderDisplayNameCiphertext,
+			&i.SenderDisplayNameNonce,
+			&i.SenderBaseUrlCiphertext,
+			&i.SenderBaseUrlNonce,
+			&i.SenderBaseUrlBlindIndex,
 			&i.DeliveredCount,
 			&i.PendingCount,
 			&i.FailedCount,
@@ -939,7 +1133,7 @@ const updateMessageStatus = `-- name: UpdateMessageStatus :one
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 `
 
 type UpdateMessageStatusParams struct {
@@ -963,14 +1157,21 @@ func (q *Queries) UpdateMessageStatus(ctx context.Context, arg UpdateMessageStat
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }
@@ -979,7 +1180,7 @@ const updatePendingMessageStatus = `-- name: UpdatePendingMessageStatus :one
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ? AND status = 'pending'
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 `
 
 type UpdatePendingMessageStatusParams struct {
@@ -1003,14 +1204,21 @@ func (q *Queries) UpdatePendingMessageStatus(ctx context.Context, arg UpdatePend
 		&i.ConversationID,
 		&i.SenderPeerID,
 		&i.Direction,
-		&i.ContentType,
-		&i.Body,
 		&i.Status,
 		&i.ErrorMessage,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.IsSystem,
 		&i.SystemEventJson,
+		&i.CipherSuite,
+		&i.SenderKeyID,
+		&i.TransitHeader,
+		&i.TransitNonce,
+		&i.TransitCiphertext,
+		&i.VaultNonce,
+		&i.VaultCiphertext,
+		&i.SignedEnvelopeCiphertext,
+		&i.SignedEnvelopeNonce,
 	)
 	return i, err
 }

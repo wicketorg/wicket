@@ -11,12 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
+	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -329,13 +331,30 @@ func (e *DeliveryEngine[Row]) Run(ctx context.Context) {
 	}
 }
 
-func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGroup) {
+// DrainDue synchronously dispatches all currently due rows and waits for them
+// to finish, repeating until no due rows remain or ctx is canceled. It returns
+// the total number of rows dispatched. Intended for deterministic tests.
+func (e *DeliveryEngine[Row]) DrainDue(ctx context.Context) int {
+	total := 0
+	for ctx.Err() == nil {
+		var wg sync.WaitGroup
+		dispatched := e.dispatchDue(ctx, &wg)
+		wg.Wait()
+		total += dispatched
+		if dispatched == 0 {
+			return total
+		}
+	}
+	return total
+}
+
+func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGroup) int {
 	e.mu.Lock()
 	inFlightCount := len(e.inFlight)
 	e.mu.Unlock()
 
 	if inFlightCount >= e.maxWorkers {
-		return
+		return 0
 	}
 
 	limit := int64(e.maxWorkers + inFlightCount)
@@ -344,12 +363,13 @@ func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGrou
 		if ctx.Err() == nil {
 			e.logger.Error(e.name+": list due rows failed", "error", err)
 		}
-		return
+		return 0
 	}
 
+	dispatched := 0
 	for _, row := range rows {
 		if ctx.Err() != nil {
-			return
+			return dispatched
 		}
 
 		id := e.rowID(row)
@@ -358,7 +378,7 @@ func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGrou
 		e.mu.Lock()
 		if len(e.inFlight) >= e.maxWorkers {
 			e.mu.Unlock()
-			return
+			return dispatched
 		}
 		if _, busy := e.inFlight[id]; busy {
 			e.mu.Unlock()
@@ -371,6 +391,7 @@ func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGrou
 		e.inFlight[id] = struct{}{}
 		e.inFlightPerPeer[peerID]++
 		e.mu.Unlock()
+		dispatched++
 
 		wg.Go(func() {
 			progressed := false
@@ -393,6 +414,7 @@ func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGrou
 			progressed = e.deliver(ctx, row)
 		})
 	}
+	return dispatched
 }
 
 func (e *DeliveryEngine[Row]) nextSleepDelay(ctx context.Context) time.Duration {
@@ -411,6 +433,15 @@ func (e *DeliveryEngine[Row]) nextSleepDelay(ctx context.Context) time.Duration 
 	return min(time.Duration(diffMs)*time.Millisecond, e.pollInterval)
 }
 
+// ResponseKeyResolver resolves an alternate peer signing key when a signed
+// PeerService response arrives signed by a rotated key for the same peer.
+type ResponseKeyResolver func(
+	ctx context.Context,
+	peerKey sqlcgen.PeerKey,
+	peerBaseURL string,
+	respEnv *wicketv1.SignedEnvelope,
+) (sqlcgen.PeerKey, error)
+
 // SignedPeerCall signs reqPayload, invokes call against a PeerServiceClient for
 // peerBaseURL, and verifies the signed response into respDst.
 func SignedPeerCall(
@@ -420,11 +451,46 @@ func SignedPeerCall(
 	isOwnAudience AudienceMatcher,
 	peerBaseURL string,
 	peerKey sqlcgen.PeerKey,
-	localKey sqlcgen.ServerKey,
+	localKey store.ServerKey,
 	procedure string,
 	reqPayload proto.Message,
 	respDst proto.Message,
 	call func(wicketv1connect.PeerServiceClient, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+) error {
+	return SignedPeerCallWithResolver(
+		ctx,
+		pc,
+		coder,
+		isOwnAudience,
+		peerBaseURL,
+		peerKey,
+		localKey,
+		procedure,
+		reqPayload,
+		respDst,
+		call,
+		nil,
+	)
+}
+
+// SignedPeerCallWithResolver signs reqPayload, invokes call against a
+// PeerServiceClient for peerBaseURL, and verifies the signed response into
+// respDst. When the response key_id differs from peerKey.KeyID and resolveKey
+// is non-nil, it resolves (and if needed catches up) the peer's rotated key
+// before verifying the response signature.
+func SignedPeerCallWithResolver(
+	ctx context.Context,
+	pc *peerclient.Client,
+	coder *peercrypto.EnvelopeCoder,
+	isOwnAudience AudienceMatcher,
+	peerBaseURL string,
+	peerKey sqlcgen.PeerKey,
+	localKey store.ServerKey,
+	procedure string,
+	reqPayload proto.Message,
+	respDst proto.Message,
+	call func(wicketv1connect.PeerServiceClient, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
+	resolveKey ResponseKeyResolver,
 ) error {
 	signedReq, err := coder.SignMessage(
 		procedure,
@@ -461,9 +527,30 @@ func SignedPeerCall(
 	if respEnv == nil {
 		return Permanent(fmt.Errorf("%w: peer returned empty signed response", peerclient.ErrInvalidResponse))
 	}
+	verifyKey := peerKey
 	if respEnv.GetSuiteId() != peerKey.SuiteID ||
 		subtle.ConstantTimeCompare([]byte(respEnv.GetKeyId()), []byte(peerKey.KeyID)) != 1 {
-		return Permanent(fmt.Errorf("%w: peer response key did not match pinned peer key", peerclient.ErrInvalidResponse))
+		if resolveKey == nil {
+			return Permanent(fmt.Errorf("%w: peer response key did not match pinned peer key", peerclient.ErrInvalidResponse))
+		}
+		resolved, resErr := resolveKey(ctx, peerKey, peerBaseURL, respEnv)
+		if resErr != nil {
+			if cErr, ok := errors.AsType[*connect.Error](resErr); ok {
+				switch cErr.Code() {
+				case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeCanceled, connect.CodeResourceExhausted, connect.CodeInternal:
+					return resErr
+				case connect.CodeUnknown, connect.CodeInvalidArgument, connect.CodeNotFound, connect.CodeAlreadyExists,
+					connect.CodePermissionDenied, connect.CodeFailedPrecondition, connect.CodeAborted,
+					connect.CodeOutOfRange, connect.CodeUnimplemented, connect.CodeDataLoss, connect.CodeUnauthenticated:
+					// Permanent rejection: wrap with ErrPermanent + ErrInvalidResponse below.
+				}
+			}
+			if errors.Is(resErr, context.DeadlineExceeded) || errors.Is(resErr, context.Canceled) {
+				return resErr
+			}
+			return Permanent(fmt.Errorf("%w: peer response key did not match pinned peer key: %w", peerclient.ErrInvalidResponse, resErr))
+		}
+		verifyKey = resolved
 	}
 	if !isOwnAudience(respEnv.GetAudience()) || subtle.ConstantTimeCompare(respEnv.GetRequestHash(), reqHash) != 1 {
 		return Permanent(fmt.Errorf("%w: peer response does not match request", peerclient.ErrInvalidResponse))
@@ -473,7 +560,7 @@ func SignedPeerCall(
 		respEnv,
 		procedure,
 		peercrypto.DirectionResponse,
-		peerKey.PublicKey,
+		verifyKey.PublicKey,
 		respDst,
 	); err != nil {
 		if errors.Is(err, peercrypto.ErrTimestampOutOfWindow) {

@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -24,6 +25,7 @@ import (
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/auth"
+	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 	"github.com/wicketorg/wicket/internal/version"
@@ -185,7 +187,7 @@ func newTestHarnessWithNotifier(t *testing.T, onSessionChange func()) *testHarne
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "wicket.db")
-	st, err := store.Open(t.Context(), dbPath)
+	st, err := store.Open(t.Context(), dbPath, store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -882,13 +884,18 @@ func TestProfileAndPasskeyManagement(t *testing.T) {
 	h.setupFirstRun(t, "Alice", "Laptop")
 
 	// Insert an active server key so GetProfile returns key_id too.
-	if _, err := h.st.Writer().InsertServerKey(ctx, sqlcgen.InsertServerKeyParams{
-		SuiteID:    "mldsa65-ed25519-v1",
-		KeyID:      "test-key-fingerprint",
-		PublicKey:  []byte("pub"),
-		PrivateKey: []byte("priv"),
-		IsActive:   1,
-		CreatedAt:  h.clock.Now().UnixMilli(),
+	privCT, privNonce, err := h.st.EncryptServerPrivateKey("test-key-fingerprint", []byte("priv"))
+	if err != nil {
+		t.Fatalf("EncryptServerPrivateKey: %v", err)
+	}
+	if _, err = h.st.Writer().InsertServerKey(ctx, sqlcgen.InsertServerKeyParams{
+		SuiteID:              "mldsa65-ed25519-v1",
+		KeyID:                "test-key-fingerprint",
+		PublicKey:            []byte("pub"),
+		PrivateKeyCiphertext: privCT,
+		PrivateKeyNonce:      privNonce,
+		IsActive:             1,
+		CreatedAt:            h.clock.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("InsertServerKey: %v", err)
 	}
@@ -1617,5 +1624,68 @@ func TestSessionChangeNotifierAllPaths(t *testing.T) {
 	}
 	if got := resetNotifications(); got != 1 {
 		t.Fatalf("FinishSetup recovery notified %d times, want 1", got)
+	}
+}
+
+func TestPasskeyNameLengthLimit(t *testing.T) {
+	t.Parallel()
+	h := newTestHarness(t)
+	ctx := t.Context()
+	tooLong := strings.Repeat("a", nameutil.MaxLen+1)
+
+	setupToken, _, err := h.svc.EnsureBootstrapToken(ctx, "")
+	if err != nil {
+		t.Fatalf("EnsureBootstrapToken: %v", err)
+	}
+	begin, err := h.authClient.BeginSetup(ctx, &wicketv1.BeginSetupRequest{
+		Token:       setupToken,
+		DisplayName: "Alice",
+	})
+	if err != nil {
+		t.Fatalf("BeginSetup: %v", err)
+	}
+	auth1 := webauthntest.NewAuthenticator(h.baseURL)
+	credJSON, _, err := auth1.CreateCredential(begin.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential: %v", err)
+	}
+	// Oversized name must be rejected without consuming the challenge.
+	if _, err = h.authClient.FinishSetup(ctx, &wicketv1.FinishSetupRequest{
+		ChallengeId:    begin.GetChallengeId(),
+		PasskeyName:    tooLong,
+		CredentialJson: credJSON,
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("FinishSetup oversized name code = %v, want InvalidArgument (err=%v)", connect.CodeOf(err), err)
+	}
+	if _, err = h.authClient.FinishSetup(ctx, &wicketv1.FinishSetupRequest{
+		ChallengeId:    begin.GetChallengeId(),
+		PasskeyName:    "Laptop",
+		CredentialJson: credJSON,
+	}); err != nil {
+		t.Fatalf("FinishSetup retry with valid name failed: %v", err)
+	}
+
+	beginAdd, err := h.clientAPI.BeginAddPasskey(ctx, &wicketv1.BeginAddPasskeyRequest{})
+	if err != nil {
+		t.Fatalf("BeginAddPasskey: %v", err)
+	}
+	auth2 := webauthntest.NewAuthenticator(h.baseURL)
+	cred2JSON, _, err := auth2.CreateCredential(beginAdd.GetCreationOptionsJson())
+	if err != nil {
+		t.Fatalf("CreateCredential 2: %v", err)
+	}
+	if _, err = h.clientAPI.FinishAddPasskey(ctx, &wicketv1.FinishAddPasskeyRequest{
+		ChallengeId:    beginAdd.GetChallengeId(),
+		Name:           tooLong,
+		CredentialJson: cred2JSON,
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("FinishAddPasskey oversized name code = %v, want InvalidArgument (err=%v)", connect.CodeOf(err), err)
+	}
+	if _, err = h.clientAPI.FinishAddPasskey(ctx, &wicketv1.FinishAddPasskeyRequest{
+		ChallengeId:    beginAdd.GetChallengeId(),
+		Name:           "Phone",
+		CredentialJson: cred2JSON,
+	}); err != nil {
+		t.Fatalf("FinishAddPasskey retry with valid name failed: %v", err)
 	}
 }
