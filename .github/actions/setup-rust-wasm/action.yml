@@ -1,0 +1,25 @@
+name: Setup Rust WASM toolchain
+description: Restore and install the pinned Rust toolchain and WASM build tools.
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Rust WASM toolchain
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.rustup/toolchains/[0-9]*
+          ~/.cache/wasm-tools
+        key: rust-wasm-${{ runner.os }}-${{ hashFiles('crypto-core/rust-toolchain.toml', 'scripts/install-wasm-tools.sh') }}
+    - name: Install Rust WASM toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        (cd crypto-core && rustup toolchain install)
+        INSTALL_DIR="$HOME/.cache/wasm-tools" sh scripts/install-wasm-tools.sh
+        echo "$HOME/.cache/wasm-tools" >> "$GITHUB_PATH"

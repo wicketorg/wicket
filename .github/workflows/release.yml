@@ -97,16 +97,7 @@ jobs:
             crypto-core/target
           key: release-verify-${{ runner.os }}-${{ hashFiles('go.sum', 'crypto-core/Cargo.lock', 'web/package-lock.json', 'site/package-lock.json') }}
           restore-keys: release-verify-${{ runner.os }}-
-      - name: Install Rust WASM toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup target add wasm32-unknown-unknown
-          INSTALL_DIR="$HOME/.cargo/bin" sh scripts/install-wasm-tools.sh
+      - uses: ./.github/actions/setup-rust-wasm
       - run: npm ci
         working-directory: web
       - run: npm ci
@@ -148,16 +139,7 @@ jobs:
             crypto-core/target
           key: release-bin-${{ runner.os }}-${{ hashFiles('go.sum', 'crypto-core/Cargo.lock', 'web/package-lock.json') }}
           restore-keys: release-bin-${{ runner.os }}-
-      - name: Install Rust WASM toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup target add wasm32-unknown-unknown
-          INSTALL_DIR="$HOME/.cargo/bin" sh scripts/install-wasm-tools.sh
+      - uses: ./.github/actions/setup-rust-wasm
       - run: npm ci
         working-directory: web
       - run: make wasm

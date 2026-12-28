@@ -41,7 +41,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 	-ldflags="-s -w -X github.com/wicketorg/wicket/internal/version.Version=${VERSION} -X github.com/wicketorg/wicket/internal/version.Commit=${COMMIT} -X github.com/wicketorg/wicket/internal/version.Date=${BUILD_DATE}" \
 	-o /out/wicket ./cmd/wicket
 
-FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime
 RUN apk upgrade --no-cache \
 	&& apk add --no-cache ca-certificates su-exec \
 	&& addgroup -S wicket \

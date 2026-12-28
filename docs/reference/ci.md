@@ -10,22 +10,26 @@ GitHub Actions runs CI from `.github/workflows/ci.yml`, deploys the website from
 
 | Event | Jobs |
 | --- | --- |
-| Push to `main` | `check`, `audit`, `proverif` |
-| Pull request | `check`, `audit`, `proverif` |
-| Daily at 06:00 UTC | `audit` |
-| Manual (`workflow_dispatch`) | `check`, `audit`, `proverif` |
+| Push to `main` | `changes`, `check`, `test-e2e`, `site`, `audit`, `proverif`, `ci` |
+| Pull request | `changes`, `audit`, `ci`, plus `check`, `test-e2e`, `site`, `proverif` as matched by changed paths |
+| Daily at 06:00 UTC | `changes`, `audit`, `ci` |
+| Manual (`workflow_dispatch`) | `changes`, `check`, `test-e2e`, `site`, `audit`, `proverif`, `ci` |
 
 A new run cancels an older run for the same branch or pull request. Scheduled runs are not cancelled.
 
 ## Jobs
 
-`check` and `audit` run on `ubuntu-latest`, stop after 20 minutes, and get Go, Node.js, and trivy versions from `mise.toml`. `proverif` runs on `ubuntu-latest` and stops after 20 minutes.
+`changes`, `check`, `test-e2e`, `site`, `audit`, and `proverif` run on `ubuntu-latest`. `changes` stops after 5 minutes, `site` after 10 minutes, and the remaining jobs after 20 minutes. Go, Node.js, and trivy versions come from `mise.toml`; the Rust toolchain version comes from `crypto-core/rust-toolchain.toml` (installed and cached via `.github/actions/setup-rust-wasm`). Large dependency, audit Go, and BuildKit caches are saved only on `main` (and scheduled runs for `audit`) and restored read-only on pull requests so PRs do not evict shared caches.
 
 | Job | Steps | Run locally |
 | --- | --- | --- |
-| `check` | Install Rust WASM toolchain (`wasm32-unknown-unknown` and `wasm-pack` via `scripts/install-wasm-tools.sh`), install web and site dependencies, check generated code is up to date, build WASM, lint, test, E2E test (`-race -timeout 5m`), build, site lint, site build | `cd web && npm ci && cd ../site && npm ci && cd ..`, then `make gen && git status`, `make wasm`, `make lint`, `make test`, `make test-e2e`, `make build`, `make site-lint`, `make site-build` |
-| `audit` | govulncheck, osv-scanner (`web/package-lock.json`, `site/package-lock.json`, and `crypto-core/Cargo.lock`), gitleaks (full history), trivy config, docker build, trivy image | `make audit` |
-| `proverif` | Install ProVerif 2.05 via `opam` (OCaml `4.14.2`, caching `~/.opam`), verify committed `hax` extraction artifacts (`formal/proverif/generated/*.pvl` and vendored `formal/proverif/hax_prooflibs/*.pvl` from `pereq-dev/hax` commit `9eb0656b8b`), and run `make proverif` (`formal/proverif/check.sh`), diffing full `RESULT` output against `formal/proverif/expected_results.txt` (77 checks across 5 unified models) | `make proverif` (or `make hax` after editing `crypto-core/crates/proto/`) |
+| `changes` | On pull requests, classifies changed paths into `code`, `site`, and `proverif` outputs so unchanged subsystems skip heavy jobs; defaults all outputs to `true` on `push`, `schedule`, and `workflow_dispatch` | - |
+| `check` | Set up pinned Rust/WASM via `.github/actions/setup-rust-wasm`, restore the shared `deps-*` cache (saved on `push` to `main`), install web dependencies, check generated code is up to date, and run `make lint test build` (which builds WASM once) | `cd web && npm ci && cd ..`, then `make gen && git status`, `make lint test build` |
+| `test-e2e` | Set up pinned Rust/WASM via `.github/actions/setup-rust-wasm`, restore the shared `deps-*` cache, install web dependencies, and run E2E tests (`-race -timeout 5m`) in parallel with `check` | `make test-e2e` |
+| `site` | Install site dependencies, run Astro/Biome checks, and build `site/dist` in parallel with `check` | `cd site && npm ci && cd ..`, then `make site-lint`, `make site-build` |
+| `audit` | Restore the `audit-*` Go cache (saved on `push` to `main` and `schedule`), run `make audit-code` (govulncheck, osv-scanner on `web/package-lock.json`, `site/package-lock.json`, and `crypto-core/Cargo.lock`, gitleaks, trivy config); when `code` changed or on `schedule`, build `wicket:audit` (`linux/amd64`) via `docker/build-push-action` with BuildKit GHA cache (rebuilding the `runtime` stage with `no-cache-filters: runtime`; saving cache only outside pull requests) and scan it with `trivy image` | `make audit` |
+| `proverif` | Restore and save compiled `proverif` 2.05 binary (`~/.cache/proverif-2.05`, keyed by Ubuntu release, saved right after install) and pinned `hax` (`pereq-dev/hax` commit `9eb0656b8b`), verify `make hax` leaves `formal/proverif/generated` clean (`git diff --exit-code`), and run `make proverif` (`formal/proverif/check.sh`) | `make proverif` (or `make hax` after editing `crypto-core/crates/proto/`) |
+| `ci` | Required merge-gate aggregator (`if: always()`); succeeds when every upstream job (`changes`, `check`, `test-e2e`, `site`, `audit`, `proverif`) succeeded or was skipped by path filters, and fails if any job failed or was cancelled | - |
 
 Note: While this repository includes automated ProVerif symbolic models, they have not yet been extensively human-reviewed.
 
