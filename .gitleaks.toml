@@ -10,3 +10,25 @@ regexes = ['''^abcd\+efg/hij$''']
 [[allowlists]]
 description = "Signing algorithm identifier, not a secret"
 regexes = ['''^mldsa65-ed25519-v1$''']
+
+[[allowlists]]
+description = "Domain separation label, not a secret"
+regexes = ['''^wicket-owner-key-vault-v1$''']
+
+[[allowlists]]
+description = "Deterministic E2EE differential and negative test vectors, not real secrets"
+condition = "AND"
+paths = ['''^internal/e2ee/testdata/(differential_(go|ts)|negative_vectors)\.json$''']
+regexes = ['''^[0-9a-f]{64}$''']
+
+[[allowlists]]
+description = "Published NIST/Wycheproof AES-GCM known-answer test vectors"
+condition = "AND"
+paths = ['''^internal/e2ee/kat_test\.go$''']
+regexes = [
+  '''^5394e890d37ba55ec9d5f327f15680f6a63ef5279c79331643ad0af6d2623525$''',
+  '''^feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308$''',
+  '''^92ace3e348cd821092cd921aa3546374299ab46209691bc28b8752d17f123c20$''',
+  '''^29d3a44f8723dc640239100c365423a312934ac80239212ac3df3421a2098123$''',
+  '''^80ba3192c803ce965ea371d5ff073cf0f43b6a2ab576b208426e11409c09b9b0$''',
+]
