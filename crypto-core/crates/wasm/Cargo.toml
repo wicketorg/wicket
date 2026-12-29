@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 crypto-core-proto = { path = "../proto" }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
 fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
