@@ -34,6 +34,16 @@ import {
 } from "../test/mockClients";
 import { GroupMembersPanel } from "./GroupMembersPanel";
 
+async function clickWhenEnabled(
+  user: ReturnType<typeof userEvent.setup>,
+  getElement: () => HTMLElement,
+) {
+  await waitFor(() => {
+    expect(getElement()).toBeEnabled();
+  });
+  await user.click(getElement());
+}
+
 async function renderPanel(
   clients: WicketClients,
   conversation: Conversation,
@@ -203,7 +213,7 @@ describe("GroupMembersPanel", () => {
     expect(
       within(items[3] as HTMLElement).getByText("Request sent"),
     ).toBeInTheDocument();
-    await user.click(
+    await clickWhenEnabled(user, () =>
       within(items[3] as HTMLElement).getByRole("button", {
         name: "Cancel request",
       }),
@@ -214,9 +224,14 @@ describe("GroupMembersPanel", () => {
 
     // Rename group
     const renameInput = screen.getByLabelText("Group name");
+    await waitFor(() => {
+      expect(renameInput).toBeEnabled();
+    });
     await user.clear(renameInput);
     await user.type(renameInput, "Cabin Crew");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await clickWhenEnabled(user, () =>
+      screen.getByRole("button", { name: "Save" }),
+    );
     await vi.waitFor(() => {
       expect(client.renameGroup).toHaveBeenCalledTimes(1);
     });
@@ -230,8 +245,13 @@ describe("GroupMembersPanel", () => {
     expect(
       within(inviteSelect).queryByRole("option", { name: /priya/i }),
     ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(inviteSelect).toBeEnabled();
+    });
     await user.selectOptions(inviteSelect, "peer-dan");
-    await user.click(screen.getByRole("button", { name: "Invite" }));
+    await clickWhenEnabled(user, () =>
+      screen.getByRole("button", { name: "Invite" }),
+    );
     await vi.waitFor(() => {
       expect(client.inviteToGroup).toHaveBeenCalledTimes(1);
     });
@@ -244,9 +264,11 @@ describe("GroupMembersPanel", () => {
     ).toBeDefined();
 
     // Promote requires inline confirmation
-    await user.click(within(samRow).getByRole("button", { name: "Promote" }));
+    await clickWhenEnabled(user, () =>
+      within(samRow).getByRole("button", { name: "Promote" }),
+    );
     expect(client.promoteGroupMember).not.toHaveBeenCalled();
-    await user.click(
+    await clickWhenEnabled(user, () =>
       within(samRow).getByRole("button", { name: "Confirm promote" }),
     );
     expect(client.promoteGroupMember).toHaveBeenCalledWith({
@@ -255,8 +277,10 @@ describe("GroupMembersPanel", () => {
     });
 
     // Inline-confirm Remove
-    await user.click(within(samRow).getByRole("button", { name: "Remove" }));
-    await user.click(
+    await clickWhenEnabled(user, () =>
+      within(samRow).getByRole("button", { name: "Remove" }),
+    );
+    await clickWhenEnabled(user, () =>
       within(samRow).getByRole("button", { name: "Confirm remove" }),
     );
     expect(client.removeGroupMember).toHaveBeenCalledWith({
@@ -268,11 +292,10 @@ describe("GroupMembersPanel", () => {
     const stepDownBtn = await screen.findByRole("button", {
       name: "Step down from admin",
     });
-    await vi.waitFor(() => {
-      expect(stepDownBtn).toBeEnabled();
-    });
-    await user.click(stepDownBtn);
-    await user.click(screen.getByRole("button", { name: "Confirm step down" }));
+    await clickWhenEnabled(user, () => stepDownBtn);
+    await clickWhenEnabled(user, () =>
+      screen.getByRole("button", { name: "Confirm step down" }),
+    );
     expect(client.stepDownGroupAdmin).toHaveBeenCalledWith({
       conversationId: "grp-1",
     });
@@ -500,7 +523,9 @@ describe("GroupMembersPanel", () => {
     expect(
       within(priyaRow).getByRole("button", { name: "Remove" }),
     ).toBeInTheDocument();
-    await user.click(within(priyaRow).getByRole("button", { name: "Demote" }));
+    await clickWhenEnabled(user, () =>
+      within(priyaRow).getByRole("button", { name: "Demote" }),
+    );
     expect(client.demoteGroupAdmin).toHaveBeenCalledWith({
       conversationId: "grp-owner",
       peerId: "peer-priya",
@@ -508,7 +533,9 @@ describe("GroupMembersPanel", () => {
 
     // Block / Unblock group-only peers
     const impRow = items[2] as HTMLElement;
-    await user.click(within(impRow).getByRole("button", { name: "Block" }));
+    await clickWhenEnabled(user, () =>
+      within(impRow).getByRole("button", { name: "Block" }),
+    );
     expect(client.setPeerBlocked).toHaveBeenCalledWith({
       peerId: "peer-imp",
       blocked: true,
@@ -516,7 +543,7 @@ describe("GroupMembersPanel", () => {
 
     const blockedRow = items[3] as HTMLElement;
     expect(within(blockedRow).getByText("Blocked")).toBeInTheDocument();
-    await user.click(
+    await clickWhenEnabled(user, () =>
       within(blockedRow).getByRole("button", { name: "Unblock" }),
     );
     expect(client.setPeerBlocked).toHaveBeenCalledWith({
@@ -528,7 +555,7 @@ describe("GroupMembersPanel", () => {
     const invitesList = screen.getByRole("list", {
       name: "Pending group invites",
     });
-    await user.click(
+    await clickWhenEnabled(user, () =>
       within(invitesList).getByRole("button", { name: "Revoke" }),
     );
     expect(client.revokeGroupInvite).toHaveBeenCalledWith({
@@ -537,6 +564,9 @@ describe("GroupMembersPanel", () => {
 
     // Non-blocking rename collision warning (contact and group)
     const renameInput = screen.getByLabelText("Group name");
+    await waitFor(() => {
+      expect(renameInput).toBeEnabled();
+    });
     await user.clear(renameInput);
     await user.type(renameInput, "Ｈｉｋｉｎｇ Ｃｌｕｂ");
     expect(
