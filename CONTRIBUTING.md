@@ -30,7 +30,7 @@ See [docs/how-to/develop.md](docs/how-to/develop.md) for local setup and [AGENTS
    git push origin vX.Y.Z
    ```
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml`, which validates the tag and `CHANGELOG.md`, runs CI and security scans, builds static binaries and multi-arch container images, attaches SLSA build provenance attestations, and publishes to GitHub Releases and `ghcr.io/wicketorg/wicket`. See [docs/reference/ci.md](docs/reference/ci.md) for details.
+Pushing a `v*` tag triggers `.github/workflows/release.yml`, which validates the tag and `CHANGELOG.md`, runs CI and security scans, builds static binaries and multi-arch container images, attaches SLSA build provenance attestations, publishes to GitHub Releases and `ghcr.io/wicketorg/wicket`, and deploys the website to Cloudflare Workers (for non-prerelease tags, including `0.x` releases). See [docs/reference/ci.md](docs/reference/ci.md) for details.
 
 For the first release only, set the `ghcr.io/wicketorg/wicket` package visibility to **Public** in GitHub Packages after the workflow finishes.
 
