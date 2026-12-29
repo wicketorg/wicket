@@ -1,19 +1,32 @@
-.PHONY: gen lint test test-e2e build site-lint site-build site-dev audit audit-code audit-image dev-certs dev-backend dev-frontend dev-instance dev-reset
+.PHONY: gen wasm hax lint test test-e2e build site-lint site-build site-dev audit audit-code audit-image dev-certs dev-backend dev-frontend dev-instance dev-reset
+
+HAX_OUT_DIR := formal/proverif/generated
 
 gen:
 	go tool buf generate
 	@if [ -f sqlc.yaml ]; then go tool sqlc generate; fi
 
-lint:
+wasm:
+	cd crypto-core/crates/wasm && wasm-pack build --target web --out-dir ../../../web/src/lib/e2ee/wasm --out-name wicket_crypto_core --no-opt --mode no-install -- --locked
+
+hax:
+	@mkdir -p $(HAX_OUT_DIR)
+	PATH="$$PATH:$$HOME/.opam/default/bin" sh -c 'cd crypto-core/crates/proto && cargo hax into proverif --keep-trait-calls "crypto_core_proto::**"'
+	rm -f $(HAX_OUT_DIR)/*.pvl
+	cp crypto-core/crates/proto/proofs/proverif/extraction/*.pvl $(HAX_OUT_DIR)/
+
+lint: wasm
+	cd crypto-core && cargo clippy --workspace --all-targets --locked -- -D warnings
 	go tool buf lint
 	go tool golangci-lint run --build-tags=e2e ./...
 	cd web && node --run lint
 
-test:
+test: wasm
+	cd crypto-core && cargo test --workspace --locked
 	go test -race -shuffle=on ./...
 	cd web && node --run test
 
-test-e2e:
+test-e2e: wasm
 	cd web && node --run build
 	go test -tags=e2e -v ./e2e/...
 
@@ -26,7 +39,7 @@ BUILD_LDFLAGS = $(strip \
 	$(if $(COMMIT),-X $(VERSION_PKG).Commit=$(COMMIT)) \
 	$(if $(BUILD_DATE),-X $(VERSION_PKG).Date=$(BUILD_DATE)))
 
-build:
+build: wasm
 	cd web && node --run build
 	CGO_ENABLED=0 go build $(if $(BUILD_LDFLAGS),-ldflags '$(BUILD_LDFLAGS)') -o bin/wicket ./cmd/wicket
 
@@ -48,6 +61,7 @@ audit-code:
 	go tool govulncheck ./...
 	go tool osv-scanner scan -L web/package-lock.json
 	go tool osv-scanner scan -L site/package-lock.json
+	go tool osv-scanner scan -L crypto-core/Cargo.lock
 	go tool gitleaks git --log-opts="HEAD"
 	trivy config --exit-code 1 --skip-dirs site/node_modules .
 

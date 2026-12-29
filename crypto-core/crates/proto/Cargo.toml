@@ -1,0 +1,9 @@
+[package]
+name = "crypto-core-proto"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "crypto_core_proto"
+path = "src/lib.rs"
