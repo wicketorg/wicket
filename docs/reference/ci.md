@@ -43,11 +43,11 @@ The `wicket-chat` Cloudflare Worker with Static Assets (configured in `site/wran
 
 | Item | Value |
 | --- | --- |
-| Triggers | Manual (`workflow_dispatch`, deploys only from `main` or a `v*` tag) |
+| Triggers | Manual (`workflow_dispatch`, deploys only from `main` or a non-prerelease `v*` tag) |
 | Concurrency | `group: deploy-site`, `cancel-in-progress: false` (shared with `release.yml` `publish-site`; active deploys are not cancelled) |
 | Runner and timeout | `ubuntu-latest`; `build` 15 minutes, `deploy` 10 minutes |
-| `build` job | Checkout, install Node.js from `mise.toml`, restore `~/.npm` cache, `npm ci` in `site/`, `make site-lint`, `make site-build`, upload `site/dist` artifact (no secrets) |
-| `deploy` job | Sparse-checkout `site/wrangler.json` and `site/.npmrc`, download `site/dist` artifact, deploy via `cloudflare/wrangler-action` (`wrangler deploy` in `site/`) |
+| `build` job | Checkout, install Node.js from `mise.toml`, restore `~/.npm` cache, `npm ci` in `site/`, `make site-lint`, `make site-build`, upload `site-dist` artifact (no secrets) |
+| `deploy` job | Sparse-checkout `site/wrangler.json` and `site/.npmrc`, download `site-dist` artifact, deploy via `cloudflare/wrangler-action` (`wrangler deploy` in `site/`) |
 | Token permissions | `contents: read` |
 | Secrets | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (`deploy` job only) |
 

@@ -114,7 +114,7 @@ jobs:
       - run: make site-lint
       - run: make site-build
       - name: Upload site artifact
-        if: steps.meta.outputs.is_prerelease != 'true'
+        if: steps.meta.outputs.is_prerelease == 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site-dist
@@ -342,7 +342,7 @@ jobs:
 
   publish-site:
     needs: [verify, build-binaries, build-image]
-    if: needs.verify.outputs.is_prerelease != 'true'
+    if: needs.verify.outputs.is_prerelease == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
