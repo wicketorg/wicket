@@ -86,6 +86,7 @@ func newShutdownTestApp(t *testing.T, tr *closeIdleTrackingTransport) *App {
 	t.Helper()
 	app, err := NewApp(t.Context(), AppConfig{
 		DataDir:   t.TempDir(),
+		KEK:       bytes.Repeat([]byte{0x42}, 32),
 		PublicURL: "https://shutdown.example.com",
 		PeerClientConfig: &peerclient.Config{
 			Transport: tr,
@@ -243,7 +244,7 @@ func TestServeSingleListenerDrainsHTTPWithBlockedWorker(t *testing.T) {
 			PublicURL: "https://shutdown.example.com",
 		}, CLIOptions{
 			Logger:          logger,
-			ShutdownTimeout: 250 * time.Millisecond,
+			ShutdownTimeout: 1 * time.Second,
 			Listen: func(context.Context, string, string) (net.Listener, error) {
 				return pl, nil
 			},

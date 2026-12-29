@@ -38,3 +38,19 @@ description = "ProVerif model comment prose, not a secret"
 condition = "AND"
 paths = ['''^formal/proverif/.*\.pvl?$''']
 regexes = ['''^Ed25519-signed$''']
+
+[[allowlists]]
+description = "Deterministic E2EE known-answer test vectors, not real secrets"
+paths = ['''^web/src/lib/e2ee/testdata/kat-vectors\.json$''']
+
+[[allowlists]]
+description = "TypeScript test property access, not a secret"
+condition = "AND"
+paths = ['''^web/src/lib/e2ee/differential\.test\.ts$''']
+regexes = ['''^aliceId\.ed25519\.privateKey$''']
+
+[[allowlists]]
+description = "Local dev-backend fallback KEK in Makefile, never used in production"
+condition = "AND"
+paths = ['''^Makefile$''']
+regexes = ['''^0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef$''']

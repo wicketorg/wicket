@@ -18,30 +18,34 @@ type AuthToken struct {
 }
 
 type ControlOutbox struct {
-	ID            int64
-	RpcType       string
-	PeerID        int64
-	DedupeKey     string
-	Payload       []byte
-	Attempts      int64
-	NextAttemptAt int64
-	MaxRetryUntil int64
-	LastError     string
-	CreatedAt     int64
-	UpdatedAt     int64
+	ID                int64
+	RpcType           string
+	PeerID            int64
+	DedupeKey         string
+	GroupID           sql.NullString
+	EventType         sql.NullString
+	PayloadCiphertext []byte
+	PayloadNonce      []byte
+	Attempts          int64
+	NextAttemptAt     int64
+	MaxRetryUntil     int64
+	LastError         string
+	CreatedAt         int64
+	UpdatedAt         int64
 }
 
 type Conversation struct {
-	ID               int64
-	PublicID         string
-	Kind             string
-	CreatedAt        int64
-	UpdatedAt        int64
-	Name             string
-	OwnRole          string
-	BaseSnapshot     []byte
-	BaseSnapshotHash string
-	LeftAt           sql.NullInt64
+	ID                     int64
+	PublicID               string
+	Kind                   string
+	CreatedAt              int64
+	UpdatedAt              int64
+	OwnRole                string
+	BaseSnapshotCiphertext []byte
+	BaseSnapshotNonce      []byte
+	BaseSnapshotHash       string
+	LeftAt                 sql.NullInt64
+	EncryptedName          []byte
 }
 
 type ConversationMember struct {
@@ -65,10 +69,12 @@ type DmRequest struct {
 }
 
 type Event struct {
-	ID        int64
-	EventType string
-	Payload   []byte
-	CreatedAt int64
+	ID                int64
+	EventUid          string
+	EventType         string
+	PayloadCiphertext []byte
+	PayloadNonce      []byte
+	CreatedAt         int64
 }
 
 type GroupConsumedInvite struct {
@@ -79,58 +85,72 @@ type GroupConsumedInvite struct {
 }
 
 type GroupEvent struct {
-	ID                int64
-	EventID           string
-	GroupID           string
-	EventType         string
-	ActorKeyID        string
-	TargetKeyID       string
-	TargetBaseUrl     string
-	TargetDisplayName string
-	GroupName         string
-	SuccessorKeyID    string
-	InviteID          string
-	InviteProof       []byte
-	EventSignature    []byte
-	TimestampUnixMs   int64
-	ReceivedAt        int64
+	ID                          int64
+	EventID                     string
+	GroupID                     string
+	EventType                   string
+	ActorKeyID                  string
+	TargetKeyID                 string
+	TargetBaseUrlCiphertext     []byte
+	TargetBaseUrlNonce          []byte
+	TargetDisplayNameCiphertext []byte
+	TargetDisplayNameNonce      []byte
+	SuccessorKeyID              string
+	InviteID                    string
+	InviteProofCiphertext       []byte
+	InviteProofNonce            []byte
+	EventSignature              []byte
+	TimestampUnixMs             int64
+	ReceivedAt                  int64
+	EncryptedName               []byte
 }
 
 type GroupInvite struct {
-	ID                 int64
-	InviteID           string
-	GroupID            string
-	GroupName          string
-	Direction          string
-	InviterBaseUrl     string
-	InviterDisplayName string
-	InviterKeyID       string
-	InviteeBaseUrl     string
-	InviteeDisplayName string
-	InviteeKeyID       string
-	Proof              []byte
-	Snapshot           []byte
-	Status             string
-	ExpiresAt          int64
-	CreatedAt          int64
-	UpdatedAt          int64
+	ID                           int64
+	InviteID                     string
+	GroupID                      string
+	Direction                    string
+	InviterBaseUrlCiphertext     []byte
+	InviterBaseUrlNonce          []byte
+	InviterDisplayNameCiphertext []byte
+	InviterDisplayNameNonce      []byte
+	InviterKeyID                 string
+	InviteeBaseUrlCiphertext     []byte
+	InviteeBaseUrlNonce          []byte
+	InviteeDisplayNameCiphertext []byte
+	InviteeDisplayNameNonce      []byte
+	InviteeKeyID                 string
+	ProofCiphertext              []byte
+	ProofNonce                   []byte
+	SnapshotCiphertext           []byte
+	SnapshotNonce                []byte
+	Status                       string
+	ExpiresAt                    int64
+	CreatedAt                    int64
+	UpdatedAt                    int64
+	EncryptedName                []byte
+	EncryptedMetadataKey         []byte
 }
 
 type GroupPendingPeer struct {
-	ConversationID int64
-	ExpectedKeyID  string
-	BaseUrl        string
-	DisplayName    string
-	Attempts       int64
-	NextAttemptAt  int64
-	CreatedAt      int64
+	ConversationID        int64
+	ExpectedKeyID         string
+	BaseUrlCiphertext     []byte
+	BaseUrlNonce          []byte
+	BaseUrlBlindIndex     []byte
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	Attempts              int64
+	NextAttemptAt         int64
+	CreatedAt             int64
 }
 
 type Invite struct {
 	ID               int64
 	PublicID         string
 	TokenHash        []byte
-	Label            string
+	LabelCiphertext  []byte
+	LabelNonce       []byte
 	CreatedAt        int64
 	ExpiresAt        int64
 	ConsumedAt       sql.NullInt64
@@ -139,19 +159,26 @@ type Invite struct {
 }
 
 type Message struct {
-	ID              int64
-	PublicID        string
-	ConversationID  int64
-	SenderPeerID    sql.NullInt64
-	Direction       string
-	ContentType     string
-	Body            string
-	Status          string
-	ErrorMessage    string
-	CreatedAt       int64
-	UpdatedAt       int64
-	IsSystem        int64
-	SystemEventJson string
+	ID                       int64
+	PublicID                 string
+	ConversationID           int64
+	SenderPeerID             sql.NullInt64
+	Direction                string
+	Status                   string
+	ErrorMessage             string
+	CreatedAt                int64
+	UpdatedAt                int64
+	IsSystem                 int64
+	SystemEventJson          string
+	CipherSuite              string
+	SenderKeyID              string
+	TransitHeader            []byte
+	TransitNonce             []byte
+	TransitCiphertext        []byte
+	VaultNonce               []byte
+	VaultCiphertext          []byte
+	SignedEnvelopeCiphertext []byte
+	SignedEnvelopeNonce      []byte
 }
 
 type MessageDelivery struct {
@@ -174,6 +201,25 @@ type Outbox struct {
 	UpdatedAt     int64
 }
 
+type OwnerKeyVault struct {
+	ID                   int64
+	IdentityBindingProto []byte
+	PrfWrappedMasterKey  []byte
+	PrfSalt              []byte
+	PrfCredentialID      []byte
+	UpdatedAt            int64
+}
+
+type OwnerPrekey struct {
+	ID           int64
+	KeyType      string
+	PrekeyID     int64
+	PublicBundle []byte
+	ConsumedAt   sql.NullInt64
+	CreatedAt    int64
+	OpkSig       []byte
+}
+
 type Passkey struct {
 	ID             int64
 	PublicID       string
@@ -187,8 +233,11 @@ type Passkey struct {
 type Peer struct {
 	ID                      int64
 	PublicID                string
-	BaseUrl                 string
-	DisplayName             string
+	BaseUrlCiphertext       []byte
+	BaseUrlNonce            []byte
+	BaseUrlBlindIndex       []byte
+	DisplayNameCiphertext   []byte
+	DisplayNameNonce        []byte
 	SupportedSuites         string
 	CreatedAt               int64
 	UpdatedAt               int64
@@ -196,15 +245,45 @@ type Peer struct {
 	ConsecutiveFailures     int64
 	DisplayNameSelfAsserted int64
 	IsBlocked               int64
+	EncryptedNickname       []byte
 }
 
 type PeerKey struct {
-	ID        int64
-	PeerID    int64
-	SuiteID   string
-	KeyID     string
-	PublicKey []byte
-	CreatedAt int64
+	ID         int64
+	PeerID     int64
+	SuiteID    string
+	KeyID      string
+	PublicKey  []byte
+	CreatedAt  int64
+	ValidUntil sql.NullInt64
+}
+
+type PendingSenderKeyDistribution struct {
+	DistributionID string
+	GroupID        string
+	SenderPeerID   int64
+	SenderKeyID    string
+	PayloadProto   []byte
+	CreatedAt      int64
+	AckedAt        sql.NullInt64
+}
+
+type RatchetState struct {
+	SessionID      string
+	Version        int64
+	Ciphertext     []byte
+	Nonce          []byte
+	UpdatedAt      int64
+	ConversationID sql.NullInt64
+	PeerID         sql.NullInt64
+}
+
+type ServerDek struct {
+	ID             int64
+	WrappedDek     []byte
+	Nonce          []byte
+	KekFingerprint string
+	UpdatedAt      int64
 }
 
 type ServerIdentity struct {
@@ -216,13 +295,23 @@ type ServerIdentity struct {
 }
 
 type ServerKey struct {
-	ID         int64
-	SuiteID    string
-	KeyID      string
-	PublicKey  []byte
-	PrivateKey []byte
-	IsActive   int64
-	CreatedAt  int64
+	ID                   int64
+	SuiteID              string
+	KeyID                string
+	PublicKey            []byte
+	PrivateKeyCiphertext []byte
+	PrivateKeyNonce      []byte
+	IsActive             int64
+	CreatedAt            int64
+	RetiredAt            sql.NullInt64
+}
+
+type ServerKeyRotation struct {
+	ID             int64
+	OldKeyID       string
+	NewKeyID       string
+	StatementProto []byte
+	CreatedAt      int64
 }
 
 type Session struct {

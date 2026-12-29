@@ -45,6 +45,14 @@ const (
 	// PeerServiceRespondDirectMessageProcedure is the procedure name of the PeerService's
 	// RespondDirectMessage RPC.
 	PeerServiceRespondDirectMessageProcedure = "/wicket.v1.PeerService/RespondDirectMessage"
+	// PeerServiceRotateKeyProcedure is the procedure name of the PeerService's RotateKey RPC.
+	PeerServiceRotateKeyProcedure = "/wicket.v1.PeerService/RotateKey"
+	// PeerServiceFetchPreKeyBundleProcedure is the procedure name of the PeerService's
+	// FetchPreKeyBundle RPC.
+	PeerServiceFetchPreKeyBundleProcedure = "/wicket.v1.PeerService/FetchPreKeyBundle"
+	// PeerServiceDeliverSenderKeyDistributionProcedure is the procedure name of the PeerService's
+	// DeliverSenderKeyDistribution RPC.
+	PeerServiceDeliverSenderKeyDistributionProcedure = "/wicket.v1.PeerService/DeliverSenderKeyDistribution"
 )
 
 var (
@@ -104,6 +112,27 @@ var (
 			Procedure:  PeerServiceRespondDirectMessageProcedure,
 		}
 	})
+	peerServiceRotateKeySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("RotateKey"),
+			Procedure:  PeerServiceRotateKeyProcedure,
+		}
+	})
+	peerServiceFetchPreKeyBundleSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("FetchPreKeyBundle"),
+			Procedure:  PeerServiceFetchPreKeyBundleProcedure,
+		}
+	})
+	peerServiceDeliverSenderKeyDistributionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_wicket_v1_peer_proto.Services().ByName("PeerService").Methods().ByName("DeliverSenderKeyDistribution"),
+			Procedure:  PeerServiceDeliverSenderKeyDistributionProcedure,
+		}
+	})
 )
 
 // PeerServiceClient is a client for the wicket.v1.PeerService service.
@@ -117,6 +146,9 @@ type PeerServiceClient interface {
 	DeliverGroupMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 	RequestDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 	RespondDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	RotateKey(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	FetchPreKeyBundle(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverSenderKeyDistribution(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 }
 
 // NewPeerServiceClient constructs a client for the wicket.v1.PeerService service. Multiple service
@@ -136,6 +168,9 @@ type PeerServiceHandler interface {
 	DeliverGroupMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 	RequestDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 	RespondDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	RotateKey(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	FetchPreKeyBundle(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
+	DeliverSenderKeyDistribution(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error)
 }
 
 // RegisterPeerServiceHandler registers svc as the wicket.v1.PeerService implementation on server.
@@ -150,6 +185,9 @@ func RegisterPeerServiceHandler(server *connect.Server, svc PeerServiceHandler) 
 		connect.Method{Spec: peerServiceDeliverGroupMessageSpec(), Handler: adapter.deliverGroupMessage},
 		connect.Method{Spec: peerServiceRequestDirectMessageSpec(), Handler: adapter.requestDirectMessage},
 		connect.Method{Spec: peerServiceRespondDirectMessageSpec(), Handler: adapter.respondDirectMessage},
+		connect.Method{Spec: peerServiceRotateKeySpec(), Handler: adapter.rotateKey},
+		connect.Method{Spec: peerServiceFetchPreKeyBundleSpec(), Handler: adapter.fetchPreKeyBundle},
+		connect.Method{Spec: peerServiceDeliverSenderKeyDistributionSpec(), Handler: adapter.deliverSenderKeyDistribution},
 	)
 }
 
@@ -186,6 +224,18 @@ func (UnimplementedPeerServiceHandler) RequestDirectMessage(context.Context, *v1
 
 func (UnimplementedPeerServiceHandler) RespondDirectMessage(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.RespondDirectMessage is not implemented")
+}
+
+func (UnimplementedPeerServiceHandler) RotateKey(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.RotateKey is not implemented")
+}
+
+func (UnimplementedPeerServiceHandler) FetchPreKeyBundle(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.FetchPreKeyBundle is not implemented")
+}
+
+func (UnimplementedPeerServiceHandler) DeliverSenderKeyDistribution(context.Context, *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "wicket.v1.PeerService.DeliverSenderKeyDistribution is not implemented")
 }
 
 type peerServiceClient struct {
@@ -251,6 +301,30 @@ func (c *peerServiceClient) RequestDirectMessage(ctx context.Context, req *v1.Si
 func (c *peerServiceClient) RespondDirectMessage(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
 	var res v1.SignedEnvelope
 	if err := c.client.CallUnary(ctx, peerServiceRespondDirectMessageSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) RotateKey(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceRotateKeySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) FetchPreKeyBundle(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceFetchPreKeyBundleSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *peerServiceClient) DeliverSenderKeyDistribution(ctx context.Context, req *v1.SignedEnvelope) (*v1.SignedEnvelope, error) {
+	var res v1.SignedEnvelope
+	if err := c.client.CallUnary(ctx, peerServiceDeliverSenderKeyDistributionSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -348,6 +422,42 @@ func (h peerServiceHandler) respondDirectMessage(ctx context.Context, _ connect.
 		return err
 	}
 	res, err := h.svc.RespondDirectMessage(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) rotateKey(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RotateKey(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) fetchPreKeyBundle(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FetchPreKeyBundle(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h peerServiceHandler) deliverSenderKeyDistribution(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SignedEnvelope
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeliverSenderKeyDistribution(ctx, &req)
 	if err != nil {
 		return err
 	}

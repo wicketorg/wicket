@@ -8,7 +8,12 @@ import {
   useRef,
   useState,
 } from "react";
-import type { SubscribeEventsResponse } from "../gen/wicket/v1/client_pb";
+import type {
+  Message,
+  PairingPayloadSubmitted,
+  PendingSenderKeyDistribution,
+  SubscribeEventsResponse,
+} from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "./api";
 import { isUnauthenticatedError } from "./errors";
 import {
@@ -33,6 +38,11 @@ export interface EventStreamOptions {
   enabled?: boolean;
   // Resolves to true when the session is still valid; the stream then reconnects.
   onUnauthenticated?: () => Promise<boolean>;
+  onSenderKeyDistribution?: (dist: PendingSenderKeyDistribution) => void;
+  onPairingPayloadSubmitted?: (payload: PairingPayloadSubmitted) => void;
+  onGroupMembershipChange?: (msg: Message) => void;
+  onPeerKeyRotated?: (actorIsSelf: boolean, actorPeerId: string) => void;
+  onReconnect?: () => void;
   initialRetryDelayMs?: number;
   maxRetryDelayMs?: number;
   wait?: WaitFn;
@@ -218,6 +228,11 @@ export function useEventStream(
   const {
     enabled = true,
     onUnauthenticated,
+    onSenderKeyDistribution,
+    onPairingPayloadSubmitted,
+    onGroupMembershipChange,
+    onPeerKeyRotated,
+    onReconnect,
     initialRetryDelayMs = DEFAULT_INITIAL_RETRY_DELAY_MS,
     maxRetryDelayMs = DEFAULT_MAX_RETRY_DELAY_MS,
     wait = defaultWait,
@@ -229,14 +244,33 @@ export function useEventStream(
   const [status, setStatus] = useState<EventStreamStatus>(getInitialStatus);
 
   const onUnauthenticatedRef = useRef(onUnauthenticated);
+  const onSenderKeyDistributionRef = useRef(onSenderKeyDistribution);
+  const onPairingPayloadSubmittedRef = useRef(onPairingPayloadSubmitted);
+  const onGroupMembershipChangeRef = useRef(onGroupMembershipChange);
+  const onPeerKeyRotatedRef = useRef(onPeerKeyRotated);
+  const onReconnectRef = useRef(onReconnect);
   const waitRef = useRef(wait);
   const randomRef = useRef(random);
 
   useEffect(() => {
     onUnauthenticatedRef.current = onUnauthenticated;
+    onSenderKeyDistributionRef.current = onSenderKeyDistribution;
+    onPairingPayloadSubmittedRef.current = onPairingPayloadSubmitted;
+    onGroupMembershipChangeRef.current = onGroupMembershipChange;
+    onPeerKeyRotatedRef.current = onPeerKeyRotated;
+    onReconnectRef.current = onReconnect;
     waitRef.current = wait;
     randomRef.current = random;
-  }, [onUnauthenticated, wait, random]);
+  }, [
+    onUnauthenticated,
+    onSenderKeyDistribution,
+    onPairingPayloadSubmitted,
+    onGroupMembershipChange,
+    onPeerKeyRotated,
+    onReconnect,
+    wait,
+    random,
+  ]);
 
   useEffect(() => {
     if (!enabled) {
@@ -296,6 +330,7 @@ export function useEventStream(
       let afterEventId = 0n;
       let retryDelayMs = initialRetryDelayMs;
       let needsResync = false;
+      let hasConnectedOnce = false;
 
       while (!controller.signal.aborted) {
         try {
@@ -318,6 +353,11 @@ export function useEventStream(
                 needsResync = false;
                 invalidateAllStreamQueries(queryClient);
               }
+              if (hasConnectedOnce) {
+                onReconnectRef.current?.();
+              } else {
+                hasConnectedOnce = true;
+              }
               continue;
             }
             if (resp.eventId > 0n && resp.eventId <= afterEventId) {
@@ -325,6 +365,35 @@ export function useEventStream(
             }
             if (resp.eventId > afterEventId) {
               afterEventId = resp.eventId;
+            }
+            if (
+              resp.event.case === "senderKeyDistributionReceived" &&
+              resp.event.value.distribution
+            ) {
+              onSenderKeyDistributionRef.current?.(
+                resp.event.value.distribution,
+              );
+            }
+            if (resp.event.case === "pairingPayloadSubmitted") {
+              onPairingPayloadSubmittedRef.current?.(resp.event.value);
+            }
+            if (resp.event.case === "messageCreated") {
+              const createdMsg = resp.event.value.message;
+              const evType = createdMsg?.systemEvent?.type;
+              if (
+                createdMsg?.isSystem &&
+                (evType === "MEMBER_REMOVED" || evType === "MEMBER_LEFT")
+              ) {
+                onGroupMembershipChangeRef.current?.(createdMsg);
+              } else if (
+                createdMsg?.isSystem &&
+                evType === "peer_key_rotated"
+              ) {
+                onPeerKeyRotatedRef.current?.(
+                  Boolean(createdMsg.systemEvent?.actorIsSelf),
+                  createdMsg.systemEvent?.actorPeerId ?? "",
+                );
+              }
             }
             applyEventToCache(queryClient, resp);
           }

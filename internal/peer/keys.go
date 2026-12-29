@@ -13,15 +13,15 @@ import (
 )
 
 // EnsureServerKeys idempotently ensures an active mldsa65-ed25519-v1 signing
-// keypair exists in server_keys and returns it.
+// keypair exists in server_keys and returns it with its decrypted private key.
 func EnsureServerKeys(
 	ctx context.Context,
 	st *store.Store,
 	reg *peercrypto.Registry,
 	now func() time.Time,
-) (sqlcgen.ServerKey, error) {
+) (store.ServerKey, error) {
 	if st == nil {
-		return sqlcgen.ServerKey{}, errors.New("store is required")
+		return store.ServerKey{}, errors.New("store is required")
 	}
 	if reg == nil {
 		reg = peercrypto.DefaultRegistry()
@@ -30,43 +30,71 @@ func EnsureServerKeys(
 		now = time.Now
 	}
 
-	var key sqlcgen.ServerKey
+	// Check outside the write transaction first so crypto runs outside BEGIN IMMEDIATE.
+	existing, lookupErr := st.Reader().GetActiveServerKeyBySuite(ctx, peercrypto.SuiteIDMLDSA65Ed25519V1)
+	if lookupErr == nil {
+		return st.DecryptServerKey(existing)
+	}
+	if !errors.Is(lookupErr, sql.ErrNoRows) {
+		return store.ServerKey{}, fmt.Errorf("lookup active server key: %w", lookupErr)
+	}
+
+	suite, suiteErr := reg.Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
+	if suiteErr != nil {
+		return store.ServerKey{}, fmt.Errorf("resolve default signing suite: %w", suiteErr)
+	}
+	pub, priv, genErr := suite.GenerateKey()
+	if genErr != nil {
+		return store.ServerKey{}, fmt.Errorf("generate server keypair: %w", genErr)
+	}
+	keyID := peercrypto.KeyID(suite.ID(), pub)
+	privCT, privNonce, encErr := st.EncryptServerPrivateKey(keyID, priv)
+	if encErr != nil {
+		return store.ServerKey{}, fmt.Errorf("encrypt server private key: %w", encErr)
+	}
+	createdAt := now().UnixMilli()
+
+	var insertedRow sqlcgen.ServerKey
+	var alreadyExisted bool
 	err := st.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		existing, lookupErr := q.GetActiveServerKeyBySuite(ctx, peercrypto.SuiteIDMLDSA65Ed25519V1)
-		if lookupErr == nil {
-			key = existing
+		cur, txLookupErr := q.GetActiveServerKeyBySuite(ctx, peercrypto.SuiteIDMLDSA65Ed25519V1)
+		if txLookupErr == nil {
+			insertedRow = cur
+			alreadyExisted = true
 			return nil
 		}
-		if !errors.Is(lookupErr, sql.ErrNoRows) {
-			return fmt.Errorf("lookup active server key: %w", lookupErr)
-		}
-
-		suite, suiteErr := reg.Get(peercrypto.SuiteIDMLDSA65Ed25519V1)
-		if suiteErr != nil {
-			return fmt.Errorf("resolve default signing suite: %w", suiteErr)
-		}
-
-		pub, priv, genErr := suite.GenerateKey()
-		if genErr != nil {
-			return fmt.Errorf("generate server keypair: %w", genErr)
+		if !errors.Is(txLookupErr, sql.ErrNoRows) {
+			return fmt.Errorf("lookup active server key: %w", txLookupErr)
 		}
 
 		inserted, insertErr := q.InsertServerKey(ctx, sqlcgen.InsertServerKeyParams{
-			SuiteID:    suite.ID(),
-			KeyID:      peercrypto.KeyID(suite.ID(), pub),
-			PublicKey:  pub,
-			PrivateKey: priv,
-			IsActive:   1,
-			CreatedAt:  now().UnixMilli(),
+			SuiteID:              suite.ID(),
+			KeyID:                keyID,
+			PublicKey:            pub,
+			PrivateKeyCiphertext: privCT,
+			PrivateKeyNonce:      privNonce,
+			IsActive:             1,
+			CreatedAt:            createdAt,
 		})
 		if insertErr != nil {
 			return fmt.Errorf("persist server keypair: %w", insertErr)
 		}
-		key = inserted
+		insertedRow = inserted
 		return nil
 	})
 	if err != nil {
-		return sqlcgen.ServerKey{}, err
+		return store.ServerKey{}, err
 	}
-	return key, nil
+	if alreadyExisted {
+		return st.DecryptServerKey(insertedRow)
+	}
+	return store.ServerKey{
+		ID:         insertedRow.ID,
+		SuiteID:    insertedRow.SuiteID,
+		KeyID:      insertedRow.KeyID,
+		PublicKey:  insertedRow.PublicKey,
+		PrivateKey: priv,
+		IsActive:   insertedRow.IsActive,
+		CreatedAt:  insertedRow.CreatedAt,
+	}, nil
 }

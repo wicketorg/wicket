@@ -161,6 +161,14 @@ func (s *Service) FinishSetup(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "challenge_id and credential_json are required")
 	}
 
+	passkeyName, nameErr := nameutil.Validate(req.GetPasskeyName(), "passkey name")
+	if nameErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, nameErr.Error()).WithCause(nameErr)
+	}
+	if passkeyName == "" {
+		passkeyName = "Passkey"
+	}
+
 	entry, ok := s.challenges.consume(challengeID, challengeSetup)
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired setup challenge")
@@ -180,11 +188,6 @@ func (s *Service) FinishSetup(
 	credJSON, err := json.Marshal(cred)
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInternal, "marshal credential: %v", err).WithCause(err)
-	}
-
-	passkeyName := strings.TrimSpace(req.GetPasskeyName())
-	if passkeyName == "" {
-		passkeyName = "Passkey"
 	}
 
 	sessionToken, sessionHash, err := generateToken()

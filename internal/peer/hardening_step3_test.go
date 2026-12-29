@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"bytes"
 	"testing"
 	"time"
 	"uuid"
@@ -20,7 +21,7 @@ func TestAcceptInviteBlockedPeerAndRateLimit(t *testing.T) {
 
 	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	nowMs := now.UnixMilli()
-	st, err := store.Open(t.Context(), t.TempDir()+"/wicket.db")
+	st, err := store.Open(t.Context(), t.TempDir()+"/wicket.db", store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -49,13 +50,24 @@ func TestAcceptInviteBlockedPeerAndRateLimit(t *testing.T) {
 	}
 	keyID := peercrypto.KeyID(suite.ID(), pub)
 
+	urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL("https://joiner.example.com")
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, "Joiner")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	var peerRow sqlcgen.Peer
 	if txErr := st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var pErr error
 		peerRow, pErr = q.InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
 			PublicID:                uuid.NewV7().String(),
-			BaseUrl:                 "https://joiner.example.com",
-			DisplayName:             "Joiner",
+			BaseUrlCiphertext:       urlCT,
+			BaseUrlNonce:            urlNonce,
+			BaseUrlBlindIndex:       urlIdx,
+			DisplayNameCiphertext:   nameCT,
+			DisplayNameNonce:        nameNonce,
 			SupportedSuites:         suite.ID(),
 			DisplayNameSelfAsserted: 0,
 			CreatedAt:               nowMs,

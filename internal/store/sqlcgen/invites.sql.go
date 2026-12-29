@@ -40,7 +40,7 @@ func (q *Queries) ConsumeInvite(ctx context.Context, arg ConsumeInviteParams) (i
 }
 
 const getInviteByPublicID = `-- name: GetInviteByPublicID :one
-SELECT id, public_id, token_hash, label, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
+SELECT id, public_id, token_hash, label_ciphertext, label_nonce, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
 FROM invites
 WHERE public_id = ?
 `
@@ -52,7 +52,8 @@ func (q *Queries) GetInviteByPublicID(ctx context.Context, publicID string) (Inv
 		&i.ID,
 		&i.PublicID,
 		&i.TokenHash,
-		&i.Label,
+		&i.LabelCiphertext,
+		&i.LabelNonce,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
@@ -63,7 +64,7 @@ func (q *Queries) GetInviteByPublicID(ctx context.Context, publicID string) (Inv
 }
 
 const getInviteByTokenHash = `-- name: GetInviteByTokenHash :one
-SELECT id, public_id, token_hash, label, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
+SELECT id, public_id, token_hash, label_ciphertext, label_nonce, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
 FROM invites
 WHERE token_hash = ?
 `
@@ -75,7 +76,8 @@ func (q *Queries) GetInviteByTokenHash(ctx context.Context, tokenHash []byte) (I
 		&i.ID,
 		&i.PublicID,
 		&i.TokenHash,
-		&i.Label,
+		&i.LabelCiphertext,
+		&i.LabelNonce,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
@@ -86,24 +88,26 @@ func (q *Queries) GetInviteByTokenHash(ctx context.Context, tokenHash []byte) (I
 }
 
 const insertInvite = `-- name: InsertInvite :one
-INSERT INTO invites (public_id, token_hash, label, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?)
-RETURNING id, public_id, token_hash, label, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
+INSERT INTO invites (public_id, token_hash, label_ciphertext, label_nonce, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, token_hash, label_ciphertext, label_nonce, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
 `
 
 type InsertInviteParams struct {
-	PublicID  string
-	TokenHash []byte
-	Label     string
-	CreatedAt int64
-	ExpiresAt int64
+	PublicID        string
+	TokenHash       []byte
+	LabelCiphertext []byte
+	LabelNonce      []byte
+	CreatedAt       int64
+	ExpiresAt       int64
 }
 
 func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Invite, error) {
 	row := q.db.QueryRowContext(ctx, insertInvite,
 		arg.PublicID,
 		arg.TokenHash,
-		arg.Label,
+		arg.LabelCiphertext,
+		arg.LabelNonce,
 		arg.CreatedAt,
 		arg.ExpiresAt,
 	)
@@ -112,7 +116,8 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Inv
 		&i.ID,
 		&i.PublicID,
 		&i.TokenHash,
-		&i.Label,
+		&i.LabelCiphertext,
+		&i.LabelNonce,
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.ConsumedAt,
@@ -123,7 +128,7 @@ func (q *Queries) InsertInvite(ctx context.Context, arg InsertInviteParams) (Inv
 }
 
 const listPendingInvites = `-- name: ListPendingInvites :many
-SELECT id, public_id, token_hash, label, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
+SELECT id, public_id, token_hash, label_ciphertext, label_nonce, created_at, expires_at, consumed_at, consumed_by_peer_id, revoked_at
 FROM invites
 WHERE consumed_at IS NULL
   AND revoked_at IS NULL
@@ -144,7 +149,8 @@ func (q *Queries) ListPendingInvites(ctx context.Context, expiresAt int64) ([]In
 			&i.ID,
 			&i.PublicID,
 			&i.TokenHash,
-			&i.Label,
+			&i.LabelCiphertext,
+			&i.LabelNonce,
 			&i.CreatedAt,
 			&i.ExpiresAt,
 			&i.ConsumedAt,
@@ -179,6 +185,21 @@ type RevokeInviteByPublicIDParams struct {
 
 func (q *Queries) RevokeInviteByPublicID(ctx context.Context, arg RevokeInviteByPublicIDParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokeInviteByPublicID, arg.RevokedAt, arg.PublicID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokePendingInvites = `-- name: RevokePendingInvites :execrows
+UPDATE invites
+SET revoked_at = ?
+WHERE consumed_at IS NULL
+  AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokePendingInvites(ctx context.Context, revokedAt sql.NullInt64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokePendingInvites, revokedAt)
 	if err != nil {
 		return 0, err
 	}

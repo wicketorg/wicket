@@ -21,7 +21,13 @@ import {
 import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { GroupMembersPanel } from "../components/GroupMembersPanel";
-import { BackIcon, CloseIcon, GroupIcon, SendIcon } from "../components/Icons";
+import {
+  BackIcon,
+  CloseIcon,
+  GroupIcon,
+  LockIcon,
+  SendIcon,
+} from "../components/Icons";
 import {
   type ListContactsResponse,
   type ListConversationsResponse,
@@ -30,6 +36,18 @@ import {
   MessageStatus,
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import {
+  useDecryptedContactNames,
+  useDecryptedGroupNames,
+  useDecryptedMessages,
+  useDecryptedSystemEventNames,
+} from "../lib/e2ee/hooks";
+import {
+  DECRYPTING_PREVIEW,
+  ENCRYPTED_PREVIEW_LOCKED,
+  UNDECRYPTABLE_TEXT,
+} from "../lib/e2ee/manager";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
 import {
   extractVerifiedHost,
@@ -46,6 +64,7 @@ import {
   MESSAGE_PAGE_SIZE,
   upsertMessageInCache,
 } from "../lib/messages";
+import { useModalFocus } from "../lib/useModalFocus";
 
 const NEAR_BOTTOM_THRESHOLD_PX = 96;
 const DOUBLE_TAP_WINDOW_MS = 300;
@@ -178,6 +197,7 @@ function formatGroupDeliveryLabel(msg: Message): string | null {
 function MessageDetailsDialog({
   conversationId,
   message,
+  decryptedContactNames,
   canRetry,
   isRetrying,
   retryDisabled,
@@ -186,6 +206,7 @@ function MessageDetailsDialog({
 }: {
   conversationId: string;
   message: Message;
+  decryptedContactNames: ReadonlyMap<string, string>;
   canRetry: boolean;
   isRetrying: boolean;
   retryDisabled: boolean;
@@ -193,6 +214,7 @@ function MessageDetailsDialog({
   onClose: () => void;
 }) {
   const { client } = useWicketClients();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const isOutgoing = message.direction === MessageDirection.OUTGOING;
 
@@ -218,7 +240,12 @@ function MessageDetailsDialog({
   }, [isOutgoing, membersQuery.data?.members, message.senderPeerId]);
 
   const senderName =
-    senderMember?.displayName || message.senderDisplayName || "Unknown";
+    (message.senderPeerId
+      ? decryptedContactNames.get(message.senderPeerId)
+      : undefined) ||
+    senderMember?.displayName ||
+    message.senderDisplayName ||
+    "Unknown";
   const senderHost = extractVerifiedHost(
     senderMember?.baseUrl || message.senderBaseUrl,
   );
@@ -229,26 +256,11 @@ function MessageDetailsDialog({
         ? "Admin"
         : "Member";
 
-  useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    closeButtonRef.current?.focus();
-
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-      if (previouslyFocused && document.contains(previouslyFocused)) {
-        previouslyFocused.focus();
-      }
-    };
-  }, [onClose]);
+  useModalFocus({
+    dialogRef,
+    initialFocusRef: closeButtonRef,
+    onClose,
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -260,6 +272,7 @@ function MessageDetailsDialog({
         className="fixed inset-0 bg-black/40"
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="message-details-title"
@@ -358,7 +371,13 @@ function MessageDetailsDialog({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 truncate text-wk-text">
                         <span className="font-medium">
-                          <bdi>{delivery.displayName || "Unknown"}</bdi>
+                          <bdi>
+                            {(delivery.peerId
+                              ? decryptedContactNames.get(delivery.peerId)
+                              : undefined) ||
+                              delivery.displayName ||
+                              "Unknown"}
+                          </bdi>
                         </span>
                         {host ? (
                           <>
@@ -597,10 +616,23 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   });
 
   const peer = conversation?.peer ?? contactPeer;
+  const e2ee = useE2EE();
 
   const messages = useMemo(
     () => flattenChronologicalMessages(messagesQuery.data),
     [messagesQuery.data],
+  );
+
+  const decryptedMessages = useDecryptedMessages(messages);
+  const decryptedGroupNames = useDecryptedGroupNames(
+    conversation ? [conversation] : [],
+  );
+  const decryptedContactNames = useDecryptedContactNames(
+    peer ? [...contacts, peer] : contacts,
+  );
+  const decryptedSystemNames = useDecryptedSystemEventNames(
+    conversationId,
+    messages,
   );
 
   const { memberByPeerId, contactByPeerId, collidingPeerIds, resolvePeerName } =
@@ -651,17 +683,29 @@ function ChatThread({ conversationId }: { conversationId: string }) {
         ...messageSenders,
       ];
       const colliding = findCollidingPeerIds(entries);
-      const resolve = (peerId: string): string =>
-        mByPeerId.get(peerId)?.displayName ||
-        cByPeerId.get(peerId)?.displayName ||
-        "";
+      const resolve = (peerId: string): string => {
+        const member = mByPeerId.get(peerId);
+        const contact = cByPeerId.get(peerId);
+        const convPeer = peer && peer.id === peerId ? peer : undefined;
+        const name =
+          decryptedContactNames.get(peerId)?.trim() ||
+          member?.displayName.trim() ||
+          contact?.displayName.trim() ||
+          convPeer?.displayName.trim();
+        if (name) {
+          return name;
+        }
+        return extractVerifiedHost(
+          member?.baseUrl || contact?.baseUrl || convPeer?.baseUrl || "",
+        );
+      };
       return {
         memberByPeerId: mByPeerId,
         contactByPeerId: cByPeerId,
         collidingPeerIds: colliding,
         resolvePeerName: resolve,
       };
-    }, [contacts, groupMembers, messages]);
+    }, [contacts, decryptedContactNames, groupMembers, messages, peer]);
 
   const newestMessageId = messages[messages.length - 1]?.id ?? null;
   const [sendScrollCount, setSendScrollCount] = useState(0);
@@ -705,17 +749,20 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   }, [newestMessageId, sendScrollCount]);
 
   const sendMutation = useMutation({
-    mutationFn: (body: string) =>
-      client.sendMessage({
-        conversationId,
-        contentType: "text/plain",
-        body,
-      }),
-    onSuccess: (resp) => {
+    mutationFn: async (body: string) => {
+      if (!conversation) {
+        throw new Error("Conversation not found.");
+      }
+      if (e2ee.status !== "unlocked") {
+        throw new Error("Unlock your encryption keys before sending messages.");
+      }
+      return e2ee.manager.encryptAndSendMessage(conversation, body);
+    },
+    onSuccess: (message) => {
       setDraft("");
       setSendError(null);
-      if (resp.message) {
-        upsertMessageInCache(queryClient, resp.message);
+      if (message) {
+        upsertMessageInCache(queryClient, message);
         setSendScrollCount((count) => count + 1);
       }
       void queryClient.invalidateQueries({
@@ -825,9 +872,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   }
 
   const title = isGroup
-    ? conversation.name || "Untitled group"
+    ? decryptedGroupNames.get(conversation.id) || "Untitled group"
     : peer
-      ? peer.displayName
+      ? decryptedContactNames.get(peer.id) || peer.displayName
       : "Conversation";
   const groupSubtitle = isGroup
     ? `${conversation.memberCount} ${conversation.memberCount === 1 ? "member" : "members"}`
@@ -855,6 +902,13 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   Group
                 </span>
               ) : null}
+              <span
+                title="End-to-end encrypted"
+                className="inline-flex shrink-0 items-center text-wk-muted"
+              >
+                <LockIcon className="h-3.5 w-3.5" />
+                <span className="sr-only">End-to-end encrypted</span>
+              </span>
             </div>
             {isGroup && groupSubtitle ? (
               <p className="truncate text-xs text-wk-muted">{groupSubtitle}</p>
@@ -965,8 +1019,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                 {messages.map((msg, index) => {
                   if (msg.isSystem) {
                     const systemText = msg.systemEvent
-                      ? formatSystemEvent(msg.systemEvent, resolvePeerName)
-                      : msg.body;
+                      ? formatSystemEvent(
+                          msg.systemEvent,
+                          resolvePeerName,
+                          decryptedSystemNames.get(msg.id),
+                        )
+                      : "Group updated";
                     return (
                       <li
                         key={msg.id}
@@ -1037,6 +1095,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                     Boolean(msg.senderPeerId) &&
                     collidingPeerIds.has(msg.senderPeerId);
                   const senderDisplayName =
+                    (senderContact?.id
+                      ? decryptedContactNames.get(senderContact.id)
+                      : undefined) ||
+                    (msg.senderPeerId
+                      ? decryptedContactNames.get(msg.senderPeerId)
+                      : undefined) ||
                     senderMember?.displayName ||
                     senderContact?.displayName ||
                     msg.senderDisplayName ||
@@ -1061,6 +1125,27 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       ? "rounded-br-[var(--wk-radius-bubble-tail)]"
                       : "rounded-bl-[var(--wk-radius-bubble-tail)]"
                     : "";
+
+                  const cachedMessageText = decryptedMessages.get(msg.id);
+                  const isMessageUndecryptable =
+                    cachedMessageText === UNDECRYPTABLE_TEXT ||
+                    (cachedMessageText === undefined &&
+                      e2ee.status === "unlocked" &&
+                      e2ee.manager.isMessageUndecryptable(
+                        msg.conversationId,
+                        msg.id,
+                      ));
+                  const isMessageDecrypting =
+                    cachedMessageText === undefined &&
+                    e2ee.status === "unlocked" &&
+                    !isMessageUndecryptable;
+                  const messageText =
+                    cachedMessageText ??
+                    (e2ee.status !== "unlocked"
+                      ? ENCRYPTED_PREVIEW_LOCKED
+                      : isMessageUndecryptable
+                        ? UNDECRYPTABLE_TEXT
+                        : DECRYPTING_PREVIEW);
 
                   return (
                     <li
@@ -1106,8 +1191,14 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                             : "bg-wk-raised text-wk-text"
                         }`}
                       >
-                        <p className="whitespace-pre-wrap break-words">
-                          {msg.body}
+                        <p
+                          className={`whitespace-pre-wrap break-words ${
+                            isMessageUndecryptable || isMessageDecrypting
+                              ? "italic opacity-80"
+                              : ""
+                          }`}
+                        >
+                          {messageText}
                         </p>
                       </div>
 
@@ -1212,14 +1303,22 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       }
                     }}
                     onKeyDown={handleKeyDown}
-                    disabled={sendMutation.isPending}
-                    placeholder="Write a message…"
+                    disabled={
+                      sendMutation.isPending || e2ee.status !== "unlocked"
+                    }
+                    placeholder={
+                      e2ee.status !== "unlocked"
+                        ? "Unlock encryption keys to send messages…"
+                        : "Write a message…"
+                    }
                     className="min-h-11 flex-1 resize-none rounded-xl border border-wk-line bg-wk-side px-3.5 py-2.5 text-sm text-wk-text placeholder:text-wk-muted focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
                   />
                   <button
                     type="submit"
                     disabled={
-                      sendMutation.isPending || draft.trim().length === 0
+                      sendMutation.isPending ||
+                      e2ee.status !== "unlocked" ||
+                      draft.trim().length === 0
                     }
                     className="inline-flex h-11 min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-wk-own px-4 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                   >
@@ -1283,6 +1382,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
               <MessageDetailsDialog
                 conversationId={conversationId}
                 message={targetMsg}
+                decryptedContactNames={decryptedContactNames}
                 canRetry={targetFailed && !isLeft}
                 isRetrying={
                   retryMutation.isPending &&

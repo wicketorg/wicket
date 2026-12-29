@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
@@ -9,12 +9,19 @@ import {
   GroupInviteSchema,
   GroupMemberSchema,
   ListContactsResponseSchema,
+  ListConversationsResponseSchema,
   ListDMRequestsResponseSchema,
   ListGroupInvitesResponseSchema,
   RespondDMRequestResponseSchema,
   RespondGroupInviteResponseSchema,
 } from "../gen/wicket/v1/client_pb";
-import { createMockClients, renderApp } from "../test/mockClients";
+import { createMemoryKeyCache } from "../lib/e2ee";
+import {
+  createMockClients,
+  encryptTestGroupName,
+  renderApp,
+  seedTestGroupMetaState,
+} from "../test/mockClients";
 
 describe("PendingRequestsSection", () => {
   it("stays hidden when there are no pending incoming group invites or pending DM requests", async () => {
@@ -27,13 +34,11 @@ describe("PendingRequestsSection", () => {
             inviteId: "inv-out",
             direction: "outgoing",
             status: "pending",
-            groupName: "Outgoing Group",
           }),
           create(GroupInviteSchema, {
             inviteId: "inv-dec",
             direction: "incoming",
             status: "declined",
-            groupName: "Old Group",
           }),
         ],
       }),
@@ -101,7 +106,28 @@ describe("PendingRequestsSection", () => {
 
   it("collapses by default, matches invite roster against contacts, and accepts or declines requests", async () => {
     const user = userEvent.setup();
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-1");
+    await seedTestGroupMetaState(ratchetStates, "grp-2");
+    const hikingEnc = await encryptTestGroupName("grp-1", "Hiking Club");
+    const bookEnc = await encryptTestGroupName("grp-2", "Book Club");
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-1",
+            kind: "group",
+            encryptedName: hikingEnc,
+          }),
+          create(ConversationSchema, {
+            id: "grp-2",
+            kind: "group",
+            encryptedName: bookEnc,
+          }),
+        ],
+      }),
+    );
 
     client.listContacts.mockResolvedValue(
       create(ListContactsResponseSchema, {
@@ -122,7 +148,7 @@ describe("PendingRequestsSection", () => {
           create(GroupInviteSchema, {
             inviteId: "inv-1",
             groupId: "grp-1",
-            groupName: "Hiking Club",
+            encryptedName: hikingEnc,
             direction: "incoming",
             inviterDisplayName: "Priya Nair",
             inviterBaseUrl: "https://priya.example.com",
@@ -156,7 +182,7 @@ describe("PendingRequestsSection", () => {
             peerDisplayName: "Sam Okafor",
             peerBaseUrl: "https://sam.example.com",
             sharedGroupId: "grp-1",
-            sharedGroupNames: ["Hiking Club", "Book Club"],
+            sharedGroupIds: ["grp-1", "grp-2"],
             direction: "incoming",
             status: "pending",
             expiresAtUnixMs: 1735689600000n,
@@ -170,7 +196,10 @@ describe("PendingRequestsSection", () => {
         conversation: create(ConversationSchema, {
           id: "conv-grp-1",
           kind: "group",
-          name: "Hiking Club",
+          encryptedName: await encryptTestGroupName(
+            "conv-grp-1",
+            "Hiking Club",
+          ),
           memberCount: 3,
         }),
       }),
@@ -192,7 +221,9 @@ describe("PendingRequestsSection", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     const invitesList = screen.getByRole("list", { name: "Group invites" });
-    expect(within(invitesList).getByText("Hiking Club")).toBeInTheDocument();
+    expect(
+      await within(invitesList).findByText("Hiking Club"),
+    ).toBeInTheDocument();
     expect(
       within(invitesList).getByText("Hiking Club").closest("bdi"),
     ).not.toBeNull();
@@ -227,9 +258,9 @@ describe("PendingRequestsSection", () => {
     expect(within(dmList).getByText("Sam Okafor")).toBeInTheDocument();
     expect(within(dmList).getByText("sam.example.com")).toBeInTheDocument();
     expect(within(dmList).getByText(/expires /i)).toBeInTheDocument();
-    expect(within(dmList).getByText(/shared groups:/i)).toHaveTextContent(
-      "Shared groups: Hiking Club, Book Club",
-    );
+    expect(
+      await within(dmList).findByText(/shared groups:/i),
+    ).toHaveTextContent("Shared groups: Hiking Club, Book Club");
 
     await user.click(within(dmList).getByRole("button", { name: "Decline" }));
     expect(client.respondDMRequest).toHaveBeenCalledWith({
@@ -240,15 +271,29 @@ describe("PendingRequestsSection", () => {
     await user.click(
       within(invitesList).getByRole("button", { name: "Accept" }),
     );
-    expect(client.respondGroupInvite).toHaveBeenCalledWith({
-      inviteId: "inv-1",
-      accept: true,
+    await waitFor(() => {
+      expect(client.respondGroupInvite).toHaveBeenCalledWith({
+        inviteId: "inv-1",
+        accept: true,
+      });
     });
   });
 
   it("navigates to the DM conversation when accepting a DM request", async () => {
     const user = userEvent.setup();
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-trip");
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [
+          create(ConversationSchema, {
+            id: "grp-trip",
+            kind: "group",
+            encryptedName: await encryptTestGroupName("grp-trip", "Trip"),
+          }),
+        ],
+      }),
+    );
 
     client.listDMRequests.mockResolvedValue(
       create(ListDMRequestsResponseSchema, {
@@ -258,7 +303,7 @@ describe("PendingRequestsSection", () => {
             peerId: "peer-priya",
             peerDisplayName: "Priya Nair",
             peerBaseUrl: "https://priya.example.com",
-            sharedGroupNames: ["Trip"],
+            sharedGroupIds: ["grp-trip"],
             direction: "incoming",
             status: "pending",
           }),
@@ -277,7 +322,7 @@ describe("PendingRequestsSection", () => {
     await user.click(
       await screen.findByRole("button", { name: /pending\s*1/i }),
     );
-    expect(screen.getByText(/shared group:/i)).toHaveTextContent(
+    expect(await screen.findByText(/shared group:/i)).toHaveTextContent(
       "Shared group: Trip",
     );
     await user.click(screen.getByRole("button", { name: "Accept" }));
@@ -293,7 +338,9 @@ describe("PendingRequestsSection", () => {
 
   it("disambiguates a known contact in an invite roster when their local name collides with a non-contact", async () => {
     const user = userEvent.setup();
-    const { clients, client } = createMockClients();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-collide");
+    const collideEnc = await encryptTestGroupName("grp-collide", "Book Club");
 
     client.listContacts.mockResolvedValue(
       create(ListContactsResponseSchema, {
@@ -314,7 +361,7 @@ describe("PendingRequestsSection", () => {
           create(GroupInviteSchema, {
             inviteId: "inv-collide",
             groupId: "grp-collide",
-            groupName: "Book Club",
+            encryptedName: collideEnc,
             direction: "incoming",
             inviterDisplayName: "Dan",
             inviterBaseUrl: "https://dan.example.com",
@@ -355,5 +402,70 @@ describe("PendingRequestsSection", () => {
     expect(
       within(rosterItems[1] as HTMLElement).getByText("imp.example.net"),
     ).toBeInTheDocument();
+  });
+
+  it("N1: disables accepting group invites while locked and blocks accept when metadata decryption fails", async () => {
+    const user = userEvent.setup();
+    const lockedMock = createMockClients();
+    lockedMock.client.listGroupInvites.mockResolvedValue(
+      create(ListGroupInvitesResponseSchema, {
+        invites: [
+          create(GroupInviteSchema, {
+            inviteId: "inv-locked",
+            groupId: "grp-locked",
+            direction: "incoming",
+            inviterDisplayName: "Priya",
+            inviterBaseUrl: "https://priya.example.com",
+            status: "pending",
+          }),
+        ],
+      }),
+    );
+
+    const lockedView = renderApp(lockedMock.clients, "/chats", undefined, {
+      keyCache: createMemoryKeyCache(),
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /pending\s*1/i }),
+    );
+    const lockedList = screen.getByRole("list", { name: "Group invites" });
+    expect(
+      within(lockedList).getByRole("button", { name: "Accept" }),
+    ).toBeDisabled();
+    expect(
+      within(lockedList).getByRole("button", { name: "Decline" }),
+    ).toBeEnabled();
+    lockedView.unmount();
+
+    // Unlocked but invite metadata cannot be decrypted -> error alert & NO respondGroupInvite call.
+    const badMetaMock = createMockClients();
+    badMetaMock.client.listGroupInvites.mockResolvedValue(
+      create(ListGroupInvitesResponseSchema, {
+        invites: [
+          create(GroupInviteSchema, {
+            inviteId: "inv-bad-meta",
+            groupId: "grp-bad-meta",
+            direction: "incoming",
+            inviterDisplayName: "Priya",
+            inviterBaseUrl: "https://priya.example.com",
+            status: "pending",
+            encryptedName: new Uint8Array([1, 2, 3, 4]),
+          }),
+        ],
+      }),
+    );
+
+    renderApp(badMetaMock.clients, "/chats");
+    await user.click(
+      await screen.findByRole("button", { name: /pending\s*1/i }),
+    );
+    const badList = screen.getByRole("list", { name: "Group invites" });
+    const acceptBtn = within(badList).getByRole("button", { name: "Accept" });
+    await waitFor(() => expect(acceptBtn).toBeEnabled());
+    await user.click(acceptBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not decrypt this group invite/i,
+    );
+    expect(badMetaMock.client.respondGroupInvite).not.toHaveBeenCalled();
   });
 });

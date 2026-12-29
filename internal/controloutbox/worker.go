@@ -3,6 +3,7 @@
 package controloutbox
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -17,6 +18,7 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/atrest"
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -60,6 +62,12 @@ const (
 
 	// RPCTypeRespondDirectMessage sends PeerService.RespondDirectMessage.
 	RPCTypeRespondDirectMessage = "respond_direct_message"
+
+	// RPCTypeRotateKey sends PeerService.RotateKey.
+	RPCTypeRotateKey = "rotate_key"
+
+	// RPCTypeDeliverSenderKeyDistribution sends PeerService.DeliverSenderKeyDistribution.
+	RPCTypeDeliverSenderKeyDistribution = "deliver_sender_key_distribution"
 
 	finalizeDBTimeout     = 5 * time.Second
 	maxInFlightPerPeer    = peertransport.DefaultMaxInFlightPerPeer
@@ -112,6 +120,12 @@ type Config struct {
 	// group_pending_peers row before deletion. Defaults to DefaultMaxPendingPeerAttempts (10).
 	MaxPendingPeerAttempts int
 
+	// PeerAuth optionally overrides the peer authenticator used to catch up
+	// rotated peer response keys in SignedPeerCall. When nil, NewWorker
+	// constructs a default authenticator from Store, Coder, Registry,
+	// PeerClient, IsOwnAudience, Now, and Logger.
+	PeerAuth *peertransport.Authenticator
+
 	// Now overrides time.Now for deterministic tests.
 	Now func() time.Time
 
@@ -121,15 +135,21 @@ type Config struct {
 
 	// Logger records unexpected internal/DB errors. Defaults to slog.Default().
 	Logger *slog.Logger
+
+	// Observer receives synchronous notifications on control_outbox delivery
+	// outcomes. Defaults to NopObserver{}.
+	Observer Observer
 }
 
 // DeliveryContext carries the resolved peer, verified peer key (when required),
-// local signing key, and outbox row into a registered Handler.
+// local signing key, decrypted payload, and outbox row into a registered Handler.
 type DeliveryContext struct {
-	Row      sqlcgen.ControlOutbox
-	Peer     sqlcgen.Peer
-	PeerKey  sqlcgen.PeerKey
-	LocalKey sqlcgen.ServerKey
+	Row         sqlcgen.ControlOutbox
+	Payload     []byte
+	Peer        sqlcgen.Peer
+	PeerBaseURL string
+	PeerKey     sqlcgen.PeerKey
+	LocalKey    store.ServerKey
 }
 
 // PendingPeerMaterializer materializes a newly verified peer into convID's
@@ -199,6 +219,8 @@ type Worker struct {
 	handlersMu   sync.RWMutex
 	handlers     map[string]Handler
 	materializer PendingPeerMaterializer
+	peerAuth     *peertransport.Authenticator
+	observer     Observer
 
 	pendingMu       sync.Mutex
 	pendingInFlight map[pendingInFlightKey]struct{}
@@ -261,6 +283,23 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		logger = slog.Default()
 	}
 
+	peerAuth := cfg.PeerAuth
+	if peerAuth == nil {
+		auth, authErr := peertransport.NewAuthenticator(peertransport.AuthenticatorConfig{
+			Store:         st,
+			Coder:         coder,
+			Registry:      registry,
+			PeerClient:    pc,
+			IsOwnAudience: cfg.IsOwnAudience,
+			Now:           nowFn,
+			Logger:        logger,
+		})
+		if authErr != nil {
+			return nil, authErr
+		}
+		peerAuth = auth
+	}
+
 	w := &Worker{
 		store:                  st,
 		peerClient:             pc,
@@ -277,6 +316,8 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 		pendingDoneCh:          make(chan struct{}, 1),
 		handlers:               make(map[string]Handler),
 		pendingInFlight:        make(map[pendingInFlightKey]struct{}),
+		peerAuth:               peerAuth,
+		observer:               cmp.Or[Observer](cfg.Observer, NopObserver{}),
 	}
 	engine, err := peertransport.NewDeliveryEngine(peertransport.DeliveryEngineConfig[sqlcgen.ControlOutbox]{
 		Name:               "control_outbox",
@@ -307,6 +348,35 @@ func NewWorker(st *store.Store, cfg Config) (*Worker, error) {
 	return w, nil
 }
 
+// SetObserver replaces the worker's synchronous event observer. Passing nil
+// restores NopObserver{}.
+func (w *Worker) SetObserver(obs Observer) {
+	if obs == nil {
+		obs = NopObserver{}
+	}
+	w.handlersMu.Lock()
+	w.observer = obs
+	w.handlersMu.Unlock()
+}
+
+func (w *Worker) getObserver() Observer {
+	w.handlersMu.RLock()
+	obs := w.observer
+	w.handlersMu.RUnlock()
+	if obs == nil {
+		return NopObserver{}
+	}
+	return obs
+}
+
+// SetPeerAuth registers auth to resolve rotated peer response keys in
+// SignedPeerCall.
+func (w *Worker) SetPeerAuth(auth *peertransport.Authenticator) {
+	w.handlersMu.Lock()
+	w.peerAuth = auth
+	w.handlersMu.Unlock()
+}
+
 // SetPendingPeerMaterializer registers fn to materialize promoted
 // group_pending_peers rows into conversation_members using folded group state.
 func (w *Worker) SetPendingPeerMaterializer(fn PendingPeerMaterializer) {
@@ -327,10 +397,96 @@ func (w *Worker) MaxRetryWindow() time.Duration {
 	return w.maxRetryWindow
 }
 
+// EncryptedPayload holds a control_outbox payload encrypted outside a write transaction.
+type EncryptedPayload struct {
+	Ciphertext []byte
+	Nonce      []byte
+	GroupID    string
+	EventType  string
+}
+
+func extractGroupMetadata(rpcType string, payload []byte) (groupID, eventType string) {
+	if len(payload) == 0 {
+		return "", ""
+	}
+	opts := proto.UnmarshalOptions{DiscardUnknown: true}
+	switch rpcType {
+	case RPCTypeDeliverGroupInvite:
+		var req wicketv1.DeliverGroupInviteRequest
+		if opts.Unmarshal(payload, &req) == nil {
+			return req.GetProof().GetGroupId(), ""
+		}
+	case RPCTypeDeliverGroupEvent:
+		var req wicketv1.DeliverGroupEventRequest
+		if opts.Unmarshal(payload, &req) == nil {
+			return req.GetGroupId(), req.GetEventType()
+		}
+	case RPCTypeDeliverSenderKeyDistribution:
+		var req wicketv1.DeliverSenderKeyDistributionRequest
+		if opts.Unmarshal(payload, &req) == nil {
+			return req.GetGroupId(), ""
+		}
+	}
+	return "", ""
+}
+
+// EncryptPayload encrypts a control_outbox payload outside BEGIN IMMEDIATE,
+// bound to the row's immutable natural key (rpcType, peerID, dedupeKey).
+func EncryptPayload(st *store.Store, rpcType string, peerID int64, dedupeKey string, payload []byte) (EncryptedPayload, error) {
+	if payload == nil {
+		payload = []byte{}
+	}
+	groupID, eventType := extractGroupMetadata(rpcType, payload)
+	ct, nonce, err := st.EncryptControlOutboxPayload(rpcType, peerID, dedupeKey, payload)
+	if err != nil {
+		return EncryptedPayload{}, fmt.Errorf("encrypt control_outbox payload: %w", err)
+	}
+	return EncryptedPayload{
+		Ciphertext: ct,
+		Nonce:      nonce,
+		GroupID:    groupID,
+		EventType:  eventType,
+	}, nil
+}
+
+// EnqueueEncryptedTx inserts or updates a control_outbox task using a
+// pre-encrypted payload inside an active DB transaction.
+// Callers should call Wake() after the transaction commits.
+func EnqueueEncryptedTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	rpcType string,
+	peerID int64,
+	dedupeKey string,
+	enc EncryptedPayload,
+	nowMs int64,
+	maxRetryWindow time.Duration,
+) (sqlcgen.ControlOutbox, error) {
+	if maxRetryWindow <= 0 {
+		maxRetryWindow = DefaultMaxRetryWindow
+	}
+	return q.UpsertControlOutbox(ctx, sqlcgen.UpsertControlOutboxParams{
+		RpcType:           rpcType,
+		PeerID:            peerID,
+		DedupeKey:         dedupeKey,
+		GroupID:           sql.NullString{String: enc.GroupID, Valid: enc.GroupID != ""},
+		EventType:         sql.NullString{String: enc.EventType, Valid: enc.EventType != ""},
+		PayloadCiphertext: enc.Ciphertext,
+		PayloadNonce:      enc.Nonce,
+		Attempts:          0,
+		NextAttemptAt:     nowMs,
+		MaxRetryUntil:     nowMs + maxRetryWindow.Milliseconds(),
+		LastError:         "",
+		CreatedAt:         nowMs,
+		UpdatedAt:         nowMs,
+	})
+}
+
 // EnqueueTx inserts or updates a control_outbox task inside an active DB transaction.
 // Callers should call Wake() after the transaction commits.
 func EnqueueTx(
 	ctx context.Context,
+	st *store.Store,
 	q *sqlcgen.Queries,
 	rpcType string,
 	peerID int64,
@@ -339,24 +495,11 @@ func EnqueueTx(
 	nowMs int64,
 	maxRetryWindow time.Duration,
 ) (sqlcgen.ControlOutbox, error) {
-	if maxRetryWindow <= 0 {
-		maxRetryWindow = DefaultMaxRetryWindow
+	enc, err := EncryptPayload(st, rpcType, peerID, dedupeKey, payload)
+	if err != nil {
+		return sqlcgen.ControlOutbox{}, err
 	}
-	if payload == nil {
-		payload = []byte{}
-	}
-	return q.UpsertControlOutbox(ctx, sqlcgen.UpsertControlOutboxParams{
-		RpcType:       rpcType,
-		PeerID:        peerID,
-		DedupeKey:     dedupeKey,
-		Payload:       payload,
-		Attempts:      0,
-		NextAttemptAt: nowMs,
-		MaxRetryUntil: nowMs + maxRetryWindow.Milliseconds(),
-		LastError:     "",
-		CreatedAt:     nowMs,
-		UpdatedAt:     nowMs,
-	})
+	return EnqueueEncryptedTx(ctx, q, rpcType, peerID, dedupeKey, enc, nowMs, maxRetryWindow)
 }
 
 // Wake signals both the control_outbox delivery engine and the pending-peer
@@ -382,6 +525,36 @@ func (w *Worker) Run(ctx context.Context) {
 	wg.Go(func() {
 		w.runPendingPeers(ctx)
 	})
+}
+
+// DrainDue synchronously drains all currently due control_outbox rows and
+// group_pending_peers rows until neither dispatches further work (or ctx is
+// canceled). It returns the total number of rows dispatched. Intended for
+// deterministic tests.
+func (w *Worker) DrainDue(ctx context.Context) int {
+	total := 0
+	for ctx.Err() == nil {
+		dispatched := w.engine.DrainDue(ctx) + w.drainDuePendingPeers(ctx)
+		total += dispatched
+		if dispatched == 0 {
+			return total
+		}
+	}
+	return total
+}
+
+func (w *Worker) drainDuePendingPeers(ctx context.Context) int {
+	total := 0
+	for ctx.Err() == nil {
+		var wg sync.WaitGroup
+		dispatched := w.dispatchDuePendingPeers(ctx, &wg)
+		wg.Wait()
+		total += dispatched
+		if dispatched == 0 {
+			return total
+		}
+	}
+	return total
 }
 
 func (w *Worker) runPendingPeers(ctx context.Context) {
@@ -425,13 +598,18 @@ func (w *Worker) PromotePendingPeerByKeyID(ctx context.Context, expectedKeyID st
 	var lastTransientErr error
 	var lastPermErr error
 	for _, row := range rows {
-		urlKey := makePendingInFlightKey(row.ExpectedKeyID, row.BaseUrl).baseURL
+		rawBaseURL, decErr := w.store.DecryptPendingPeerBaseURL(row.ConversationID, row.ExpectedKeyID, row.BaseUrlCiphertext, row.BaseUrlNonce)
+		if decErr != nil {
+			lastPermErr = Permanent(fmt.Errorf("decrypt pending peer base_url: %w", decErr))
+			continue
+		}
+		urlKey := makePendingInFlightKey(row.ExpectedKeyID, rawBaseURL).baseURL
 		if _, dup := seenURLs[urlKey]; dup {
 			continue
 		}
 		seenURLs[urlKey] = struct{}{}
 
-		peerRow, pk, promErr := w.promotePendingPeerRow(ctx, row)
+		peerRow, pk, promErr := w.promotePendingPeerRow(ctx, row, rawBaseURL)
 		if promErr == nil {
 			return peerRow, pk, nil
 		}
@@ -474,7 +652,11 @@ func (w *Worker) PromotePendingPeerForConversation(ctx context.Context, convID i
 		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, err
 	}
 
-	peerRow, pk, promErr := w.promotePendingPeerRow(ctx, row)
+	rawBaseURL, decErr := w.store.DecryptPendingPeerBaseURL(row.ConversationID, row.ExpectedKeyID, row.BaseUrlCiphertext, row.BaseUrlNonce)
+	if decErr != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(fmt.Errorf("decrypt pending peer base_url: %w", decErr))
+	}
+	peerRow, pk, promErr := w.promotePendingPeerRow(ctx, row, rawBaseURL)
 	if errors.Is(promErr, sql.ErrNoRows) {
 		return w.lookupPromotedPeer(ctx, expectedKeyID)
 	}
@@ -503,11 +685,12 @@ func (w *Worker) MaterializePendingPeersTx(
 	if err != nil {
 		return nil, false, nil //nolint:nilerr // invalid base URL cannot match pending rows
 	}
+	pendingBlindIdx := w.store.PendingPeerBaseURLBlindIndex(normURL)
 	pendingRows, err := q.ListGroupPendingPeersByKeyID(ctx, keyID)
 	if err != nil {
 		return nil, false, err
 	}
-	matching := filterPendingByBaseURL(pendingRows, normURL)
+	matching := filterPendingByBaseURLBlindIndex(pendingRows, pendingBlindIdx)
 	if len(matching) == 0 {
 		return nil, false, nil
 	}
@@ -530,11 +713,10 @@ func (w *Worker) lookupPromotedPeer(ctx context.Context, expectedKeyID string) (
 	return peerRow, pk, nil
 }
 
-func filterPendingByBaseURL(rows []sqlcgen.GroupPendingPeer, normBaseURL string) []sqlcgen.GroupPendingPeer {
+func filterPendingByBaseURLBlindIndex(rows []sqlcgen.GroupPendingPeer, pendingBlindIdx []byte) []sqlcgen.GroupPendingPeer {
 	matching := make([]sqlcgen.GroupPendingPeer, 0, len(rows))
 	for _, pRow := range rows {
-		normURL, normErr := peerclient.NormalizeBaseURL(pRow.BaseUrl)
-		if normErr == nil && normURL == normBaseURL {
+		if bytes.Equal(pRow.BaseUrlBlindIndex, pendingBlindIdx) {
 			matching = append(matching, pRow)
 		}
 	}
@@ -582,13 +764,13 @@ func (w *Worker) materializeMatchingPendingRowsTx(
 	return brokerEventIDs, wakeOutbox, nil
 }
 
-func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPendingPeer) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
+func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPendingPeer, rawBaseURL string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
 	if row.ExpectedKeyID == "" {
 		w.deletePendingPeerRow(ctx, row)
 		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, Permanent(errors.New("pending peer has empty expected_key_id"))
 	}
 
-	verified, err := w.peerClient.FetchVerifiedServerKey(ctx, row.BaseUrl, row.ExpectedKeyID)
+	verified, err := w.peerClient.FetchVerifiedServerKey(ctx, rawBaseURL, row.ExpectedKeyID)
 	if err != nil {
 		if errors.Is(err, ErrPermanent) || peerclient.IsPermanentPeerError(err) {
 			w.deletePendingPeerRow(ctx, row)
@@ -611,17 +793,49 @@ func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPen
 	wakeOutbox := false
 	var conflictMsg string
 
+	// Compute blind indexes and encrypt verified URL/display name outside BEGIN IMMEDIATE.
+	verifiedURLCT, verifiedURLNonce, verifiedURLIdx, encErr := w.store.EncryptPeerBaseURL(verified.BaseURL)
+	if encErr != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, fmt.Errorf("encrypt verified peer base_url: %w", encErr)
+	}
+	pendingBlindIdx := w.store.PendingPeerBaseURLBlindIndex(verified.BaseURL)
+	rawDisplayName, decErr := w.store.DecryptPendingPeerDisplayName(row.ConversationID, row.ExpectedKeyID, row.DisplayNameCiphertext, row.DisplayNameNonce)
+	if decErr != nil {
+		w.logger.Warn("control_outbox: decrypt pending peer display_name failed",
+			"conversation_id", row.ConversationID,
+			"expected_key_id", row.ExpectedKeyID,
+			"error", decErr,
+		)
+	}
+	displayName := nameutil.SanitizeTruncate(rawDisplayName)
+	if displayName == "" {
+		if preRows, listErr := w.store.Reader().ListGroupPendingPeersByKeyID(dbCtx, verified.KeyID); listErr == nil {
+			for _, pRow := range filterPendingByBaseURLBlindIndex(preRows, pendingBlindIdx) {
+				if decName, decErr := w.store.DecryptPendingPeerDisplayName(pRow.ConversationID, pRow.ExpectedKeyID, pRow.DisplayNameCiphertext, pRow.DisplayNameNonce); decErr == nil {
+					if name := nameutil.SanitizeTruncate(decName); name != "" {
+						displayName = name
+						break
+					}
+				}
+			}
+		}
+	}
+	nameCT, nameNonce, nameEncErr := w.store.EncryptPeerDisplayName(verifiedURLIdx, cmp.Or(displayName, verified.BaseURL))
+	if nameEncErr != nil {
+		return sqlcgen.Peer{}, sqlcgen.PeerKey{}, fmt.Errorf("encrypt verified group peer display_name: %w", nameEncErr)
+	}
+
 	txErr := w.store.WithTx(dbCtx, func(q *sqlcgen.Queries) error {
 		pendingRows, listErr := q.ListGroupPendingPeersByKeyID(dbCtx, verified.KeyID)
 		if listErr != nil {
 			return listErr
 		}
-		matching := filterPendingByBaseURL(pendingRows, verified.BaseURL)
+		matching := filterPendingByBaseURLBlindIndex(pendingRows, pendingBlindIdx)
 
 		existingKey, keyErr := q.GetPeerWithKeyByKeyID(dbCtx, verified.KeyID)
 		switch {
 		case keyErr == nil:
-			if existingKey.BaseUrl != verified.BaseURL {
+			if !bytes.Equal(existingKey.BaseUrlBlindIndex, verifiedURLIdx) {
 				for _, pRow := range matching {
 					if delErr := q.DeleteGroupPendingPeer(dbCtx, sqlcgen.DeleteGroupPendingPeerParams{
 						ConversationID: pRow.ConversationID,
@@ -648,7 +862,7 @@ func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPen
 			if len(matching) == 0 {
 				return sql.ErrNoRows
 			}
-			if _, urlErr := q.GetPeerByBaseURL(dbCtx, verified.BaseURL); urlErr == nil {
+			if _, urlErr := q.GetPeerByBaseURLBlindIndex(dbCtx, verifiedURLIdx); urlErr == nil {
 				for _, pRow := range matching {
 					if delErr := q.DeleteGroupPendingPeer(dbCtx, sqlcgen.DeleteGroupPendingPeerParams{
 						ConversationID: pRow.ConversationID,
@@ -663,20 +877,13 @@ func (w *Worker) promotePendingPeerRow(ctx context.Context, row sqlcgen.GroupPen
 				return urlErr
 			}
 
-			displayName := nameutil.SanitizeTruncate(row.DisplayName)
-			if displayName == "" {
-				for _, pRow := range matching {
-					if name := nameutil.SanitizeTruncate(pRow.DisplayName); name != "" {
-						displayName = name
-						break
-					}
-				}
-			}
-
 			createdPeer, insErr := q.InsertVerifiedGroupPeer(dbCtx, sqlcgen.InsertVerifiedGroupPeerParams{
 				PublicID:                uuid.NewV7().String(),
-				BaseUrl:                 verified.BaseURL,
-				DisplayName:             cmp.Or(displayName, verified.BaseURL),
+				BaseUrlCiphertext:       verifiedURLCT,
+				BaseUrlNonce:            verifiedURLNonce,
+				BaseUrlBlindIndex:       verifiedURLIdx,
+				DisplayNameCiphertext:   nameCT,
+				DisplayNameNonce:        nameNonce,
 				SupportedSuites:         verified.SuiteID,
 				DisplayNameSelfAsserted: 0,
 				CreatedAt:               nowMs,
@@ -739,52 +946,64 @@ func (w *Worker) SignedPeerCall(
 	respMsg proto.Message,
 	call func(client wicketv1connect.PeerServiceClient, env *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error),
 ) error {
-	return peertransport.SignedPeerCall(
+	var resolveKey peertransport.ResponseKeyResolver
+	w.handlersMu.RLock()
+	auth := w.peerAuth
+	w.handlersMu.RUnlock()
+	if auth != nil {
+		resolveKey = auth.ResolveResponseKey
+	}
+	return peertransport.SignedPeerCallWithResolver(
 		ctx,
 		w.peerClient,
 		w.coder,
 		w.isOwnAudience,
-		dc.Peer.BaseUrl,
+		dc.PeerBaseURL,
 		dc.PeerKey,
 		dc.LocalKey,
 		procedure,
 		reqMsg,
 		respMsg,
 		call,
+		resolveKey,
 	)
 }
 
-func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup) {
+func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup) int {
 	w.pendingMu.Lock()
 	inFlightCount := len(w.pendingInFlight)
 	w.pendingMu.Unlock()
 
 	if inFlightCount >= maxPendingPeerWorkers {
-		return
+		return 0
 	}
 
 	limit := int64(maxPendingPeerWorkers + inFlightCount)
-	rows, err := w.store.Reader().ListDueGroupPendingPeers(ctx, sqlcgen.ListDueGroupPendingPeersParams{
-		NextAttemptAt: w.now().UnixMilli(),
-		Limit:         limit,
-	})
+	rows, err := w.store.ListDueGroupPendingPeers(ctx, w.now().UnixMilli(), limit)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.logger.Error("control_outbox: list due group_pending_peers failed", "error", err)
 		}
-		return
+		return 0
 	}
 
+	dispatched := 0
 	for _, row := range rows {
 		if ctx.Err() != nil {
-			return
+			return dispatched
 		}
 
-		key := makePendingInFlightKey(row.ExpectedKeyID, row.BaseUrl)
+		rawBaseURL, decErr := w.store.DecryptPendingPeerBaseURL(row.ConversationID, row.ExpectedKeyID, row.BaseUrlCiphertext, row.BaseUrlNonce)
+		if decErr != nil {
+			w.logger.Error("control_outbox: decrypt pending peer base_url failed", "conversation_id", row.ConversationID, "expected_key_id", row.ExpectedKeyID, "error", decErr)
+			w.deletePendingPeerRow(ctx, row)
+			continue
+		}
+		key := makePendingInFlightKey(row.ExpectedKeyID, rawBaseURL)
 		w.pendingMu.Lock()
 		if len(w.pendingInFlight) >= maxPendingPeerWorkers {
 			w.pendingMu.Unlock()
-			return
+			return dispatched
 		}
 		if _, busy := w.pendingInFlight[key]; busy {
 			w.pendingMu.Unlock()
@@ -792,6 +1011,7 @@ func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup
 		}
 		w.pendingInFlight[key] = struct{}{}
 		w.pendingMu.Unlock()
+		dispatched++
 
 		wg.Go(func() {
 			progressed := false
@@ -809,9 +1029,10 @@ func (w *Worker) dispatchDuePendingPeers(ctx context.Context, wg *sync.WaitGroup
 			progressed = w.processPendingPeer(ctx, row)
 		})
 	}
+	return dispatched
 }
 
-func (w *Worker) processPendingPeer(parentCtx context.Context, row sqlcgen.ListDueGroupPendingPeersRow) bool {
+func (w *Worker) processPendingPeer(parentCtx context.Context, row sqlcgen.GroupPendingPeer) bool {
 	currentRow, reloadErr := w.store.Reader().GetGroupPendingPeer(parentCtx, sqlcgen.GetGroupPendingPeerParams{
 		ConversationID: row.ConversationID,
 		ExpectedKeyID:  row.ExpectedKeyID,
@@ -829,10 +1050,16 @@ func (w *Worker) processPendingPeer(parentCtx context.Context, row sqlcgen.ListD
 		return false
 	}
 
+	rawBaseURL, decErr := w.store.DecryptPendingPeerBaseURL(currentRow.ConversationID, currentRow.ExpectedKeyID, currentRow.BaseUrlCiphertext, currentRow.BaseUrlNonce)
+	if decErr != nil {
+		w.deletePendingPeerRow(parentCtx, currentRow)
+		return true
+	}
+
 	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
 	defer cancel()
 
-	_, _, err := w.promotePendingPeerRow(callCtx, currentRow)
+	_, _, err := w.promotePendingPeerRow(callCtx, currentRow, rawBaseURL)
 	if err == nil {
 		return true
 	}
@@ -955,9 +1182,37 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 	callCtx, cancel := context.WithTimeout(parentCtx, w.deliveryTimeout)
 	defer cancel()
 
+	payload, decErr := w.store.DecryptControlOutboxPayload(row.RpcType, row.PeerID, row.DedupeKey, row.PayloadCiphertext, row.PayloadNonce)
+	if decErr != nil {
+		w.logger.Error("control_outbox: decrypt payload failed",
+			"table", "control_outbox",
+			"row_id", row.ID,
+			"atrest_decrypt_error_total", 1,
+			"rpc_type", row.RpcType,
+			"peer_id", row.PeerID,
+			"error", decErr,
+		)
+		return w.failPermanent(parentCtx, row, handler.OnPermanentFailure, "decrypt control_outbox payload failed")
+	}
+	peerBaseURL, decErr := w.store.DecryptPeerBaseURL(peerRow.BaseUrlBlindIndex, peerRow.BaseUrlCiphertext, peerRow.BaseUrlNonce)
+	if decErr != nil {
+		w.logger.Error("control_outbox: decrypt peer base_url failed",
+			"table", "peers",
+			"row_id", peerRow.PublicID,
+			"atrest_decrypt_error_total", 1,
+			"outbox_id", row.ID,
+			"rpc_type", row.RpcType,
+			"peer_id", row.PeerID,
+			"error", decErr,
+		)
+		return w.failPermanent(parentCtx, row, handler.OnPermanentFailure, "decrypt peer base_url failed")
+	}
+
 	dc := DeliveryContext{
-		Row:  row,
-		Peer: peerRow,
+		Row:         row,
+		Payload:     payload,
+		Peer:        peerRow,
+		PeerBaseURL: peerBaseURL,
 	}
 
 	if handler.RequiresPeerKey {
@@ -973,13 +1228,27 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 		}
 		dc.PeerKey = peerKey
 
-		localKey, keyErr := w.store.Reader().GetActiveServerKey(parentCtx)
+		localKeyRow, keyErr := w.store.Reader().GetActiveServerKey(parentCtx)
 		if keyErr != nil {
 			if errors.Is(keyErr, sql.ErrNoRows) {
 				return w.handleFailure(parentCtx, row, handler, Permanent(errors.New("server signing key is not initialized")))
 			}
 			if parentCtx.Err() == nil {
 				w.logger.Error("control_outbox: load active server key failed", "outbox_id", row.ID, "error", keyErr)
+			}
+			return false
+		}
+		localKey, decKeyErr := w.store.DecryptServerKey(localKeyRow)
+		if decKeyErr != nil {
+			w.logger.Error("control_outbox: decrypt active server key failed",
+				"table", "server_keys",
+				"row_id", localKeyRow.KeyID,
+				"atrest_decrypt_error_total", 1,
+				"outbox_id", row.ID,
+				"error", decKeyErr,
+			)
+			if errors.Is(decKeyErr, atrest.ErrDecryptFailed) {
+				return w.backoffServerKeyDecrypt(parentCtx, row, "decrypt active server key failed")
 			}
 			return false
 		}
@@ -999,14 +1268,14 @@ func (w *Worker) deliverOne(parentCtx context.Context, row sqlcgen.ControlOutbox
 
 func (w *Worker) handleFailure(parentCtx context.Context, row sqlcgen.ControlOutbox, handler Handler, deliverErr error) bool {
 	permanent := errors.Is(deliverErr, ErrPermanent) || peerclient.IsPermanentPeerError(deliverErr)
+	errMsg := peerclient.LocalErrorMessage(deliverErr)
 	w.logger.Warn("control_outbox: delivery attempt failed",
 		"outbox_id", row.ID,
 		"rpc_type", row.RpcType,
 		"peer_id", row.PeerID,
 		"permanent", permanent,
-		"error", deliverErr,
+		"error", errMsg,
 	)
-	errMsg := peerclient.LocalErrorMessage(deliverErr)
 	if permanent {
 		return w.failPermanent(parentCtx, row, handler.OnPermanentFailure, errMsg)
 	}
@@ -1045,6 +1314,29 @@ func (w *Worker) handleFailure(parentCtx context.Context, row sqlcgen.ControlOut
 		w.logger.Error("control_outbox: schedule retry failed", "outbox_id", row.ID, "rpc_type", row.RpcType, "error", err)
 		return false
 	}
+	w.getObserver().ControlOutboxAttemptFailed(row.ID, row.PeerID, row.RpcType, false, deliverErr)
+	return true
+}
+
+func (w *Worker) backoffServerKeyDecrypt(parentCtx context.Context, row sqlcgen.ControlOutbox, errMsg string) bool {
+	nowMs := w.now().UnixMilli()
+	nextAttempts := row.Attempts + 1
+	delay := max(w.engine.Backoff(nextAttempts), time.Second)
+	nextAttemptMs := nowMs + delay.Milliseconds()
+
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
+	defer cancel()
+
+	if err := w.store.Writer().UpdateControlOutboxRetry(dbCtx, sqlcgen.UpdateControlOutboxRetryParams{
+		Attempts:      nextAttempts,
+		NextAttemptAt: nextAttemptMs,
+		LastError:     errMsg,
+		UpdatedAt:     nowMs,
+		ID:            row.ID,
+	}); err != nil {
+		w.logger.Error("control_outbox: backoff after server key decrypt failure failed", "outbox_id", row.ID, "rpc_type", row.RpcType, "error", err)
+		return false
+	}
 	return true
 }
 
@@ -1069,6 +1361,7 @@ func (w *Worker) markSucceeded(parentCtx context.Context, row sqlcgen.ControlOut
 		w.logger.Error("control_outbox: mark succeeded failed", "outbox_id", row.ID, "rpc_type", row.RpcType, "error", err)
 		return false
 	}
+	w.getObserver().ControlOutboxTaskDelivered(row.ID, row.PeerID, row.RpcType)
 	return true
 }
 
@@ -1098,9 +1391,16 @@ func (w *Worker) failPermanent(
 		w.logger.Error("control_outbox: permanent failure cleanup failed", "outbox_id", row.ID, "rpc_type", row.RpcType, "error", err)
 		return false
 	}
+	w.logger.Warn("control_outbox_permanent_failure_total",
+		"outbox_id", row.ID,
+		"rpc_type", row.RpcType,
+		"peer_id", row.PeerID,
+		"error", errMsg,
+	)
 	if onFail != nil {
 		onFail(dbCtx, row, errMsg)
 	}
+	w.getObserver().ControlOutboxAttemptFailed(row.ID, row.PeerID, row.RpcType, true, errors.New(errMsg))
 	return true
 }
 

@@ -17,13 +17,24 @@ func TestResolveActivePeerKey(t *testing.T) {
 	nowMs := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC).UnixMilli()
 	st := newTestStore(t)
 
+	urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL("https://keys.example.com")
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, "Keys")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	var peerRow sqlcgen.Peer
-	err := st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var pErr error
 		peerRow, pErr = q.InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
 			PublicID:                uuid.NewV7().String(),
-			BaseUrl:                 "https://keys.example.com",
-			DisplayName:             "Keys",
+			BaseUrlCiphertext:       urlCT,
+			BaseUrlNonce:            urlNonce,
+			BaseUrlBlindIndex:       urlIdx,
+			DisplayNameCiphertext:   nameCT,
+			DisplayNameNonce:        nameNonce,
 			SupportedSuites:         peercrypto.SuiteIDMLDSA65Ed25519V1,
 			DisplayNameSelfAsserted: 0,
 			CreatedAt:               nowMs,

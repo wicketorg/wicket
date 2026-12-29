@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +22,8 @@ import (
 func openTestStore(t *testing.T, opts ...Option) *Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "wicket.db")
-	st, err := Open(t.Context(), dbPath, opts...)
+	allOpts := append([]Option{WithKEK(testKEK())}, opts...)
+	st, err := Open(t.Context(), dbPath, allOpts...)
 	if err != nil {
 		t.Fatalf("Open(%q): %v", dbPath, err)
 	}
@@ -55,7 +57,7 @@ func TestOpenPragmasAndPools(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "nested", "wicket.db")
 
-	st, err := Open(ctx, dbPath)
+	st, err := Open(ctx, dbPath, WithKEK(testKEK()))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -100,7 +102,7 @@ func TestOpenPragmasAndPools(t *testing.T) {
 	}
 
 	// Reopening the same DB must succeed cleanly (idempotent migrations).
-	st2, err := Open(ctx, dbPath)
+	st2, err := Open(ctx, dbPath, WithKEK(testKEK()))
 	if err != nil {
 		t.Fatalf("re-Open: %v", err)
 	}
@@ -112,7 +114,7 @@ func TestOpenPragmasAndPools(t *testing.T) {
 func TestOpenFileModes(t *testing.T) {
 	assertModes := func(t *testing.T, dir, dbPath string, extra ...string) {
 		t.Helper()
-		st, err := Open(t.Context(), dbPath)
+		st, err := Open(t.Context(), dbPath, WithKEK(testKEK()))
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
@@ -142,7 +144,7 @@ func TestOpenFileModes(t *testing.T) {
 		dbPath := filepath.Join(dir, "wicket.db")
 		walPath := dbPath + "-wal"
 		// A first Store keeps a live WAL file, so SQLite does not recreate it.
-		first, err := Open(t.Context(), dbPath)
+		first, err := Open(t.Context(), dbPath, WithKEK(testKEK()))
 		if err != nil {
 			t.Fatalf("Open first: %v", err)
 		}
@@ -162,7 +164,7 @@ func TestOpenFileModes(t *testing.T) {
 func TestWithTxBeginImmediateAndRollback(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "tx.db")
-	st, err := Open(ctx, dbPath)
+	st, err := Open(ctx, dbPath, WithKEK(testKEK()))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -227,13 +229,24 @@ func TestCascadeDeletes(t *testing.T) {
 		invPub      string
 	)
 	err := st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		peerURLCT, peerURLNonce, peerURLIdx, encErr := st.EncryptPeerBaseURL("https://bob.example.com")
+		if encErr != nil {
+			return encErr
+		}
+		peerNameCT, peerNameNonce, encErr := st.EncryptPeerDisplayName(peerURLIdx, "Bob")
+		if encErr != nil {
+			return encErr
+		}
 		peer, txErr := q.UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
-			PublicID:        uuid.NewV7().String(),
-			BaseUrl:         "https://bob.example.com",
-			DisplayName:     "Bob",
-			SupportedSuites: "mldsa65-ed25519-v1",
-			CreatedAt:       now,
-			UpdatedAt:       now,
+			PublicID:              uuid.NewV7().String(),
+			BaseUrlCiphertext:     peerURLCT,
+			BaseUrlNonce:          peerURLNonce,
+			BaseUrlBlindIndex:     peerURLIdx,
+			DisplayNameCiphertext: peerNameCT,
+			DisplayNameNonce:      peerNameNonce,
+			SupportedSuites:       "mldsa65-ed25519-v1",
+			CreatedAt:             now,
+			UpdatedAt:             now,
 		})
 		if txErr != nil {
 			return txErr
@@ -274,8 +287,6 @@ func TestCascadeDeletes(t *testing.T) {
 			ConversationID: conv.ID,
 			SenderPeerID:   sql.NullInt64{},
 			Direction:      "outgoing",
-			ContentType:    "text/plain",
-			Body:           "hello bob",
 			Status:         "pending",
 			CreatedAt:      now,
 			UpdatedAt:      now,
@@ -302,8 +313,6 @@ func TestCascadeDeletes(t *testing.T) {
 			ConversationID: conv2.ID,
 			SenderPeerID:   sql.NullInt64{Int64: peer.ID, Valid: true},
 			Direction:      "incoming",
-			ContentType:    "text/plain",
-			Body:           "reply with colliding id",
 			Status:         "received",
 			CreatedAt:      now + 1,
 			UpdatedAt:      now + 1,
@@ -325,12 +334,17 @@ func TestCascadeDeletes(t *testing.T) {
 		}
 
 		invPub = uuid.NewV7().String()
+		labelCT, labelNonce, encErr := st.EncryptInviteLabel(invPub, "Bob")
+		if encErr != nil {
+			return encErr
+		}
 		inv, txErr := q.InsertInvite(ctx, sqlcgen.InsertInviteParams{
-			PublicID:  invPub,
-			TokenHash: []byte("hash-1"),
-			Label:     "Bob",
-			CreatedAt: now,
-			ExpiresAt: now + 60_000,
+			PublicID:        invPub,
+			TokenHash:       []byte("hash-1"),
+			LabelCiphertext: labelCT,
+			LabelNonce:      labelNonce,
+			CreatedAt:       now,
+			ExpiresAt:       now + 60_000,
 		})
 		if txErr != nil {
 			return txErr
@@ -477,22 +491,44 @@ func TestMessageIdempotency(t *testing.T) {
 	st := openTestStore(t)
 	now := time.Now().UnixMilli()
 
+	aURLCT, aURLNonce, aURLIdx, err := st.EncryptPeerBaseURL("https://peer-a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aNameCT, aNameNonce, err := st.EncryptPeerDisplayName(aURLIdx, "Peer A")
+	if err != nil {
+		t.Fatal(err)
+	}
 	peerA, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
-		PublicID:    uuid.NewV7().String(),
-		BaseUrl:     "https://peer-a.example.com",
-		DisplayName: "Peer A",
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		PublicID:              uuid.NewV7().String(),
+		BaseUrlCiphertext:     aURLCT,
+		BaseUrlNonce:          aURLNonce,
+		BaseUrlBlindIndex:     aURLIdx,
+		DisplayNameCiphertext: aNameCT,
+		DisplayNameNonce:      aNameNonce,
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	})
 	if err != nil {
 		t.Fatalf("UpsertPeer A: %v", err)
 	}
+	bURLCT, bURLNonce, bURLIdx, err := st.EncryptPeerBaseURL("https://peer-b.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bNameCT, bNameNonce, err := st.EncryptPeerDisplayName(bURLIdx, "Peer B")
+	if err != nil {
+		t.Fatal(err)
+	}
 	peerB, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
-		PublicID:    uuid.NewV7().String(),
-		BaseUrl:     "https://peer-b.example.com",
-		DisplayName: "Peer B",
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		PublicID:              uuid.NewV7().String(),
+		BaseUrlCiphertext:     bURLCT,
+		BaseUrlNonce:          bURLNonce,
+		BaseUrlBlindIndex:     bURLIdx,
+		DisplayNameCiphertext: bNameCT,
+		DisplayNameNonce:      bNameNonce,
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	})
 	if err != nil {
 		t.Fatalf("UpsertPeer B: %v", err)
@@ -515,8 +551,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{},
 		Direction:      "outgoing",
-		ContentType:    "text/plain",
-		Body:           "first",
 		Status:         "pending",
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -529,8 +563,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{},
 		Direction:      "outgoing",
-		ContentType:    "text/plain",
-		Body:           "duplicate",
 		Status:         "pending",
 		CreatedAt:      now,
 		UpdatedAt:      now,
@@ -546,8 +578,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerA.ID, Valid: true},
 		Direction:      "incoming",
-		ContentType:    "text/plain",
-		Body:           "from A",
 		Status:         "received",
 		CreatedAt:      now + 1,
 		UpdatedAt:      now + 1,
@@ -560,8 +590,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerA.ID, Valid: true},
 		Direction:      "incoming",
-		ContentType:    "text/plain",
-		Body:           "from A dup",
 		Status:         "received",
 		CreatedAt:      now + 2,
 		UpdatedAt:      now + 2,
@@ -576,8 +604,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
 		Direction:      "incoming",
-		ContentType:    "text/plain",
-		Body:           "from B colliding",
 		Status:         "received",
 		CreatedAt:      now + 3,
 		UpdatedAt:      now + 3,
@@ -601,8 +627,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: convOther.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
 		Direction:      "incoming",
-		ContentType:    "text/plain",
-		Body:           "from B other conv",
 		Status:         "received",
 		CreatedAt:      now + 3,
 		UpdatedAt:      now + 3,
@@ -616,8 +640,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
 		Direction:      "incoming",
-		ContentType:    "text/plain",
-		Body:           "spoofed owner id",
 		Status:         "received",
 		CreatedAt:      now + 4,
 		UpdatedAt:      now + 4,
@@ -631,8 +653,6 @@ func TestMessageIdempotency(t *testing.T) {
 		ConversationID: conv.ID,
 		SenderPeerID:   sql.NullInt64{Int64: peerB.ID, Valid: true},
 		Direction:      "incoming",
-		ContentType:    "text/plain",
-		Body:           "from B distinct",
 		Status:         "received",
 		CreatedAt:      now + 5,
 		UpdatedAt:      now + 5,
@@ -885,21 +905,31 @@ func TestAuthTokenExpiryAndConsumption(t *testing.T) {
 
 func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	ctx := t.Context()
-	st := openTestStore(t)
+	// Test 00001 <-> 00002 directly on a fresh database (v0.2.0's 00003 is a
+	// breaking schema cut with no down-migration back to plaintext v2).
+	v2DBPath := filepath.Join(t.TempDir(), "v2.db")
+	v2DB, err := sql.Open("sqlite", buildDSN(v2DBPath, true))
+	if err != nil {
+		t.Fatalf("open v2 db: %v", err)
+	}
+	t.Cleanup(func() { _ = v2DB.Close() })
 
 	subFS, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		t.Fatalf("fs.Sub(migrations): %v", err)
 	}
-	provider, err := goose.NewProvider(goose.DialectSQLite3, st.writer, subFS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, v2DB, subFS)
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err = provider.UpTo(ctx, 2); err != nil {
+		t.Fatalf("goose UpTo(2): %v", err)
 	}
 
 	assertTableExists := func(table string, want bool) {
 		t.Helper()
 		var name string
-		qErr := st.writer.QueryRowContext(
+		qErr := v2DB.QueryRowContext(
 			ctx,
 			"SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
 			table,
@@ -915,7 +945,7 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 
 	assertColumnExists := func(table, col string, want bool) {
 		t.Helper()
-		rows, qErr := st.writer.QueryContext(ctx, "PRAGMA table_info("+table+")")
+		rows, qErr := v2DB.QueryContext(ctx, "PRAGMA table_info("+table+")")
 		if qErr != nil {
 			t.Fatalf("PRAGMA table_info(%s): %v", table, qErr)
 		}
@@ -967,7 +997,7 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 		{"messages", "system_event_json"},
 	}
 
-	// Verify 00002 is applied after Open.
+	// Verify 00002 is applied.
 	for _, tbl := range newTables {
 		assertTableExists(tbl, true)
 	}
@@ -980,41 +1010,42 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	// down-migrating removes group-only peers and group conversations while
 	// preserving 1-on-1 contacts.
 	now := time.Now().UnixMilli()
-	if _, err = st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
-		PublicID:        uuid.NewV7().String(),
-		BaseUrl:         "https://contact.example.com",
-		DisplayName:     "Contact",
-		SupportedSuites: "mldsa65-ed25519-v1",
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	}); err != nil {
+	if _, err = v2DB.ExecContext(ctx,
+		`INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, created_at, updated_at)
+		 VALUES (?, 'https://contact.example.com', 'Contact', 'mldsa65-ed25519-v1', 1, ?, ?)`,
+		uuid.NewV7().String(), now, now,
+	); err != nil {
 		t.Fatalf("insert contact peer: %v", err)
 	}
-	groupOnlyPeer, err := st.Writer().InsertVerifiedGroupPeer(ctx, sqlcgen.InsertVerifiedGroupPeerParams{
-		PublicID:        uuid.NewV7().String(),
-		BaseUrl:         "https://group-only.example.com",
-		DisplayName:     "GroupOnly",
-		SupportedSuites: "mldsa65-ed25519-v1",
-		CreatedAt:       now,
-		UpdatedAt:       now,
-	})
+	res, err := v2DB.ExecContext(ctx,
+		`INSERT INTO peers (public_id, base_url, display_name, supported_suites, is_contact, created_at, updated_at)
+		 VALUES (?, 'https://group-only.example.com', 'GroupOnly', 'mldsa65-ed25519-v1', 0, ?, ?)`,
+		uuid.NewV7().String(), now, now,
+	)
 	if err != nil {
 		t.Fatalf("insert group-only peer: %v", err)
 	}
-	groupConv, err := st.Writer().InsertConversation(ctx, sqlcgen.InsertConversationParams{
-		PublicID:  uuid.NewV7().String(),
-		Kind:      "group",
-		CreatedAt: now,
-		UpdatedAt: now,
-	})
+	groupOnlyID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("LastInsertId(group-only): %v", err)
+	}
+	res, err = v2DB.ExecContext(ctx,
+		`INSERT INTO conversations (public_id, kind, created_at, updated_at)
+		 VALUES (?, 'group', ?, ?)`,
+		uuid.NewV7().String(), now, now,
+	)
 	if err != nil {
 		t.Fatalf("insert group conversation: %v", err)
 	}
-	if err = st.Writer().InsertConversationMember(ctx, sqlcgen.InsertConversationMemberParams{
-		ConversationID: groupConv.ID,
-		PeerID:         groupOnlyPeer.ID,
-		CreatedAt:      now,
-	}); err != nil {
+	groupConvID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("LastInsertId(group conv): %v", err)
+	}
+	if _, err = v2DB.ExecContext(ctx,
+		`INSERT INTO conversation_members (conversation_id, peer_id, created_at)
+		 VALUES (?, ?, ?)`,
+		groupConvID, groupOnlyID, now,
+	); err != nil {
 		t.Fatalf("insert group member: %v", err)
 	}
 
@@ -1039,21 +1070,21 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	// Verify down-migration removed group-only peers and group conversations,
 	// while preserving 1-on-1 contacts.
 	var remainingPeers int
-	if err = st.writer.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers WHERE base_url = 'https://group-only.example.com'").Scan(&remainingPeers); err != nil {
+	if err = v2DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers WHERE base_url = 'https://group-only.example.com'").Scan(&remainingPeers); err != nil {
 		t.Fatalf("count group-only peers after Down: %v", err)
 	}
 	if remainingPeers != 0 {
 		t.Fatalf("group-only peers after Down = %d, want 0", remainingPeers)
 	}
 	var remainingContacts int
-	if err = st.writer.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers WHERE base_url = 'https://contact.example.com'").Scan(&remainingContacts); err != nil {
+	if err = v2DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers WHERE base_url = 'https://contact.example.com'").Scan(&remainingContacts); err != nil {
 		t.Fatalf("count contact peers after Down: %v", err)
 	}
 	if remainingContacts != 1 {
 		t.Fatalf("contact peers after Down = %d, want 1", remainingContacts)
 	}
 	var remainingGroups int
-	if err = st.writer.QueryRowContext(ctx, "SELECT COUNT(*) FROM conversations WHERE kind = 'group'").Scan(&remainingGroups); err != nil {
+	if err = v2DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM conversations WHERE kind = 'group'").Scan(&remainingGroups); err != nil {
 		t.Fatalf("count group conversations after Down: %v", err)
 	}
 	if remainingGroups != 0 {
@@ -1061,7 +1092,7 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	}
 
 	// Seed a v1 peer before migrating back up to verify defaults on existing rows.
-	if _, err = st.writer.ExecContext(
+	if _, err = v2DB.ExecContext(
 		ctx,
 		`INSERT INTO peers (public_id, base_url, display_name, supported_suites, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
@@ -1071,8 +1102,8 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 	}
 
 	// Migrate back up to 00002.
-	if _, err = provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up(00002): %v", err)
+	if _, err = provider.UpTo(ctx, 2); err != nil {
+		t.Fatalf("goose UpTo(2): %v", err)
 	}
 	ver, err = provider.GetDBVersion(ctx)
 	if err != nil {
@@ -1088,12 +1119,12 @@ func TestMigration00002GroupChatUpDownUp(t *testing.T) {
 		assertColumnExists(tc[0], tc[1], true)
 	}
 
-	legacyPeer, err := st.Reader().GetPeerByBaseURL(ctx, "https://legacy.example.com")
-	if err != nil {
-		t.Fatalf("GetPeerByBaseURL(legacy): %v", err)
+	var isContact, consecutiveFailures int
+	if err = v2DB.QueryRowContext(ctx, "SELECT is_contact, consecutive_failures FROM peers WHERE base_url = 'https://legacy.example.com'").Scan(&isContact, &consecutiveFailures); err != nil {
+		t.Fatalf("query legacy peer: %v", err)
 	}
-	if legacyPeer.IsContact != 1 || legacyPeer.ConsecutiveFailures != 0 {
-		t.Fatalf("unexpected defaults on migrated peer: %+v", legacyPeer)
+	if isContact != 1 || consecutiveFailures != 0 {
+		t.Fatalf("unexpected defaults on migrated peer: is_contact=%d consecutive_failures=%d", isContact, consecutiveFailures)
 	}
 	assertColumnExists("peers", "key_verified", false)
 	assertColumnExists("peers", "expected_key_id", false)
@@ -1103,20 +1134,31 @@ func TestGroupChatCheckConstraints(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
-	st, err := Open(ctx, filepath.Join(t.TempDir(), "wicket.db"))
+	st, err := Open(ctx, filepath.Join(t.TempDir(), "wicket.db"), WithKEK(testKEK()))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
 	now := time.Now().UnixMilli()
+	pURLCT, pURLNonce, pURLIdx, err := st.EncryptPeerBaseURL("https://peer.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pNameCT, pNameNonce, err := st.EncryptPeerDisplayName(pURLIdx, "Peer")
+	if err != nil {
+		t.Fatal(err)
+	}
 	p, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
-		PublicID:        uuid.NewV7().String(),
-		BaseUrl:         "https://peer.example.com",
-		DisplayName:     "Peer",
-		SupportedSuites: "mldsa65-ed25519-v1",
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		PublicID:              uuid.NewV7().String(),
+		BaseUrlCiphertext:     pURLCT,
+		BaseUrlNonce:          pURLNonce,
+		BaseUrlBlindIndex:     pURLIdx,
+		DisplayNameCiphertext: pNameCT,
+		DisplayNameNonce:      pNameNonce,
+		SupportedSuites:       "mldsa65-ed25519-v1",
+		CreatedAt:             now,
+		UpdatedAt:             now,
 	})
 	if err != nil {
 		t.Fatalf("UpsertPeer: %v", err)
@@ -1132,7 +1174,6 @@ func TestGroupChatCheckConstraints(t *testing.T) {
 
 	conv, err := st.Writer().InsertGroupConversation(ctx, sqlcgen.InsertGroupConversationParams{
 		PublicID:  uuid.NewV7().String(),
-		Name:      "Test",
 		OwnRole:   "owner",
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -1159,41 +1200,49 @@ func TestGroupChatCheckConstraints(t *testing.T) {
 
 	// group_invites.status CHECK
 	if _, err = st.writer.ExecContext(ctx,
-		`INSERT INTO group_invites (invite_id, group_id, direction, inviter_base_url, inviter_key_id, invitee_base_url, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at)
-		 VALUES (?, ?, 'incoming', 'https://a.example.com', 'k1', 'https://b.example.com', 'k2', X'01', X'02', 'bogus', ?, ?, ?)`,
+		`INSERT INTO group_invites (invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at)
+		 VALUES (?, ?, 'incoming', X'01', X'02', X'', X'', 'k1', X'03', X'04', X'', X'', 'k2', X'05', X'06', X'07', X'08', 'bogus', ?, ?, ?)`,
 		uuid.NewV7().String(), conv.PublicID, now+1000, now, now,
 	); err == nil {
 		t.Fatal("expected CHECK failure for invalid group_invites.status")
 	}
 	if _, err = st.Writer().InsertGroupInvite(ctx, sqlcgen.InsertGroupInviteParams{
-		InviteID:       uuid.NewV7().String(),
-		GroupID:        conv.PublicID,
-		Direction:      "incoming",
-		InviterBaseUrl: "https://a.example.com",
-		InviterKeyID:   "k1",
-		InviteeBaseUrl: "https://b.example.com",
-		InviteeKeyID:   "k2",
-		Proof:          []byte{1},
-		Snapshot:       []byte{2},
-		Status:         "revoked",
-		ExpiresAt:      now + 1000,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		InviteID:                     uuid.NewV7().String(),
+		GroupID:                      conv.PublicID,
+		Direction:                    "incoming",
+		InviterBaseUrlCiphertext:     []byte{1},
+		InviterBaseUrlNonce:          []byte{2},
+		InviterDisplayNameCiphertext: []byte{},
+		InviterDisplayNameNonce:      []byte{},
+		InviterKeyID:                 "k1",
+		InviteeBaseUrlCiphertext:     []byte{3},
+		InviteeBaseUrlNonce:          []byte{4},
+		InviteeDisplayNameCiphertext: []byte{},
+		InviteeDisplayNameNonce:      []byte{},
+		InviteeKeyID:                 "k2",
+		ProofCiphertext:              []byte{5},
+		ProofNonce:                   []byte{6},
+		SnapshotCiphertext:           []byte{7},
+		SnapshotNonce:                []byte{8},
+		Status:                       "revoked",
+		ExpiresAt:                    now + 1000,
+		CreatedAt:                    now,
+		UpdatedAt:                    now,
 	}); err != nil {
 		t.Fatalf("InsertGroupInvite(revoked): %v", err)
 	}
 
 	// group_events.event_type CHECK and event_signature NOT NULL
 	if _, err = st.writer.ExecContext(ctx,
-		`INSERT INTO group_events (event_id, group_id, event_type, actor_key_id, event_signature, timestamp_unix_ms, received_at)
-		 VALUES ('e-bad-type', ?, 'UNKNOWN', 'k1', X'01', ?, ?)`,
+		`INSERT INTO group_events (event_id, group_id, event_type, actor_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, event_signature, timestamp_unix_ms, received_at)
+		 VALUES ('e-bad-type', ?, 'UNKNOWN', 'k1', X'', X'', X'', X'', X'01', ?, ?)`,
 		conv.PublicID, now, now,
 	); err == nil {
 		t.Fatal("expected CHECK failure for invalid group_events.event_type")
 	}
 	if _, err = st.writer.ExecContext(ctx,
-		`INSERT INTO group_events (event_id, group_id, event_type, actor_key_id, timestamp_unix_ms, received_at)
-		 VALUES ('e-no-sig', ?, 'ADMIN_DEMOTED', 'k1', ?, ?)`,
+		`INSERT INTO group_events (event_id, group_id, event_type, actor_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, timestamp_unix_ms, received_at)
+		 VALUES ('e-no-sig', ?, 'ADMIN_DEMOTED', 'k1', X'', X'', X'', X'', ?, ?)`,
 		conv.PublicID, now, now,
 	); err == nil {
 		t.Fatal("expected NOT NULL failure for missing group_events.event_signature")
@@ -1212,28 +1261,36 @@ func TestGroupChatCheckConstraints(t *testing.T) {
 			invID = sharedInviteID
 		}
 		if _, err = st.Writer().InsertGroupEvent(ctx, sqlcgen.InsertGroupEventParams{
-			EventID:         ev.id,
-			GroupID:         conv.PublicID,
-			EventType:       ev.typ,
-			ActorKeyID:      "k1",
-			InviteID:        invID,
-			EventSignature:  []byte{1},
-			TimestampUnixMs: now,
-			ReceivedAt:      now,
+			EventID:                     ev.id,
+			GroupID:                     conv.PublicID,
+			EventType:                   ev.typ,
+			ActorKeyID:                  "k1",
+			TargetBaseUrlCiphertext:     []byte{},
+			TargetBaseUrlNonce:          []byte{},
+			TargetDisplayNameCiphertext: []byte{},
+			TargetDisplayNameNonce:      []byte{},
+			InviteID:                    invID,
+			EventSignature:              []byte{1},
+			TimestampUnixMs:             now,
+			ReceivedAt:                  now,
 		}); err != nil {
 			t.Fatalf("InsertGroupEvent(%s): %v", ev.typ, err)
 		}
 	}
 	// Duplicate MEMBER_JOINED with the same invite_id must fail unique partial index.
 	if _, err = st.Writer().InsertGroupEvent(ctx, sqlcgen.InsertGroupEventParams{
-		EventID:         "e-join-dup",
-		GroupID:         conv.PublicID,
-		EventType:       "MEMBER_JOINED",
-		ActorKeyID:      "k2",
-		InviteID:        sharedInviteID,
-		EventSignature:  []byte{1},
-		TimestampUnixMs: now,
-		ReceivedAt:      now,
+		EventID:                     "e-join-dup",
+		GroupID:                     conv.PublicID,
+		EventType:                   "MEMBER_JOINED",
+		ActorKeyID:                  "k2",
+		TargetBaseUrlCiphertext:     []byte{},
+		TargetBaseUrlNonce:          []byte{},
+		TargetDisplayNameCiphertext: []byte{},
+		TargetDisplayNameNonce:      []byte{},
+		InviteID:                    sharedInviteID,
+		EventSignature:              []byte{1},
+		TimestampUnixMs:             now,
+		ReceivedAt:                  now,
 	}); err == nil {
 		t.Fatal("expected UNIQUE failure for duplicate MEMBER_JOINED invite_id")
 	}
@@ -1258,10 +1315,173 @@ func TestGroupChatCheckConstraints(t *testing.T) {
 
 	// control_outbox.rpc_type CHECK
 	if _, err = st.writer.ExecContext(ctx,
-		`INSERT INTO control_outbox (rpc_type, peer_id, dedupe_key, payload, next_attempt_at, max_retry_until, created_at, updated_at)
-		 VALUES ('unknown_rpc', ?, 'd1', X'01', ?, ?, ?, ?)`,
+		`INSERT INTO control_outbox (rpc_type, peer_id, dedupe_key, payload_ciphertext, payload_nonce, next_attempt_at, max_retry_until, created_at, updated_at)
+		 VALUES ('unknown_rpc', ?, 'd1', X'01', X'02', ?, ?, ?, ?)`,
 		p.ID, now, now+1000, now, now,
 	); err == nil {
 		t.Fatal("expected CHECK failure for invalid control_outbox.rpc_type")
+	}
+}
+
+func TestOpenRefusesV01Database(t *testing.T) {
+	t.Parallel()
+
+	const wantErr = "this database is from v0.1.x; v0.2.0 requires a fresh database (see CHANGELOG)"
+
+	for _, version := range []int64{1, 2} {
+		t.Run("v"+string('0'+byte(version)), func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+			dbPath := filepath.Join(t.TempDir(), "v01.db")
+			db, err := sql.Open("sqlite", buildDSN(dbPath, true))
+			if err != nil {
+				t.Fatalf("open v0.1 db: %v", err)
+			}
+
+			subFS, err := fs.Sub(migrationsFS, "migrations")
+			if err != nil {
+				_ = db.Close()
+				t.Fatalf("fs.Sub(migrations): %v", err)
+			}
+			provider, err := goose.NewProvider(goose.DialectSQLite3, db, subFS)
+			if err != nil {
+				_ = db.Close()
+				t.Fatalf("goose.NewProvider: %v", err)
+			}
+			if _, err = provider.UpTo(ctx, version); err != nil {
+				_ = db.Close()
+				t.Fatalf("goose UpTo(%d): %v", version, err)
+			}
+
+			// Seed v0.1.x rows so we can confirm nothing is dropped or altered.
+			if _, err = db.ExecContext(ctx, `
+				INSERT INTO server_identity (id, display_name, initialized_at, created_at, updated_at) VALUES (1, 'alice', 1, 1, 1);
+				INSERT INTO server_keys (id, suite_id, key_id, public_key, private_key, is_active, created_at) VALUES (1, 's', 'k1', X'00', X'01', 1, 1);
+				INSERT INTO peers (id, public_id, base_url, display_name, supported_suites, created_at, updated_at) VALUES (1, 'p1', 'https://bob.example', 'Bob', 's', 1, 1);
+			`); err != nil {
+				_ = db.Close()
+				t.Fatalf("seed v0.1 rows: %v", err)
+			}
+			if err = db.Close(); err != nil {
+				t.Fatalf("close v0.1 db: %v", err)
+			}
+
+			st, openErr := Open(ctx, dbPath, WithKEK(testKEK()))
+			if openErr == nil {
+				_ = st.Close()
+				t.Fatalf("expected Open on v0.1.x DB (version %d) to fail", version)
+			}
+			if !strings.Contains(openErr.Error(), wantErr) {
+				t.Fatalf("Open error = %q, want substring %q", openErr.Error(), wantErr)
+			}
+
+			// Verify database version and rows were left untouched.
+			verifyDB, err := sql.Open("sqlite", buildDSN(dbPath, false))
+			if err != nil {
+				t.Fatalf("reopen v0.1 db: %v", err)
+			}
+			defer func() { _ = verifyDB.Close() }()
+
+			var gotVersion int64
+			if err = verifyDB.QueryRowContext(ctx, "SELECT COALESCE(MAX(version_id), 0) FROM goose_db_version WHERE is_applied = 1").Scan(&gotVersion); err != nil {
+				t.Fatalf("query goose version: %v", err)
+			}
+			if gotVersion != version {
+				t.Fatalf("goose version = %d, want %d (DB was modified)", gotVersion, version)
+			}
+
+			var serverKeys, peers int
+			if err = verifyDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM server_keys").Scan(&serverKeys); err != nil {
+				t.Fatalf("count server_keys: %v", err)
+			}
+			if err = verifyDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM peers").Scan(&peers); err != nil {
+				t.Fatalf("count peers: %v", err)
+			}
+			if serverKeys != 1 || peers != 1 {
+				t.Fatalf("unexpected row counts after refused Open: server_keys=%d peers=%d, want 1, 1", serverKeys, peers)
+			}
+		})
+	}
+}
+
+func TestPruneEventsPrunesSenderKeyDistributions(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := openTestStore(t)
+	baseTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL("https://sender.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, "Sender")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerRow, err := st.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+		PublicID:              uuid.NewV7().String(),
+		BaseUrlCiphertext:     urlCT,
+		BaseUrlNonce:          urlNonce,
+		BaseUrlBlindIndex:     urlIdx,
+		DisplayNameCiphertext: nameCT,
+		DisplayNameNonce:      nameNonce,
+		SupportedSuites:       "mldsa65-ed25519-v1",
+		CreatedAt:             baseTime.UnixMilli(),
+		UpdatedAt:             baseTime.UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	insertDist := func(id string, createdAt time.Time, acked bool) {
+		t.Helper()
+		if _, insErr := st.Writer().InsertPendingSenderKeyDistribution(ctx, sqlcgen.InsertPendingSenderKeyDistributionParams{
+			DistributionID: id,
+			GroupID:        "grp-1",
+			SenderPeerID:   peerRow.ID,
+			SenderKeyID:    "k1",
+			PayloadProto:   []byte{1, 2, 3},
+			CreatedAt:      createdAt.UnixMilli(),
+		}); insErr != nil {
+			t.Fatal(insErr)
+		}
+		if acked {
+			if _, ackErr := st.Writer().AckPendingSenderKeyDistribution(ctx, sqlcgen.AckPendingSenderKeyDistributionParams{
+				AckedAt:        sql.NullInt64{Int64: createdAt.UnixMilli(), Valid: true},
+				DistributionID: id,
+			}); ackErr != nil {
+				t.Fatal(ackErr)
+			}
+		}
+	}
+
+	now := baseTime.Add(31 * 24 * time.Hour)
+	insertDist("acked-recent", now.Add(-13*24*time.Hour), true)
+	insertDist("acked-expired", now.Add(-14*24*time.Hour-time.Millisecond), true)
+	insertDist("unacked-expired", now.Add(-30*24*time.Hour-time.Millisecond), false)
+	insertDist("unacked-recent", now.Add(-29*24*time.Hour), false)
+
+	if _, err = st.PruneEvents(ctx, PruneConfig{
+		Now: func() time.Time { return now },
+	}); err != nil {
+		t.Fatalf("PruneEvents: %v", err)
+	}
+
+	for _, tc := range []struct {
+		id         string
+		wantExists bool
+	}{
+		{"acked-recent", true},
+		{"acked-expired", false},
+		{"unacked-expired", false},
+		{"unacked-recent", true},
+	} {
+		_, getErr := st.Reader().GetPendingSenderKeyDistribution(ctx, tc.id)
+		gotExists := getErr == nil
+		if gotExists != tc.wantExists {
+			t.Fatalf("distribution %s exists = %v, want %v (err=%v)", tc.id, gotExists, tc.wantExists, getErr)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package messaging_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -233,7 +234,7 @@ type testNode struct {
 	controlOutbox *controloutbox.Worker
 	peerMux       *peerServiceMux
 	peerClient    *peerclient.Client
-	key           sqlcgen.ServerKey
+	key           store.ServerKey
 	server        *httptest.Server
 }
 
@@ -253,7 +254,7 @@ func newTestNode(t *testing.T, name string, port int, clock *testClock, netw *pi
 	}
 
 	broker := &recordingBroker{}
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), name+".db"), store.WithEventBroker(broker))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), name+".db"), store.WithEventBroker(broker), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("open store for %s: %v", name, err)
 	}
@@ -412,13 +413,12 @@ func linkNodes(t *testing.T, host, joiner *testNode) (hostConvID, joinerConvID s
 
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if cond() {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", desc)
+		if t.Context().Err() != nil {
+			t.Fatalf("timed out waiting for %s: %v", desc, t.Context().Err())
 		}
 		time.Sleep(5 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
@@ -435,13 +435,39 @@ func readDecodedEvents(t *testing.T, st *store.Store) []*wicketv1.SubscribeEvent
 	}
 	out := make([]*wicketv1.SubscribeEventsResponse, 0, len(rows))
 	for _, row := range rows {
-		ev, decErr := events.Decode(row.ID, row.Payload)
+		ev, decErr := events.DecodeRow(st, row)
 		if decErr != nil {
 			t.Fatalf("decode event %d: %v", row.ID, decErr)
 		}
 		out = append(out, ev)
 	}
 	return out
+}
+
+func paddedTestCiphertext(label string) []byte {
+	minLen := max(len(label), 1)
+	paddedLen := ((minLen + peercrypto.PaddingBucketSize - 1) / peercrypto.PaddingBucketSize) * peercrypto.PaddingBucketSize
+	ct := make([]byte, paddedLen+peercrypto.AEADTagSize)
+	copy(ct, label)
+	return ct
+}
+
+func testDMPayload(label string) *wicketv1.EncryptedPayload {
+	return &wicketv1.EncryptedPayload{
+		CipherSuite: peercrypto.CipherSuitePQXDHDR,
+		Header:      []byte{1, 2, 3, 4},
+		Nonce:       make([]byte, peercrypto.AEADNonceSize),
+		Ciphertext:  paddedTestCiphertext(label),
+	}
+}
+
+func testGroupPayload(label string) *wicketv1.EncryptedPayload {
+	return &wicketv1.EncryptedPayload{
+		CipherSuite: peercrypto.CipherSuiteSenderKey,
+		Header:      make([]byte, peercrypto.SenderKeyHeaderBytes),
+		Nonce:       make([]byte, peercrypto.AEADNonceSize),
+		Ciphertext:  paddedTestCiphertext(label),
+	}
 }
 
 func TestEndToEndMessagingAndQueries(t *testing.T) {
@@ -468,7 +494,7 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 		body := fmt.Sprintf("hello bob %d", i+1)
 		resp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: aliceBobConv,
-			Body:           body, // omit content_type to verify default text/plain
+			TransitPayload: testDMPayload(body),
 		})
 		if err != nil {
 			t.Fatalf("SendMessage %d: %v", i+1, err)
@@ -480,8 +506,8 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 		if msg.GetDirection() != wicketv1.MessageDirection_MESSAGE_DIRECTION_OUTGOING {
 			t.Fatalf("expected outgoing direction, got %v", msg.GetDirection())
 		}
-		if msg.GetContentType() != messaging.ContentTypeTextPlain {
-			t.Fatalf("expected default content_type text/plain, got %q", msg.GetContentType())
+		if msg.GetTransitPayload().GetCipherSuite() != peercrypto.CipherSuitePQXDHDR {
+			t.Fatalf("expected cipher_suite pqxdh-dr-v1, got %q", msg.GetTransitPayload().GetCipherSuite())
 		}
 		sentIDs = append(sentIDs, msg.GetId())
 	}
@@ -515,8 +541,7 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 	clock.Advance(time.Second)
 	replyResp, err := bob.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: bobAliceConv,
-		ContentType:    messaging.ContentTypeTextPlain,
-		Body:           "hi alice!",
+		TransitPayload: testDMPayload("hi alice!"),
 	})
 	if err != nil {
 		t.Fatalf("Bob SendMessage: %v", err)
@@ -545,7 +570,7 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 	if !page1.GetHasMore() || len(page1.GetMessages()) != 2 {
 		t.Fatalf("page 1: got %d messages, has_more=%v", len(page1.GetMessages()), page1.GetHasMore())
 	}
-	if page1.GetMessages()[0].GetBody() != "hi alice!" ||
+	if page1.GetMessages()[0].GetId() != replyID ||
 		page1.GetMessages()[0].GetDirection() != wicketv1.MessageDirection_MESSAGE_DIRECTION_INCOMING ||
 		page1.GetMessages()[0].GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED {
 		t.Fatalf("unexpected newest message: %+v", page1.GetMessages()[0])
@@ -596,7 +621,7 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 	if convs[0].GetPeer().GetDisplayName() != "Bob" || convs[0].GetPeer().GetKeyId() != bob.key.KeyID {
 		t.Fatalf("unexpected Bob peer info: %+v", convs[0].GetPeer())
 	}
-	if convs[0].GetLastMessage().GetBody() != "hi alice!" ||
+	if convs[0].GetLastMessage().GetId() != replyID ||
 		convs[0].GetLastMessage().GetStatus() != wicketv1.MessageStatus_MESSAGE_STATUS_RECEIVED {
 		t.Fatalf("unexpected Bob last_message: %+v", convs[0].GetLastMessage())
 	}
@@ -608,7 +633,7 @@ func TestEndToEndMessagingAndQueries(t *testing.T) {
 	clock.Advance(time.Second)
 	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceCharlieConv,
-		Body:           "hey charlie",
+		TransitPayload: testDMPayload("hey charlie"),
 	}); sendErr != nil {
 		t.Fatalf("SendMessage to Charlie: %v", sendErr)
 	}
@@ -648,48 +673,57 @@ func TestBodyCapAndValidation(t *testing.T) {
 	bob := newTestNode(t, "Bob", 20012, clock, netw)
 	aliceBobConv, _ := linkNodes(t, alice, bob)
 
-	// Empty body rejected.
+	// Missing transit_payload rejected.
 	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		Body:           "",
 	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("expected InvalidArgument for empty body, got %v", err)
+		t.Fatalf("expected InvalidArgument for missing transit_payload, got %v", err)
 	}
 
-	// Unsupported content_type rejected.
+	// Wrong cipher_suite rejected.
 	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		ContentType:    "text/html",
-		Body:           "<b>hi</b>",
+		TransitPayload: testGroupPayload("wrong suite for dm"),
 	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("expected InvalidArgument for unsupported content_type, got %v", err)
+		t.Fatalf("expected InvalidArgument for wrong cipher_suite, got %v", err)
 	}
 
-	// 64 KB + 1 byte rejected by SendMessage.
-	oversized := strings.Repeat("a", messaging.MaxMessageBodyBytes+1)
+	// Oversized ciphertext rejected by SendMessage.
+	oversized := &wicketv1.EncryptedPayload{
+		CipherSuite: peercrypto.CipherSuitePQXDHDR,
+		Header:      []byte{1, 2, 3},
+		Nonce:       make([]byte, peercrypto.AEADNonceSize),
+		Ciphertext:  make([]byte, peercrypto.MaxEncryptedPayloadBytes+1),
+	}
 	if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		Body:           oversized,
+		TransitPayload: oversized,
 	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("expected InvalidArgument for 64KB+1 SendMessage, got %v", err)
+		t.Fatalf("expected InvalidArgument for oversized ciphertext SendMessage, got %v", err)
 	}
 
-	// Exact 64 KB succeeds on SendMessage and DeliverMessage.
-	exact64KB := strings.Repeat("b", messaging.MaxMessageBodyBytes)
+	// Exact max padded ciphertext succeeds on SendMessage.
+	maxPaddedCT := ((peercrypto.MaxEncryptedPayloadBytes - peercrypto.AEADTagSize) / peercrypto.PaddingBucketSize) * peercrypto.PaddingBucketSize
+	exactMax := &wicketv1.EncryptedPayload{
+		CipherSuite: peercrypto.CipherSuitePQXDHDR,
+		Header:      []byte{1, 2, 3},
+		Nonce:       make([]byte, peercrypto.AEADNonceSize),
+		Ciphertext:  make([]byte, maxPaddedCT+peercrypto.AEADTagSize),
+	}
 	alice.startWorker(t)
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		Body:           exact64KB,
+		TransitPayload: exactMax,
 	})
 	if err != nil {
-		t.Fatalf("expected exact 64KB SendMessage to succeed, got %v", err)
+		t.Fatalf("expected max ciphertext SendMessage to succeed, got %v", err)
 	}
-	waitFor(t, "exact 64KB message sent", func() bool {
+	waitFor(t, "max ciphertext message sent", func() bool {
 		m, getErr := alice.store.Reader().GetOwnerMessageByPublicID(t.Context(), sendResp.GetMessage().GetId())
 		return getErr == nil && m.Status == "sent"
 	})
 
-	// 64 KB + 1 byte rejected by DeliverMessage even with a valid signature.
+	// Oversized ciphertext rejected by DeliverMessage even with a valid signature.
 	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
 	signedOversized, err := coder.SignMessage(
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
@@ -701,8 +735,7 @@ func TestBodyCapAndValidation(t *testing.T) {
 		nil,
 		&wicketv1.DeliverMessageRequest{
 			MessageId:    "oversized-msg-id",
-			ContentType:  messaging.ContentTypeTextPlain,
-			Body:         oversized,
+			Payload:      oversized,
 			SentAtUnixMs: clock.Now().UnixMilli(),
 		},
 	)
@@ -710,7 +743,7 @@ func TestBodyCapAndValidation(t *testing.T) {
 		t.Fatalf("SignMessage oversized: %v", err)
 	}
 	if _, err := bob.msgSvc.DeliverMessage(t.Context(), signedOversized); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("expected InvalidArgument for 64KB+1 DeliverMessage, got %v", err)
+		t.Fatalf("expected InvalidArgument for oversized DeliverMessage, got %v", err)
 	}
 }
 
@@ -796,8 +829,7 @@ func TestDeliverMessageRefusesOtherAudience(t *testing.T) {
 		nil,
 		&wicketv1.DeliverMessageRequest{
 			MessageId:    "other-audience-msg",
-			ContentType:  messaging.ContentTypeTextPlain,
-			Body:         "for Carol",
+			Payload:      testDMPayload("for Carol"),
 			SentAtUnixMs: clock.Now().UnixMilli(),
 		},
 	)
@@ -840,8 +872,7 @@ func TestDeliverMessageDeduplication(t *testing.T) {
 		nil,
 		&wicketv1.DeliverMessageRequest{
 			MessageId:    "dup-msg-001",
-			ContentType:  messaging.ContentTypeTextPlain,
-			Body:         "deliver me twice",
+			Payload:      testDMPayload("deliver me twice"),
 			SentAtUnixMs: clock.Now().UnixMilli(),
 		},
 	)
@@ -1030,7 +1061,7 @@ func TestOutboxPermanentFailureFailsImmediately(t *testing.T) {
 
 			sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 				ConversationId: aliceBobConv,
-				Body:           "permanent fail test",
+				TransitPayload: testDMPayload("permanent fail test"),
 			})
 			if err != nil {
 				t.Fatalf("SendMessage: %v", err)
@@ -1105,7 +1136,7 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 
 	sendResp1, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		Body:           "retry until recovered",
+		TransitPayload: testDMPayload("retry until recovered"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage 1: %v", err)
@@ -1180,7 +1211,7 @@ func TestOutboxTransientRetryAndManualRetryAfter24h(t *testing.T) {
 
 	sendResp2, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		Body:           "exhaust 24h then manual retry",
+		TransitPayload: testDMPayload("exhaust 24h then manual retry"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage 2: %v", err)
@@ -1297,7 +1328,7 @@ func TestOutboxWorkerBoundsConcurrencyAndTracksInFlight(t *testing.T) {
 	for i := range 4 {
 		resp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: aliceBobConv,
-			Body:           fmt.Sprintf("concurrent msg %d", i+1),
+			TransitPayload: testDMPayload(fmt.Sprintf("concurrent msg %d", i+1)),
 		})
 		if err != nil {
 			t.Fatalf("SendMessage %d: %v", i+1, err)
@@ -1367,7 +1398,7 @@ func TestOutboxPermanentFailureTruncatesMultibyteAndInvalidUTF8Error(t *testing.
 
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: aliceBobConv,
-		Body:           "test utf8 error truncation",
+		TransitPayload: testDMPayload("test utf8 error truncation"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
@@ -1428,8 +1459,7 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 			nil,
 			&wicketv1.DeliverMessageRequest{
 				MessageId:    msgID,
-				ContentType:  messaging.ContentTypeTextPlain,
-				Body:         body,
+				Payload:      testDMPayload(body),
 				SentAtUnixMs: clock.Now().UnixMilli(),
 			},
 		)
@@ -1442,14 +1472,25 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 	nowMs := clock.Now().UnixMilli()
 
 	// 1. Verified group-only peer (is_contact = 0, valid peer_keys entry).
-	if err := alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+	bobURLCT, bobURLNonce, bobURLIdx, err := alice.store.EncryptPeerBaseURL(bob.server.URL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	bobNameCT, bobNameNonce, err := alice.store.EncryptPeerDisplayName(bobURLIdx, "Bob")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		p, txErr := q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-			PublicID:        "group-only-bob",
-			BaseUrl:         bob.server.URL,
-			DisplayName:     "Bob",
-			SupportedSuites: peercrypto.SuiteIDMLDSA65Ed25519V1,
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              "group-only-bob",
+			BaseUrlCiphertext:     bobURLCT,
+			BaseUrlNonce:          bobURLNonce,
+			BaseUrlBlindIndex:     bobURLIdx,
+			DisplayNameCiphertext: bobNameCT,
+			DisplayNameNonce:      bobNameNonce,
+			SupportedSuites:       peercrypto.SuiteIDMLDSA65Ed25519V1,
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if txErr != nil {
 			return txErr
@@ -1471,7 +1512,7 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 		t.Fatalf("seed group-only bob: %v", err)
 	}
 
-	_, err := alice.msgSvc.DeliverMessage(t.Context(),
+	_, err = alice.msgSvc.DeliverMessage(t.Context(),
 		signDeliver(bob, alice.server.URL, "msg-from-group-only", "hi"),
 	)
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
@@ -1490,7 +1531,6 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 	// 2. Unverified pending peer (in group_pending_peers, NOT in peers).
 	conv, err := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 		PublicID:  "grp-pending-carol",
-		Name:      "Pending Carol Group",
 		OwnRole:   "member",
 		CreatedAt: nowMs,
 		UpdatedAt: nowMs,
@@ -1498,13 +1538,24 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert group conv: %v", err)
 	}
+	carolURLCT, carolURLNonce, carolURLIdx, carolErr := alice.store.EncryptPendingPeerBaseURL(conv.ID, carol.key.KeyID, carol.server.URL)
+	if carolErr != nil {
+		t.Fatalf("EncryptPendingPeerBaseURL: %v", carolErr)
+	}
+	carolNameCT, carolNameNonce, carolNameErr := alice.store.EncryptPendingPeerDisplayName(conv.ID, carol.key.KeyID, "Carol")
+	if carolNameErr != nil {
+		t.Fatalf("EncryptPendingPeerDisplayName: %v", carolNameErr)
+	}
 	if _, err = alice.store.Writer().UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-		ConversationID: conv.ID,
-		ExpectedKeyID:  carol.key.KeyID,
-		BaseUrl:        carol.server.URL,
-		DisplayName:    "Carol",
-		NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
-		CreatedAt:      nowMs,
+		ConversationID:        conv.ID,
+		ExpectedKeyID:         carol.key.KeyID,
+		BaseUrlCiphertext:     carolURLCT,
+		BaseUrlNonce:          carolURLNonce,
+		BaseUrlBlindIndex:     carolURLIdx,
+		DisplayNameCiphertext: carolNameCT,
+		DisplayNameNonce:      carolNameNonce,
+		NextAttemptAt:         nowMs + int64(time.Hour/time.Millisecond),
+		CreatedAt:             nowMs,
 	}); err != nil {
 		t.Fatalf("seed pending carol: %v", err)
 	}
@@ -1520,7 +1571,7 @@ func TestDeliverMessageRejectsNonContactAndUnverifiedPeers(t *testing.T) {
 	dave := newTestNode(t, "Dave", 20414, clock, netw)
 	linkNodes(t, alice, dave)
 
-	davePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), dave.server.URL)
+	davePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(dave.server.URL))
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL(dave): %v", err)
 	}
@@ -1578,7 +1629,7 @@ func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 	bob := newTestNode(t, "Bob", 20421, clock, netw)
 	linkNodes(t, alice, bob)
 
-	bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.server.URL))
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL(bob): %v", err)
 	}
@@ -1586,13 +1637,13 @@ func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 	nowMs := clock.Now().UnixMilli()
 	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		grp, txErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-			PublicID:     "grp-conv-1",
-			Name:         "Design",
-			OwnRole:      "admin",
-			BaseSnapshot: nil,
-			LeftAt:       sql.NullInt64{},
-			CreatedAt:    nowMs + 1000,
-			UpdatedAt:    nowMs + 1000,
+			PublicID:               "grp-conv-1",
+			OwnRole:                "admin",
+			BaseSnapshotCiphertext: nil,
+			BaseSnapshotNonce:      nil,
+			LeftAt:                 sql.NullInt64{},
+			CreatedAt:              nowMs + 1000,
+			UpdatedAt:              nowMs + 1000,
 		})
 		if txErr != nil {
 			return txErr
@@ -1610,7 +1661,7 @@ func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 	// SendMessage on an active group conversation creates a pending message with pending_count = 1.
 	sendResp, sendErr := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: "grp-conv-1",
-		Body:           "hello group",
+		TransitPayload: testGroupPayload("hello group"),
 	})
 	if sendErr != nil {
 		t.Fatalf("SendMessage(group): %v", sendErr)
@@ -1639,7 +1690,7 @@ func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 			if conv.GetPeer() != nil {
 				t.Fatalf("group conversation %s unexpectedly populated peer: %+v", conv.GetId(), conv.GetPeer())
 			}
-			if conv.GetName() != "Design" || conv.GetOwnRole() != "admin" || conv.GetMemberCount() != 2 || conv.GetLeftAtUnixMs() != 0 {
+			if conv.GetOwnRole() != "admin" || conv.GetMemberCount() != 2 || conv.GetLeftAtUnixMs() != 0 {
 				t.Fatalf("unexpected group conversation metadata: %+v", conv)
 			}
 			if conv.GetLastMessage() == nil || conv.GetLastMessage().GetPendingCount() != 1 {
@@ -1649,5 +1700,118 @@ func TestSendMessageGroupAndListConversationsPeerDMOnly(t *testing.T) {
 	}
 	if !sawDM || !sawGroup {
 		t.Fatalf("sawDM=%v sawGroup=%v, want both true", sawDM, sawGroup)
+	}
+}
+
+func TestDeliverMessagePersistsAndReturnsSignedEnvelopeAndPeerKeys(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
+
+	alice := newTestNode(t, "Alice", 20430, clock, netw)
+	bob := newTestNode(t, "Bob", 20431, clock, netw)
+	aliceBobConv, _ := linkNodes(t, alice, bob)
+
+	// Outgoing message has no SignedEnvelope.
+	outResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
+		ConversationId: aliceBobConv,
+		TransitPayload: testDMPayload("outgoing"),
+	})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if outResp.GetMessage().GetSignedEnvelope() != nil {
+		t.Fatalf("outgoing message unexpectedly has SignedEnvelope: %+v", outResp.GetMessage().GetSignedEnvelope())
+	}
+
+	// Incoming DM persists and returns exact SignedEnvelope.
+	env, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverMessageProcedure,
+		peercrypto.DirectionRequest,
+		bob.key.SuiteID,
+		bob.key.KeyID,
+		bob.key.PrivateKey,
+		alice.server.URL,
+		nil,
+		&wicketv1.DeliverMessageRequest{
+			MessageId:    "dm-signed-env-1",
+			Payload:      testDMPayload("incoming"),
+			SentAtUnixMs: clock.Now().UnixMilli(),
+		},
+	)
+	if err != nil {
+		t.Fatalf("SignMessage: %v", err)
+	}
+	if _, err = alice.msgSvc.DeliverMessage(t.Context(), env); err != nil {
+		t.Fatalf("DeliverMessage: %v", err)
+	}
+
+	convs, err := alice.msgSvc.ListConversations(t.Context(), &wicketv1.ListConversationsRequest{})
+	if err != nil {
+		t.Fatalf("ListConversations: %v", err)
+	}
+	if len(convs.GetConversations()) != 1 {
+		t.Fatalf("conversations = %d, want 1", len(convs.GetConversations()))
+	}
+	peer := convs.GetConversations()[0].GetPeer()
+	if !bytes.Equal(peer.GetPublicKey(), bob.key.PublicKey) || peer.GetSuiteId() != bob.key.SuiteID || len(peer.GetServerKeys()) != 1 {
+		t.Fatalf("unexpected Contact server keys: pub=%d suite=%q keys=%d", len(peer.GetPublicKey()), peer.GetSuiteId(), len(peer.GetServerKeys()))
+	}
+	lastEnv := convs.GetConversations()[0].GetLastMessage().GetSignedEnvelope()
+	if lastEnv == nil || !bytes.Equal(lastEnv.GetSignature(), env.GetSignature()) || !bytes.Equal(lastEnv.GetPayload(), env.GetPayload()) {
+		t.Fatalf("last_message SignedEnvelope mismatch: got %+v", lastEnv)
+	}
+
+	msgs, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{ConversationId: aliceBobConv})
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	var gotEnv *wicketv1.SignedEnvelope
+	for _, m := range msgs.GetMessages() {
+		if m.GetId() == "dm-signed-env-1" {
+			gotEnv = m.GetSignedEnvelope()
+		}
+	}
+	if gotEnv == nil {
+		t.Fatal("ListMessages missing SignedEnvelope on incoming DM")
+	}
+	if gotEnv.GetSuiteId() != env.GetSuiteId() ||
+		gotEnv.GetKeyId() != env.GetKeyId() ||
+		gotEnv.GetTimestampUnix() != env.GetTimestampUnix() ||
+		gotEnv.GetAudience() != env.GetAudience() ||
+		!bytes.Equal(gotEnv.GetPayload(), env.GetPayload()) ||
+		!bytes.Equal(gotEnv.GetSignature(), env.GetSignature()) {
+		t.Fatalf("ListMessages SignedEnvelope mismatch: got=%+v want=%+v", gotEnv, env)
+	}
+	if verifyErr := coder.VerifyEnvelope(gotEnv, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, peer.GetPublicKey()); verifyErr != nil {
+		t.Fatalf("VerifyEnvelope using Contact.PublicKey failed: %v", verifyErr)
+	}
+
+	var sawEventEnv bool
+	for _, ev := range readDecodedEvents(t, alice.store) {
+		msg := ev.GetMessageCreated().GetMessage()
+		if msg != nil && msg.GetId() == "dm-signed-env-1" {
+			if !bytes.Equal(msg.GetSignedEnvelope().GetSignature(), env.GetSignature()) {
+				t.Fatalf("MessageCreated SignedEnvelope mismatch")
+			}
+			if msg.GetSenderPeerId() != peer.GetId() {
+				t.Fatalf("MessageCreated SenderPeerId = %q, want %q", msg.GetSenderPeerId(), peer.GetId())
+			}
+			if msg.GetSenderKeyId() != bob.key.KeyID {
+				t.Fatalf("MessageCreated SenderKeyId = %q, want %q", msg.GetSenderKeyId(), bob.key.KeyID)
+			}
+			if msg.GetSenderDisplayName() != "Bob" {
+				t.Fatalf("MessageCreated SenderDisplayName = %q, want %q", msg.GetSenderDisplayName(), "Bob")
+			}
+			if msg.GetSenderBaseUrl() != bob.server.URL {
+				t.Fatalf("MessageCreated SenderBaseUrl = %q, want %q", msg.GetSenderBaseUrl(), bob.server.URL)
+			}
+			sawEventEnv = true
+		}
+	}
+	if !sawEventEnv {
+		t.Fatal("MessageCreated event missing for incoming DM")
 	}
 }

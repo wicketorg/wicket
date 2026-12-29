@@ -167,9 +167,9 @@ describe("identity helpers", () => {
         create(SystemEventSchema, {
           type: "GROUP_RENAMED",
           actorIsSelf: true,
-          newName: "Weekend Crew",
         }),
         resolve,
+        "Weekend Crew",
       ),
     ).toBe("You renamed the group to Weekend Crew");
     expect(
@@ -181,6 +181,33 @@ describe("identity helpers", () => {
         resolve,
       ),
     ).toBe("Alice revoked a group invite");
+    expect(
+      formatSystemEvent(
+        create(SystemEventSchema, {
+          type: "peer_key_rotated",
+          actorPeerId: "p-actor",
+        }),
+        resolve,
+      ),
+    ).toBe("Alice's server key changed (verified)");
+    expect(
+      formatSystemEvent(
+        create(SystemEventSchema, {
+          type: "peer_key_rotated",
+          targetPeerId: "p-target",
+        }),
+        resolve,
+      ),
+    ).toBe("Bob's server key changed (verified)");
+    expect(
+      formatSystemEvent(
+        create(SystemEventSchema, {
+          type: "peer_key_rotated",
+          actorPeerId: "p-missing",
+        }),
+        resolve,
+      ),
+    ).toBe("Contact's server key changed (verified)");
     expect(
       formatSystemEvent(
         create(SystemEventSchema, {

@@ -131,8 +131,11 @@ SELECT
     md.message_id,
     md.peer_id,
     p.public_id AS peer_public_id,
-    p.display_name,
-    p.base_url,
+    p.display_name_ciphertext,
+    p.display_name_nonce,
+    p.base_url_ciphertext,
+    p.base_url_nonce,
+    p.base_url_blind_index,
     md.status,
     md.error_message,
     md.updated_at
@@ -143,15 +146,18 @@ ORDER BY md.id ASC
 `
 
 type ListMessageDeliveriesByMessageIDRow struct {
-	ID           int64
-	MessageID    int64
-	PeerID       int64
-	PeerPublicID string
-	DisplayName  string
-	BaseUrl      string
-	Status       string
-	ErrorMessage string
-	UpdatedAt    int64
+	ID                    int64
+	MessageID             int64
+	PeerID                int64
+	PeerPublicID          string
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	BaseUrlCiphertext     []byte
+	BaseUrlNonce          []byte
+	BaseUrlBlindIndex     []byte
+	Status                string
+	ErrorMessage          string
+	UpdatedAt             int64
 }
 
 func (q *Queries) ListMessageDeliveriesByMessageID(ctx context.Context, messageID int64) ([]ListMessageDeliveriesByMessageIDRow, error) {
@@ -168,8 +174,11 @@ func (q *Queries) ListMessageDeliveriesByMessageID(ctx context.Context, messageI
 			&i.MessageID,
 			&i.PeerID,
 			&i.PeerPublicID,
-			&i.DisplayName,
-			&i.BaseUrl,
+			&i.DisplayNameCiphertext,
+			&i.DisplayNameNonce,
+			&i.BaseUrlCiphertext,
+			&i.BaseUrlNonce,
+			&i.BaseUrlBlindIndex,
 			&i.Status,
 			&i.ErrorMessage,
 			&i.UpdatedAt,

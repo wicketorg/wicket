@@ -1,6 +1,7 @@
 package group_test
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -22,8 +23,11 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	bobOnAlice := linkContacts(t, alice, bob)
 
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Alpha",
-		ContactIds: []string{bobOnAlice},
+		EncryptedName: testEncName("Alpha"),
+		ContactIds:    []string{bobOnAlice},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: bobOnAlice, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -31,7 +35,7 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	groupID := createResp.GetConversation().GetId()
 
 	var bobInviteID string
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -47,7 +51,7 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 		t.Fatalf("Bob RespondGroupInvite: %v", err)
 	}
 
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -60,7 +64,7 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PromoteGroupMember: %v", err)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -82,25 +86,33 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	}
 	if _, err = alice.groupSvc.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: groupID,
-		Name:           "Beta",
+		EncryptedName:  testEncName("Beta"),
 	}); err != nil {
 		t.Fatalf("RenameGroup: %v", err)
 	}
 
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
 			ConversationId: groupID,
 		})
 		if listErr != nil {
 			return false
 		}
+		var sawDemote, sawRename bool
 		for _, m := range resp.GetMessages() {
-			if ev := m.GetSystemEvent(); ev != nil && ev.GetType() == group.EventGroupRenamed && ev.GetNewName() == "Beta" {
-				return true
+			ev := m.GetSystemEvent()
+			if ev == nil {
+				continue
+			}
+			if ev.GetType() == group.EventAdminDemoted {
+				sawDemote = true
+			}
+			if ev.GetType() == group.EventGroupRenamed && bytes.Equal(ev.GetEncryptedNewName(), testEncName("Beta")) {
+				sawRename = true
 			}
 		}
-		return false
-	}, "Bob receives structured GROUP_RENAMED")
+		return sawDemote && sawRename
+	}, "Bob receives structured ADMIN_DEMOTED and GROUP_RENAMED")
 
 	// Alice ListMessages has structured SystemEvent for join, promote, demote, rename.
 	aliceMsgs, err := alice.msgSvc.ListMessages(t.Context(), &wicketv1.ListMessagesRequest{
@@ -123,7 +135,7 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	if !gotTypes[group.EventMemberPromoted].GetActorIsSelf() || gotTypes[group.EventMemberPromoted].GetTargetPeerId() != bobOnAlice {
 		t.Fatalf("unexpected promote SystemEvent: %+v", gotTypes[group.EventMemberPromoted])
 	}
-	if !gotTypes[group.EventGroupRenamed].GetActorIsSelf() || gotTypes[group.EventGroupRenamed].GetNewName() != "Beta" {
+	if !gotTypes[group.EventGroupRenamed].GetActorIsSelf() || !bytes.Equal(gotTypes[group.EventGroupRenamed].GetEncryptedNewName(), testEncName("Beta")) {
 		t.Fatalf("unexpected rename SystemEvent: %+v", gotTypes[group.EventGroupRenamed])
 	}
 
@@ -138,7 +150,7 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 			lastMsg = c.GetLastMessage()
 		}
 	}
-	if lastMsg == nil || lastMsg.GetSystemEvent() == nil || lastMsg.GetSystemEvent().GetType() != group.EventGroupRenamed || lastMsg.GetSystemEvent().GetNewName() != "Beta" {
+	if lastMsg == nil || lastMsg.GetSystemEvent() == nil || lastMsg.GetSystemEvent().GetType() != group.EventGroupRenamed || !bytes.Equal(lastMsg.GetSystemEvent().GetEncryptedNewName(), testEncName("Beta")) {
 		t.Fatalf("ListConversations LastMessage missing SystemEvent: %+v", lastMsg)
 	}
 
@@ -149,14 +161,14 @@ func TestStructuredSystemEventsAcrossEndpoints(t *testing.T) {
 	}
 	var sawRenameEv bool
 	for _, r := range evRows {
-		ev, decErr := events.Decode(r.ID, r.Payload)
+		ev, decErr := events.DecodeRow(alice.store, r)
 		if decErr != nil {
 			t.Fatalf("events.Decode: %v", decErr)
 		}
 		if mc := ev.GetMessageCreated(); mc != nil &&
 			mc.GetMessage().GetSystemEvent() != nil &&
 			mc.GetMessage().GetSystemEvent().GetType() == group.EventGroupRenamed &&
-			mc.GetMessage().GetSystemEvent().GetNewName() == "Beta" {
+			bytes.Equal(mc.GetMessage().GetSystemEvent().GetEncryptedNewName(), testEncName("Beta")) {
 			sawRenameEv = true
 		}
 	}
@@ -206,8 +218,12 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	}
 
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Prune Team",
-		ContactIds: []string{bobPubID, carolPubID},
+		EncryptedName: testEncName("Prune Team"),
+		ContactIds:    []string{bobPubID, carolPubID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: bobPubID, EncryptedMetadataKey: testMetaKey()},
+			{ContactId: carolPubID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -217,7 +233,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	acceptInvite := func(node *testNode) {
 		t.Helper()
 		var invID string
-		waitFor(t, 3*time.Second, func() bool {
+		waitFor(t, func() bool {
 			resp, listErr := node.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 			if listErr != nil || len(resp.GetInvites()) == 0 {
 				return false
@@ -235,7 +251,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	acceptInvite(bob)
 	acceptInvite(carol)
 
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -247,7 +263,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	// Send a group message (creates pending outbox + message_deliveries for Bob and Carol).
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "pending before removal",
+		TransitPayload: testGroupMsgPayload("pending before removal"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
@@ -272,19 +288,19 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	// Queue a stale GROUP_RENAMED control_outbox task far enough in the future so the
 	// running control outbox worker does not dial it before RemoveGroupMember/LeaveGroup.
 	staleRenamePayload, err := proto.Marshal(&wicketv1.DeliverGroupEventRequest{
-		EventId:   "stale-rename-ev",
-		GroupId:   groupID,
-		EventType: group.EventGroupRenamed,
-		GroupName: "Stale Name",
+		EventId:       "stale-rename-ev",
+		GroupId:       groupID,
+		EventType:     group.EventGroupRenamed,
+		EncryptedName: testEncName("Stale Name"),
 	})
 	if err != nil {
 		t.Fatalf("marshal stale rename: %v", err)
 	}
 	futureMs := nowMs + 60_000
-	if _, err = controloutbox.EnqueueTx(t.Context(), alice.store.Writer(), controloutbox.RPCTypeDeliverGroupEvent, bobOnAlice.ID, "stale-rename-ev", staleRenamePayload, futureMs, time.Hour); err != nil {
+	if _, err = controloutbox.EnqueueTx(t.Context(), alice.store, alice.store.Writer(), controloutbox.RPCTypeDeliverGroupEvent, bobOnAlice.ID, "stale-rename-ev", staleRenamePayload, futureMs, time.Hour); err != nil {
 		t.Fatalf("enqueue stale rename for bob: %v", err)
 	}
-	if _, err = controloutbox.EnqueueTx(t.Context(), alice.store.Writer(), controloutbox.RPCTypeDeliverGroupEvent, carolOnAlice.ID, "stale-rename-ev", staleRenamePayload, futureMs, time.Hour); err != nil {
+	if _, err = controloutbox.EnqueueTx(t.Context(), alice.store, alice.store.Writer(), controloutbox.RPCTypeDeliverGroupEvent, carolOnAlice.ID, "stale-rename-ev", staleRenamePayload, futureMs, time.Hour); err != nil {
 		t.Fatalf("enqueue stale rename for carol: %v", err)
 	}
 
@@ -326,7 +342,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	}
 
 	// Bob MUST still receive MEMBER_REMOVED.
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, lookupErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
 		return lookupErr == nil && c.LeftAt.Valid
 	}, "Bob received MEMBER_REMOVED after being removed")
@@ -334,7 +350,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	// Alice sends another message (pending for Carol) and leaves with Carol as successor.
 	leaveMsgResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "pending before leave",
+		TransitPayload: testGroupMsgPayload("pending before leave"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage(before leave): %v", err)
@@ -381,7 +397,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	}
 
 	// Carol MUST still receive MEMBER_LEFT.
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := carol.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})

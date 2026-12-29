@@ -3,6 +3,7 @@ package peerclient_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -137,8 +138,10 @@ func TestFetchVerifiedServerKeyValidation(t *testing.T) {
 
 	t.Run("rejects mismatched expected_key_id without poisoning negative cache", func(t *testing.T) {
 		t.Parallel()
+		var calls atomic.Int32
 		pc := newTestKeyClient(t, &fakeServerKeyHandler{
 			fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+				calls.Add(1)
 				sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.GetNonce())
 				if err != nil {
 					return nil, err
@@ -155,6 +158,18 @@ func TestFetchVerifiedServerKeyValidation(t *testing.T) {
 		_, err := pc.FetchVerifiedServerKey(t.Context(), targetURL, "wrong-expected-key-id")
 		if !errors.Is(err, peerclient.ErrServerKeyMismatch) || !peerclient.IsPermanentPeerError(err) {
 			t.Fatalf("err = %v, want permanent ErrServerKeyMismatch", err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls = %d, want 1", got)
+		}
+
+		// Repeated lookup for the same wrong key ID is negatively cached (no extra dial).
+		_, err = pc.FetchVerifiedServerKey(t.Context(), targetURL, "wrong-expected-key-id")
+		if !errors.Is(err, peerclient.ErrServerKeyCached) || !errors.Is(err, peerclient.ErrServerKeyMismatch) {
+			t.Fatalf("repeat mismatch err = %v, want ErrServerKeyCached wrapping ErrServerKeyMismatch", err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("repeat mismatch dialed again: calls = %d, want 1", got)
 		}
 
 		// Subsequent lookup with the true key ID must still succeed immediately.
@@ -305,6 +320,145 @@ func TestFetchVerifiedServerKeyCanceledContextAndBoundedCache(t *testing.T) {
 	if got := pc.NegativeCacheLen(); got > peerclient.MaxNegativeCacheEntries {
 		t.Fatalf("NegativeCacheLen = %d, want <= %d", got, peerclient.MaxNegativeCacheEntries)
 	}
+}
+
+func TestCachedServerKeyPositiveCacheTTLCloneEvictionAndMismatchClear(t *testing.T) {
+	t.Parallel()
+
+	suiteID1, keyID1, pub1, priv1 := generateTestIdentity(t)
+	suiteID2, keyID2, pub2, priv2 := generateTestIdentity(t)
+	const targetURL = "https://poscache.example.com"
+
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	var serveSecond atomic.Bool
+	var serveDynamicHost atomic.Bool
+	pc := newTestKeyClient(t, &fakeServerKeyHandler{
+		fn: func(_ context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+			if serveDynamicHost.Load() {
+				// Unused: dynamic hosts use a separate client below.
+				return nil, connect.NewError(connect.CodeUnavailable, "unexpected")
+			}
+			suiteID, pub, priv := suiteID1, pub1, priv1
+			if serveSecond.Load() {
+				suiteID, pub, priv = suiteID2, pub2, priv2
+			}
+			sig, err := peercrypto.SignServerKeyProof(nil, suiteID, priv, targetURL, req.GetNonce())
+			if err != nil {
+				return nil, err
+			}
+			return &wicketv1.GetServerKeyResponse{
+				SuiteId:   suiteID,
+				PublicKey: pub,
+				BaseUrl:   targetURL,
+				Signature: sig,
+			}, nil
+		},
+	}, nowFn)
+
+	// 1. Mismatch against keyID2 populates mismatchCache while posCache holds keyID1.
+	if _, err := pc.FetchVerifiedServerKey(t.Context(), targetURL, keyID2); !errors.Is(err, peerclient.ErrServerKeyMismatch) {
+		t.Fatalf("initial mismatch err = %v, want ErrServerKeyMismatch", err)
+	}
+	if !pc.HasCachedServerKeyMismatch(targetURL, keyID2) {
+		t.Fatal("expected mismatchCache entry for keyID2")
+	}
+
+	// 2. CachedServerKey returns isolated clones.
+	cached1, ok := pc.CachedServerKey(targetURL)
+	if !ok || cached1.KeyID != keyID1 {
+		t.Fatalf("CachedServerKey = (%+v, %v), want keyID1", cached1, ok)
+	}
+	cached1.PublicKey[0] ^= 0xFF
+	cached2, ok := pc.CachedServerKey(targetURL)
+	if !ok || cached2.PublicKey[0] != pub1[0] {
+		t.Fatal("mutating CachedServerKey result corrupted positive cache")
+	}
+
+	// 3. Positive cache TTL: present at 29s, expired at 30s.
+	advance(peerclient.DefaultPositiveCacheTTL - time.Second)
+	if _, ok := pc.CachedServerKey(targetURL); !ok {
+		t.Fatal("expected posCache hit at 29s")
+	}
+	advance(time.Second)
+	if _, ok := pc.CachedServerKey(targetURL); ok {
+		t.Fatal("expected posCache expiry at 30s")
+	}
+
+	// 4. Re-populate mismatchCache while serving keyID1, then rotate to keyID2 and
+	// fetch without expectedKeyID so setPositive clears mismatchCache for keyID2.
+	if _, err := pc.FetchVerifiedServerKey(t.Context(), targetURL, keyID2); !errors.Is(err, peerclient.ErrServerKeyMismatch) {
+		t.Fatalf("second mismatch err = %v, want ErrServerKeyMismatch", err)
+	}
+	if !pc.HasCachedServerKeyMismatch(targetURL, keyID2) {
+		t.Fatal("expected mismatchCache entry for keyID2 before rotation")
+	}
+	serveSecond.Store(true)
+	if got, err := pc.FetchVerifiedServerKey(t.Context(), targetURL, ""); err != nil || got.KeyID != keyID2 {
+		t.Fatalf("unkeyed fetch after rotation = (%+v, %v), want keyID2", got, err)
+	}
+	if pc.HasCachedServerKeyMismatch(targetURL, keyID2) {
+		t.Fatal("expected setPositive(keyID2) to clear mismatchCache entry for keyID2")
+	}
+	if got, err := pc.FetchVerifiedServerKey(t.Context(), targetURL, keyID2); err != nil || got.KeyID != keyID2 {
+		t.Fatalf("keyed fetch after mismatch clear = (%+v, %v), want keyID2", got, err)
+	}
+
+	// 5. Positive cache is bounded to MaxNegativeCacheEntries.
+	serveDynamicHost.Store(true)
+	_, httpHandler := peerclient.NewPeerServiceHandler(&fakeServerKeyHandler{
+		fn: func(ctx context.Context, req *wicketv1.GetServerKeyRequest) (*wicketv1.GetServerKeyResponse, error) {
+			host, _ := ctx.Value(ctxHostKey{}).(string)
+			sig, err := peercrypto.SignServerKeyProof(nil, suiteID1, priv1, host, req.GetNonce())
+			if err != nil {
+				return nil, err
+			}
+			return &wicketv1.GetServerKeyResponse{
+				SuiteId:   suiteID1,
+				PublicKey: pub1,
+				BaseUrl:   host,
+				Signature: sig,
+			}, nil
+		},
+	})
+	boundClient := peerclient.New(peerclient.Config{
+		Transport: &hostContextTransport{handler: httpHandler},
+		Now:       nowFn,
+	})
+	for i := range peerclient.MaxNegativeCacheEntries + 25 {
+		target := fmt.Sprintf("https://pos-%d.example.com", i)
+		if _, err := boundClient.FetchVerifiedServerKey(t.Context(), target, keyID1); err != nil {
+			t.Fatalf("FetchVerifiedServerKey(%s): %v", target, err)
+		}
+	}
+	if got := boundClient.PositiveCacheLen(); got > peerclient.MaxNegativeCacheEntries {
+		t.Fatalf("PositiveCacheLen = %d, want <= %d", got, peerclient.MaxNegativeCacheEntries)
+	}
+}
+
+type ctxHostKey struct{}
+
+type hostContextTransport struct {
+	handler http.Handler
+}
+
+func (rt *hostContextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := "https://" + req.URL.Host
+	r := req.WithContext(context.WithValue(req.Context(), ctxHostKey{}, host))
+	rw := newBufferedResponseWriter()
+	rt.handler.ServeHTTP(rw, r)
+	return rw.response(r), nil
 }
 
 type inProcessTransport struct {

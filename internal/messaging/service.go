@@ -5,15 +5,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
-	"unicode/utf8"
 	"uuid"
 
 	"connectrpc.com/connect/v2"
+	"google.golang.org/protobuf/proto"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
+	"github.com/wicketorg/wicket/internal/atrest"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -23,12 +25,6 @@ import (
 )
 
 const (
-	// MaxMessageBodyBytes is the maximum allowed message body size in bytes (64 KB).
-	MaxMessageBodyBytes = 64 * 1024
-
-	// ContentTypeTextPlain is the only supported content_type in v0.1.
-	ContentTypeTextPlain = "text/plain"
-
 	// DefaultListMessagesLimit is the default page size for ListMessages.
 	DefaultListMessagesLimit = 50
 
@@ -36,6 +32,7 @@ const (
 	MaxListMessagesLimit = 100
 
 	maxRemoteMessageIDLen = 128
+	maxClientMessageIDLen = 64
 
 	directionOutgoing = "outgoing"
 	directionIncoming = "incoming"
@@ -161,18 +158,32 @@ func (s *Service) SendMessage(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "conversation_id is required")
 	}
 
-	contentType, err := normalizeSendContentType(req.GetContentType())
+	msgPublicID, err := parseClientMessageID(req.GetMessageId())
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
+		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
 	}
 
-	body := req.GetBody()
-	if bodyErr := validateMessageBody(body); bodyErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr.Error()).WithCause(bodyErr)
+	if valErr := validateOptionalVault(req.GetVaultNonce(), req.GetVaultCiphertext()); valErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, valErr.Error())
+	}
+
+	transit := req.GetTransitPayload()
+	if transit == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "transit_payload is required")
+	}
+	if valErr := validateTransitPayload(transit, ""); valErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, valErr.Error())
+	}
+
+	localKey, err := s.store.Reader().GetActiveServerKey(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
+		}
+		return nil, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
 	}
 
 	nowMs := s.now().UnixMilli()
-	msgPublicID := uuid.NewV7().String()
 
 	var protoMsg *wicketv1.Message
 	var eventID int64
@@ -188,6 +199,29 @@ func (s *Service) SendMessage(
 		if conv.Kind == "group" && conv.LeftAt.Valid {
 			return connect.NewError(connect.CodeFailedPrecondition, "you are no longer a member of this group")
 		}
+		if transit != nil {
+			expectedSuite := peercrypto.CipherSuitePQXDHDR
+			if conv.Kind == "group" {
+				expectedSuite = peercrypto.CipherSuiteSenderKey
+			}
+			if valErr := validateTransitPayload(transit, expectedSuite); valErr != nil {
+				return connect.NewError(connect.CodeInvalidArgument, valErr.Error())
+			}
+		}
+
+		if _, dupErr := q.GetOwnerMessageByPublicID(ctx, msgPublicID); dupErr == nil {
+			return connect.NewError(connect.CodeAlreadyExists, "message_id already exists")
+		} else if !errors.Is(dupErr, sql.ErrNoRows) {
+			return fmt.Errorf("check duplicate outgoing message_id: %w", dupErr)
+		}
+		if _, dupErr := q.GetMessageByConversationAndPublicID(ctx, sqlcgen.GetMessageByConversationAndPublicIDParams{
+			ConversationID: conv.ID,
+			PublicID:       msgPublicID,
+		}); dupErr == nil {
+			return connect.NewError(connect.CodeAlreadyExists, "message_id already exists in this conversation")
+		} else if !errors.Is(dupErr, sql.ErrNoRows) {
+			return fmt.Errorf("check conversation message_id uniqueness: %w", dupErr)
+		}
 
 		peerIDs, peersErr := q.ListConversationMemberPeerIDs(ctx, conv.ID)
 		if peersErr != nil {
@@ -201,16 +235,21 @@ func (s *Service) SendMessage(
 		}
 
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
-			PublicID:       msgPublicID,
-			ConversationID: conv.ID,
-			SenderPeerID:   sql.NullInt64{},
-			Direction:      directionOutgoing,
-			ContentType:    contentType,
-			Body:           body,
-			Status:         statusPending,
-			ErrorMessage:   "",
-			CreatedAt:      nowMs,
-			UpdatedAt:      nowMs,
+			PublicID:          msgPublicID,
+			ConversationID:    conv.ID,
+			SenderPeerID:      sql.NullInt64{},
+			Direction:         directionOutgoing,
+			CipherSuite:       transit.GetCipherSuite(),
+			SenderKeyID:       localKey.KeyID,
+			TransitHeader:     transit.GetHeader(),
+			TransitNonce:      transit.GetNonce(),
+			TransitCiphertext: transit.GetCiphertext(),
+			VaultNonce:        req.GetVaultNonce(),
+			VaultCiphertext:   req.GetVaultCiphertext(),
+			Status:            statusPending,
+			ErrorMessage:      "",
+			CreatedAt:         nowMs,
+			UpdatedAt:         nowMs,
 		})
 		if insertErr != nil {
 			return fmt.Errorf("insert outgoing message: %w", insertErr)
@@ -252,7 +291,7 @@ func (s *Service) SendMessage(
 		if conv.Kind == "group" {
 			protoMsg.PendingCount = int32(len(peerIDs)) //nolint:gosec // group member count is bounded by 50
 		}
-		ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(protoMsg), nowMs)
+		ev, evErr := events.InsertTx(ctx, s.store, q, events.MessageCreated(protoMsg), nowMs)
 		if evErr != nil {
 			return evErr
 		}
@@ -299,10 +338,18 @@ func (s *Service) GetMessageDeliveries(
 
 	deliveries := make([]*wicketv1.MessageDelivery, 0, len(rows))
 	for _, r := range rows {
+		displayName, decErr := s.store.DecryptPeerDisplayName(r.BaseUrlBlindIndex, r.DisplayNameCiphertext, r.DisplayNameNonce)
+		if decErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "decrypt delivery display_name: %v", decErr).WithCause(decErr)
+		}
+		baseURL, decErr := s.store.DecryptPeerBaseURL(r.BaseUrlBlindIndex, r.BaseUrlCiphertext, r.BaseUrlNonce)
+		if decErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "decrypt delivery base_url: %v", decErr).WithCause(decErr)
+		}
 		deliveries = append(deliveries, &wicketv1.MessageDelivery{
 			PeerId:          r.PeerPublicID,
-			DisplayName:     r.DisplayName,
-			BaseUrl:         r.BaseUrl,
+			DisplayName:     displayName,
+			BaseUrl:         baseURL,
 			Status:          statusToProto(r.Status),
 			ErrorMessage:    r.ErrorMessage,
 			UpdatedAtUnixMs: r.UpdatedAt,
@@ -405,6 +452,7 @@ func (s *Service) RetryMessage(
 				if statusChanged {
 					evStatus, stErr := events.InsertTx(
 						ctx,
+						s.store,
 						q,
 						events.MessageStatusChanged(msgRow.PublicID, conv.PublicID, aggProto, aggErr),
 						nowMs,
@@ -466,6 +514,7 @@ func (s *Service) RetryMessage(
 
 			evDeliv, evErr := events.InsertTx(
 				ctx,
+				s.store,
 				q,
 				events.MessageDeliveryChanged(
 					updated.PublicID,
@@ -485,6 +534,7 @@ func (s *Service) RetryMessage(
 			if prevStatus != statusPending {
 				evStatus, stErr := events.InsertTx(
 					ctx,
+					s.store,
 					q,
 					events.MessageStatusChanged(updated.PublicID, conv.PublicID, wicketv1.MessageStatus_MESSAGE_STATUS_PENDING, ""),
 					nowMs,
@@ -536,6 +586,7 @@ func (s *Service) RetryMessage(
 		protoMsg = messageToProto(updated, conv.PublicID)
 		ev, evErr := events.InsertTx(
 			ctx,
+			s.store,
 			q,
 			events.MessageStatusChanged(updated.PublicID, conv.PublicID, wicketv1.MessageStatus_MESSAGE_STATUS_PENDING, ""),
 			nowMs,
@@ -597,12 +648,12 @@ func (s *Service) DeliverMessage(
 	if len(messageID) > maxRemoteMessageIDLen {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "message_id must be at most %d bytes", maxRemoteMessageIDLen)
 	}
-	if deliverReq.GetContentType() != ContentTypeTextPlain {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "unsupported content_type")
+	transit := deliverReq.GetPayload()
+	if transit == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "payload is required")
 	}
-	body := deliverReq.GetBody()
-	if bodyErr := validateMessageBody(body); bodyErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr.Error()).WithCause(bodyErr)
+	if valErr := validateTransitPayload(transit, peercrypto.CipherSuitePQXDHDR); valErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, valErr.Error())
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
@@ -610,8 +661,24 @@ func (s *Service) DeliverMessage(
 		return nil, err
 	}
 
+	senderRow, err := s.store.Reader().GetPeerByID(ctx, sender.PeerID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
+		}
+		return nil, connect.Errorf(connect.CodeInternal, "load sender peer: %v", err).WithCause(err)
+	}
+	senderDisplayName, err := s.store.DecryptPeerDisplayName(senderRow.BaseUrlBlindIndex, senderRow.DisplayNameCiphertext, senderRow.DisplayNameNonce)
+	if err != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "decrypt sender display_name: %v", err).WithCause(err)
+	}
+
 	nowMs := s.now().UnixMilli()
 	receivedAtMs := nowMs
+	signedEnvBytes, marshalErr := proto.Marshal(env)
+	if marshalErr != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "marshal signed envelope: %v", marshalErr).WithCause(marshalErr)
+	}
 	var inserted bool
 	var eventID int64
 
@@ -663,17 +730,27 @@ func (s *Service) DeliverMessage(
 			return fmt.Errorf("check conversation message_id uniqueness: %w", convLookupErr)
 		}
 
+		signedEnvCT, signedEnvNonce, encErr := s.store.EncryptMessageSignedEnvelope(conv.PublicID, messageID, signedEnvBytes)
+		if encErr != nil {
+			return fmt.Errorf("encrypt signed envelope: %w", encErr)
+		}
+
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
-			PublicID:       messageID,
-			ConversationID: conv.ID,
-			SenderPeerID:   sql.NullInt64{Int64: activeKey.PeerID, Valid: true},
-			Direction:      directionIncoming,
-			ContentType:    ContentTypeTextPlain,
-			Body:           body,
-			Status:         statusReceived,
-			ErrorMessage:   "",
-			CreatedAt:      nowMs,
-			UpdatedAt:      nowMs,
+			PublicID:                 messageID,
+			ConversationID:           conv.ID,
+			SenderPeerID:             sql.NullInt64{Int64: activeKey.PeerID, Valid: true},
+			Direction:                directionIncoming,
+			CipherSuite:              transit.GetCipherSuite(),
+			SenderKeyID:              env.GetKeyId(),
+			TransitHeader:            transit.GetHeader(),
+			TransitNonce:             transit.GetNonce(),
+			TransitCiphertext:        transit.GetCiphertext(),
+			SignedEnvelopeCiphertext: signedEnvCT,
+			SignedEnvelopeNonce:      signedEnvNonce,
+			Status:                   statusReceived,
+			ErrorMessage:             "",
+			CreatedAt:                nowMs,
+			UpdatedAt:                nowMs,
 		})
 		if insertErr != nil {
 			return fmt.Errorf("insert incoming message: %w", insertErr)
@@ -686,7 +763,12 @@ func (s *Service) DeliverMessage(
 			return fmt.Errorf("touch conversation: %w", touchErr)
 		}
 
-		ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(messageToProto(msgRow, conv.PublicID)), nowMs)
+		protoMsg := messageToProto(msgRow, conv.PublicID)
+		protoMsg.SenderPeerId = activeKey.PeerPublicID
+		protoMsg.SenderDisplayName = senderDisplayName
+		protoMsg.SenderBaseUrl = sender.BaseURL
+		protoMsg.SignedEnvelope = proto.CloneOf(env)
+		ev, evErr := events.InsertTx(ctx, s.store, q, events.MessageCreated(protoMsg), nowMs)
 		if evErr != nil {
 			return evErr
 		}
@@ -769,17 +851,29 @@ func (s *Service) DeliverGroupMessage(
 	if len(messageID) > maxRemoteMessageIDLen {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "message_id must be at most %d bytes", maxRemoteMessageIDLen)
 	}
-	if deliverReq.GetContentType() != ContentTypeTextPlain {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "unsupported content_type")
+	groupTransit := deliverReq.GetPayload()
+	if groupTransit == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "payload is required")
 	}
-	body := deliverReq.GetBody()
-	if bodyErr := validateMessageBody(body); bodyErr != nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, bodyErr.Error()).WithCause(bodyErr)
+	if valErr := validateTransitPayload(groupTransit, peercrypto.CipherSuiteSenderKey); valErr != nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, valErr.Error())
 	}
 
 	localKey, err := s.loadActiveServerKey(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	senderRow, err := s.store.Reader().GetPeerByID(ctx, sender.PeerID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
+		}
+		return nil, connect.Errorf(connect.CodeInternal, "load sender peer: %v", err).WithCause(err)
+	}
+	senderDisplayName, err := s.store.DecryptPeerDisplayName(senderRow.BaseUrlBlindIndex, senderRow.DisplayNameCiphertext, senderRow.DisplayNameNonce)
+	if err != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "decrypt sender display_name: %v", err).WithCause(err)
 	}
 
 	nowMs := s.now().UnixMilli()
@@ -851,16 +945,19 @@ func (s *Service) DeliverGroupMessage(
 		}
 
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
-			PublicID:       messageID,
-			ConversationID: conv.ID,
-			SenderPeerID:   sql.NullInt64{Int64: activeKey.PeerID, Valid: true},
-			Direction:      directionIncoming,
-			ContentType:    ContentTypeTextPlain,
-			Body:           body,
-			Status:         statusReceived,
-			ErrorMessage:   "",
-			CreatedAt:      nowMs,
-			UpdatedAt:      nowMs,
+			PublicID:          messageID,
+			ConversationID:    conv.ID,
+			SenderPeerID:      sql.NullInt64{Int64: activeKey.PeerID, Valid: true},
+			Direction:         directionIncoming,
+			CipherSuite:       groupTransit.GetCipherSuite(),
+			SenderKeyID:       env.GetKeyId(),
+			TransitHeader:     groupTransit.GetHeader(),
+			TransitNonce:      groupTransit.GetNonce(),
+			TransitCiphertext: groupTransit.GetCiphertext(),
+			Status:            statusReceived,
+			ErrorMessage:      "",
+			CreatedAt:         nowMs,
+			UpdatedAt:         nowMs,
 		})
 		if insertErr != nil {
 			return fmt.Errorf("insert incoming group message: %w", insertErr)
@@ -875,10 +972,10 @@ func (s *Service) DeliverGroupMessage(
 
 		protoMsg := messageToProto(msgRow, conv.PublicID)
 		protoMsg.SenderPeerId = activeKey.PeerPublicID
-		protoMsg.SenderDisplayName = activeKey.DisplayName
-		protoMsg.SenderBaseUrl = activeKey.BaseUrl
+		protoMsg.SenderDisplayName = senderDisplayName
+		protoMsg.SenderBaseUrl = sender.BaseURL
 
-		ev, evErr := events.InsertTx(ctx, q, events.MessageCreated(protoMsg), nowMs)
+		ev, evErr := events.InsertTx(ctx, s.store, q, events.MessageCreated(protoMsg), nowMs)
 		if evErr != nil {
 			return evErr
 		}
@@ -933,9 +1030,28 @@ func (s *Service) ListConversations(
 		return nil, connect.Errorf(connect.CodeInternal, "list conversations: %v", err).WithCause(err)
 	}
 
+	nowMs := s.now().UnixMilli()
+	peerKeysByPeer, err := peertransport.LoadAllValidPeerServerKeys(ctx, s.store.Reader(), nowMs)
+	if err != nil {
+		return nil, connect.Errorf(connect.CodeInternal, "load peer keys: %v", err).WithCause(err)
+	}
+
 	conversations := make([]*wicketv1.Conversation, 0, len(rows))
 	for _, row := range rows {
-		conversations = append(conversations, conversationRowToProto(row))
+		conv, convErr := s.conversationRowToProto(row, peerKeysByPeer)
+		if convErr != nil {
+			if errors.Is(convErr, atrest.ErrDecryptFailed) {
+				slog.Default().Error("at-rest decrypt failed; skipping conversation row",
+					"table", "conversations",
+					"row_id", row.PublicID,
+					"atrest_decrypt_error_total", 1,
+					"error", convErr,
+				)
+				continue
+			}
+			return nil, connect.Errorf(connect.CodeInternal, "decrypt conversation: %v", convErr).WithCause(convErr)
+		}
+		conversations = append(conversations, conv)
 	}
 
 	return &wicketv1.ListConversationsResponse{
@@ -989,7 +1105,20 @@ func (s *Service) ListMessages(
 		}
 		messages = make([]*wicketv1.Message, 0, len(rows))
 		for _, row := range rows {
-			messages = append(messages, listMessageRowToProto(row, conv.PublicID))
+			msg, msgErr := s.listMessageRowToProto(row, conv.PublicID)
+			if msgErr != nil {
+				if errors.Is(msgErr, atrest.ErrDecryptFailed) {
+					slog.Default().Error("at-rest decrypt failed; skipping message row",
+						"table", "messages",
+						"row_id", row.PublicID,
+						"atrest_decrypt_error_total", 1,
+						"error", msgErr,
+					)
+					continue
+				}
+				return nil, connect.Errorf(connect.CodeInternal, "decrypt message sender: %v", msgErr).WithCause(msgErr)
+			}
+			messages = append(messages, msg)
 		}
 	} else {
 		cursorMsg, cursorErr := s.store.Reader().GetMessageByConversationAndPublicID(ctx, sqlcgen.GetMessageByConversationAndPublicIDParams{
@@ -1016,7 +1145,20 @@ func (s *Service) ListMessages(
 		}
 		messages = make([]*wicketv1.Message, 0, len(rows))
 		for _, row := range rows {
-			messages = append(messages, listMessageRowToProto(sqlcgen.ListMessagesRow(row), conv.PublicID))
+			msg, msgErr := s.listMessageRowToProto(sqlcgen.ListMessagesRow(row), conv.PublicID)
+			if msgErr != nil {
+				if errors.Is(msgErr, atrest.ErrDecryptFailed) {
+					slog.Default().Error("at-rest decrypt failed; skipping message row",
+						"table", "messages",
+						"row_id", row.PublicID,
+						"atrest_decrypt_error_total", 1,
+						"error", msgErr,
+					)
+					continue
+				}
+				return nil, connect.Errorf(connect.CodeInternal, "decrypt message sender: %v", msgErr).WithCause(msgErr)
+			}
+			messages = append(messages, msg)
 		}
 	}
 
@@ -1032,13 +1174,17 @@ func (s *Service) wakeOutbox() {
 	}
 }
 
-func (s *Service) loadActiveServerKey(ctx context.Context) (sqlcgen.ServerKey, error) {
-	key, err := s.store.Reader().GetActiveServerKey(ctx)
+func (s *Service) loadActiveServerKey(ctx context.Context) (store.ServerKey, error) {
+	row, err := s.store.Reader().GetActiveServerKey(ctx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
+			return store.ServerKey{}, connect.NewError(connect.CodeFailedPrecondition, "server signing key is not initialized")
 		}
-		return sqlcgen.ServerKey{}, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
+		return store.ServerKey{}, connect.Errorf(connect.CodeInternal, "load active server key: %v", err).WithCause(err)
+	}
+	key, decErr := s.store.DecryptServerKey(row)
+	if decErr != nil {
+		return store.ServerKey{}, connect.Errorf(connect.CodeInternal, "decrypt active server key: %v", decErr).WithCause(decErr)
 	}
 	return key, nil
 }
@@ -1078,28 +1224,64 @@ func ensureDMConversationTx(
 	return conv, nil
 }
 
-func normalizeSendContentType(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ContentTypeTextPlain, nil
+func parseClientMessageID(raw string) (string, error) {
+	if raw == "" {
+		return uuid.NewV7().String(), nil
 	}
-	if trimmed != ContentTypeTextPlain {
-		return "", fmt.Errorf("unsupported content_type %q; only %q is supported", trimmed, ContentTypeTextPlain)
+	id := strings.TrimSpace(raw)
+	if id == "" || len(id) > maxClientMessageIDLen {
+		return "", fmt.Errorf("message_id must be 1..%d printable ASCII characters", maxClientMessageIDLen)
 	}
-	return trimmed, nil
+	for i := range len(id) {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return "", errors.New("message_id must contain only printable non-space ASCII characters")
+		}
+	}
+	return id, nil
 }
 
-func validateMessageBody(body string) error {
-	if len(body) == 0 {
-		return errors.New("message body is required")
+func validateTransitPayload(p *wicketv1.EncryptedPayload, expectedSuite string) error {
+	if err := peercrypto.ValidateEncryptedPayload(p, expectedSuite); err != nil {
+		return err
 	}
-	if len(body) > MaxMessageBodyBytes {
-		return fmt.Errorf("message body exceeds maximum size of %d bytes", MaxMessageBodyBytes)
-	}
-	if !utf8.ValidString(body) {
-		return errors.New("message body must be valid UTF-8")
+	suite := p.GetCipherSuite()
+	if suite != peercrypto.CipherSuitePQXDHDR && suite != peercrypto.CipherSuiteSenderKey {
+		return fmt.Errorf("unsupported cipher_suite %q", suite)
 	}
 	return nil
+}
+
+func validateOptionalVault(nonce, ct []byte) error {
+	if len(nonce) == 0 && len(ct) == 0 {
+		return nil
+	}
+	if len(nonce) != peercrypto.AEADNonceSize {
+		return fmt.Errorf("vault_nonce must be %d bytes", peercrypto.AEADNonceSize)
+	}
+	if len(ct) < peercrypto.AEADTagSize || len(ct) > peercrypto.MaxVaultCiphertextBytes {
+		return fmt.Errorf("vault_ciphertext must be %d..%d bytes", peercrypto.AEADTagSize, peercrypto.MaxVaultCiphertextBytes)
+	}
+	return nil
+}
+
+func transitPayloadFromColumns(suite string, header, nonce, ct []byte) *wicketv1.EncryptedPayload {
+	if suite == "" {
+		return nil
+	}
+	return &wicketv1.EncryptedPayload{
+		CipherSuite: suite,
+		Header:      header,
+		Nonce:       nonce,
+		Ciphertext:  ct,
+	}
+}
+
+func decodeSignedEnvelope(raw []byte) (*wicketv1.SignedEnvelope, error) {
+	var env wicketv1.SignedEnvelope
+	if err := proto.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("unmarshal signed envelope: %w", err)
+	}
+	return &env, nil
 }
 
 func messageToProto(row sqlcgen.Message, conversationPublicID string) *wicketv1.Message {
@@ -1107,42 +1289,70 @@ func messageToProto(row sqlcgen.Message, conversationPublicID string) *wicketv1.
 		Id:              row.PublicID,
 		ConversationId:  conversationPublicID,
 		Direction:       directionToProto(row.Direction),
-		ContentType:     row.ContentType,
-		Body:            row.Body,
 		Status:          statusToProto(row.Status),
 		ErrorMessage:    row.ErrorMessage,
 		CreatedAtUnixMs: row.CreatedAt,
 		IsSystem:        row.IsSystem == 1,
 		SystemEvent:     events.DecodeSystemEvent(row.SystemEventJson),
+		TransitPayload:  transitPayloadFromColumns(row.CipherSuite, row.TransitHeader, row.TransitNonce, row.TransitCiphertext),
+		VaultNonce:      row.VaultNonce,
+		VaultCiphertext: row.VaultCiphertext,
+		SenderKeyId:     row.SenderKeyID,
 	}
 }
 
-func listMessageRowToProto(row sqlcgen.ListMessagesRow, conversationPublicID string) *wicketv1.Message {
+func (s *Service) listMessageRowToProto(row sqlcgen.ListMessagesRow, conversationPublicID string) (*wicketv1.Message, error) {
+	var senderDisplayName, senderBaseURL string
+	var err error
+	if row.SenderPeerPublicID != "" {
+		senderDisplayName, err = s.store.DecryptPeerDisplayName(row.SenderBaseUrlBlindIndex, row.SenderDisplayNameCiphertext, row.SenderDisplayNameNonce)
+		if err != nil {
+			return nil, err
+		}
+		senderBaseURL, err = s.store.DecryptPeerBaseURL(row.SenderBaseUrlBlindIndex, row.SenderBaseUrlCiphertext, row.SenderBaseUrlNonce)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var signedEnv *wicketv1.SignedEnvelope
+	if len(row.SignedEnvelopeCiphertext) > 0 {
+		rawEnv, decErr := s.store.DecryptMessageSignedEnvelope(conversationPublicID, row.PublicID, row.SignedEnvelopeCiphertext, row.SignedEnvelopeNonce)
+		if decErr != nil {
+			return nil, decErr
+		}
+		signedEnv, err = decodeSignedEnvelope(rawEnv)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &wicketv1.Message{
 		Id:                row.PublicID,
 		ConversationId:    conversationPublicID,
 		Direction:         directionToProto(row.Direction),
-		ContentType:       row.ContentType,
-		Body:              row.Body,
 		Status:            statusToProto(row.Status),
 		ErrorMessage:      row.ErrorMessage,
 		CreatedAtUnixMs:   row.CreatedAt,
 		SenderPeerId:      row.SenderPeerPublicID,
-		SenderDisplayName: row.SenderDisplayName,
-		SenderBaseUrl:     row.SenderBaseUrl,
+		SenderDisplayName: senderDisplayName,
+		SenderBaseUrl:     senderBaseURL,
 		IsSystem:          row.IsSystem == 1,
 		DeliveredCount:    int32(row.DeliveredCount), //nolint:gosec // group member count is bounded by 50
 		PendingCount:      int32(row.PendingCount),   //nolint:gosec // group member count is bounded by 50
 		FailedCount:       int32(row.FailedCount),    //nolint:gosec // group member count is bounded by 50
 		SystemEvent:       events.DecodeSystemEvent(row.SystemEventJson),
-	}
+		TransitPayload:    transitPayloadFromColumns(row.CipherSuite, row.TransitHeader, row.TransitNonce, row.TransitCiphertext),
+		VaultNonce:        row.VaultNonce,
+		VaultCiphertext:   row.VaultCiphertext,
+		SenderKeyId:       row.SenderKeyID,
+		SignedEnvelope:    signedEnv,
+	}, nil
 }
 
-func conversationRowToProto(row sqlcgen.ListConversationsWithDetailsRow) *wicketv1.Conversation {
+func (s *Service) conversationRowToProto(row sqlcgen.ListConversationsWithDetailsRow, peerKeysByPeer map[int64][]*wicketv1.PeerServerKey) (*wicketv1.Conversation, error) {
 	conv := &wicketv1.Conversation{
 		Id:              row.PublicID,
 		Kind:            row.Kind,
-		Name:            row.Name,
+		EncryptedName:   row.EncryptedName,
 		OwnRole:         row.OwnRole,
 		MemberCount:     int32(row.MemberCount), //nolint:gosec // group member count is bounded by 50
 		UpdatedAtUnixMs: row.LatestActivityAt,
@@ -1151,36 +1361,79 @@ func conversationRowToProto(row sqlcgen.ListConversationsWithDetailsRow) *wicket
 		conv.LeftAtUnixMs = row.LeftAt.Int64
 	}
 	if row.Kind == "dm" && row.PeerPublicID.Valid {
+		peerDisplayName, err := s.store.DecryptPeerDisplayName(row.PeerBaseUrlBlindIndex, row.PeerDisplayNameCiphertext, row.PeerDisplayNameNonce)
+		if err != nil {
+			return nil, err
+		}
+		peerBaseURL, err := s.store.DecryptPeerBaseURL(row.PeerBaseUrlBlindIndex, row.PeerBaseUrlCiphertext, row.PeerBaseUrlNonce)
+		if err != nil {
+			return nil, err
+		}
+		var serverKeys []*wicketv1.PeerServerKey
+		if row.PeerID.Valid {
+			serverKeys = peerKeysByPeer[row.PeerID.Int64]
+		}
 		conv.Peer = &wicketv1.Contact{
-			Id:              row.PeerPublicID.String,
-			DisplayName:     row.PeerDisplayName.String,
-			BaseUrl:         row.PeerBaseUrl.String,
-			KeyId:           row.PeerKeyID,
-			ConversationId:  row.PublicID,
-			CreatedAtUnixMs: row.PeerCreatedAt.Int64,
+			Id:                row.PeerPublicID.String,
+			DisplayName:       peerDisplayName,
+			BaseUrl:           peerBaseURL,
+			KeyId:             row.PeerKeyID,
+			ConversationId:    row.PublicID,
+			CreatedAtUnixMs:   row.PeerCreatedAt.Int64,
+			EncryptedNickname: row.PeerEncryptedNickname,
+			PublicKey:         row.PeerPublicKey,
+			SuiteId:           row.PeerSuiteID,
+			ServerKeys:        serverKeys,
 		}
 	}
 	if row.LastMessagePublicID.Valid {
+		var senderDisplayName, senderBaseURL string
+		var err error
+		if row.LastMessageSenderPeerPublicID != "" {
+			senderDisplayName, err = s.store.DecryptPeerDisplayName(row.LastMessageSenderBaseUrlBlindIndex, row.LastMessageSenderDisplayNameCiphertext, row.LastMessageSenderDisplayNameNonce)
+			if err != nil {
+				return nil, err
+			}
+			senderBaseURL, err = s.store.DecryptPeerBaseURL(row.LastMessageSenderBaseUrlBlindIndex, row.LastMessageSenderBaseUrlCiphertext, row.LastMessageSenderBaseUrlNonce)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var lastSignedEnv *wicketv1.SignedEnvelope
+		if len(row.LastMessageSignedEnvelopeCiphertext) > 0 {
+			rawEnv, decErr := s.store.DecryptMessageSignedEnvelope(row.PublicID, row.LastMessagePublicID.String, row.LastMessageSignedEnvelopeCiphertext, row.LastMessageSignedEnvelopeNonce)
+			if decErr != nil {
+				return nil, decErr
+			}
+			var envErr error
+			lastSignedEnv, envErr = decodeSignedEnvelope(rawEnv)
+			if envErr != nil {
+				return nil, envErr
+			}
+		}
 		conv.LastMessage = &wicketv1.Message{
 			Id:                row.LastMessagePublicID.String,
 			ConversationId:    row.PublicID,
 			Direction:         directionToProto(row.LastMessageDirection.String),
-			ContentType:       row.LastMessageContentType.String,
-			Body:              row.LastMessageBody.String,
 			Status:            statusToProto(row.LastMessageStatus.String),
 			ErrorMessage:      row.LastMessageErrorMessage.String,
 			CreatedAtUnixMs:   row.LastMessageCreatedAt.Int64,
 			SenderPeerId:      row.LastMessageSenderPeerPublicID,
-			SenderDisplayName: row.LastMessageSenderDisplayName,
-			SenderBaseUrl:     row.LastMessageSenderBaseUrl,
+			SenderDisplayName: senderDisplayName,
+			SenderBaseUrl:     senderBaseURL,
 			IsSystem:          row.LastMessageIsSystem == 1,
 			DeliveredCount:    int32(row.LastMessageDeliveredCount), //nolint:gosec // group member count is bounded by 50
 			PendingCount:      int32(row.LastMessagePendingCount),   //nolint:gosec // group member count is bounded by 50
 			FailedCount:       int32(row.LastMessageFailedCount),    //nolint:gosec // group member count is bounded by 50
 			SystemEvent:       events.DecodeSystemEvent(row.LastMessageSystemEventJson),
+			TransitPayload:    transitPayloadFromColumns(row.LastMessageCipherSuite.String, row.LastMessageTransitHeader, row.LastMessageTransitNonce, row.LastMessageTransitCiphertext),
+			VaultNonce:        row.LastMessageVaultNonce,
+			VaultCiphertext:   row.LastMessageVaultCiphertext,
+			SenderKeyId:       row.LastMessageSenderKeyID.String,
+			SignedEnvelope:    lastSignedEnv,
 		}
 	}
-	return conv
+	return conv, nil
 }
 
 func directionToProto(dir string) wicketv1.MessageDirection {

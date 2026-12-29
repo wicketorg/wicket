@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package wicket.v1;
 
+import "wicket/v1/peer.proto";
+
 service ClientService {
   rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
   rpc UpdateDisplayName(UpdateDisplayNameRequest) returns (UpdateDisplayNameResponse);
@@ -40,6 +42,23 @@ service ClientService {
   rpc RespondDMRequest(RespondDMRequestRequest) returns (RespondDMRequestResponse);
   rpc CancelDMRequest(CancelDMRequestRequest) returns (CancelDMRequestResponse);
   rpc SetPeerBlocked(SetPeerBlockedRequest) returns (SetPeerBlockedResponse);
+  // Step-up required. Rotates this server's signing key and notifies all peers.
+  rpc RotateServerKey(RotateServerKeyRequest) returns (RotateServerKeyResponse);
+  rpc PutKeyVault(PutKeyVaultRequest) returns (PutKeyVaultResponse);
+  rpc GetKeyVault(GetKeyVaultRequest) returns (GetKeyVaultResponse);
+  rpc UploadPreKeyBundle(UploadPreKeyBundleRequest) returns (UploadPreKeyBundleResponse);
+  rpc FetchPeerPreKeyBundle(FetchPeerPreKeyBundleRequest) returns (FetchPeerPreKeyBundleResponse);
+  rpc GetRatchetState(GetRatchetStateRequest) returns (GetRatchetStateResponse);
+  rpc PutRatchetState(PutRatchetStateRequest) returns (PutRatchetStateResponse);
+  rpc SaveMessageVaultCiphertext(SaveMessageVaultCiphertextRequest) returns (SaveMessageVaultCiphertextResponse);
+  rpc SendSenderKeyDistribution(SendSenderKeyDistributionRequest) returns (SendSenderKeyDistributionResponse);
+  rpc ListPendingSenderKeyDistributions(ListPendingSenderKeyDistributionsRequest) returns (ListPendingSenderKeyDistributionsResponse);
+  rpc AckSenderKeyDistribution(AckSenderKeyDistributionRequest) returns (AckSenderKeyDistributionResponse);
+  rpc UpdateEncryptedContactName(UpdateEncryptedContactNameRequest) returns (UpdateEncryptedContactNameResponse);
+  rpc CreatePairingSession(CreatePairingSessionRequest) returns (CreatePairingSessionResponse);
+  rpc SubmitPairingPayload(SubmitPairingPayloadRequest) returns (SubmitPairingPayloadResponse);
+  rpc ClaimPairingSession(ClaimPairingSessionRequest) returns (ClaimPairingSessionResponse);
+  rpc CancelPairingSession(CancelPairingSessionRequest) returns (CancelPairingSessionResponse);
 }
 
 message Passkey {
@@ -56,6 +75,13 @@ message Invite {
   int64 expires_at_unix_ms = 4;
 }
 
+message PeerServerKey {
+  string suite_id = 1;
+  string key_id = 2;
+  bytes public_key = 3;
+  int64 valid_until_unix_ms = 4; // 0 when active (no expiry)
+}
+
 message Contact {
   string id = 1;
   string display_name = 2;
@@ -63,6 +89,10 @@ message Contact {
   string key_id = 4;
   string conversation_id = 5;
   int64 created_at_unix_ms = 6;
+  bytes encrypted_nickname = 7;
+  bytes public_key = 8;
+  string suite_id = 9;
+  repeated PeerServerKey server_keys = 10;
 }
 
 enum MessageDirection {
@@ -80,20 +110,23 @@ enum MessageStatus {
 }
 
 message SystemEvent {
+  reserved 6;
+  reserved "new_name";
+  // Known values include group event types and "peer_key_rotated".
   string type = 1;
   string actor_peer_id = 2;
   bool actor_is_self = 3;
   string target_peer_id = 4;
   bool target_is_self = 5;
-  string new_name = 6;
+  bytes encrypted_new_name = 7;
 }
 
 message Message {
+  reserved 4, 5;
+  reserved "content_type", "body";
   string id = 1;
   string conversation_id = 2;
   MessageDirection direction = 3;
-  string content_type = 4;
-  string body = 5;
   MessageStatus status = 6;
   string error_message = 7;
   int64 created_at_unix_ms = 8;
@@ -105,18 +138,25 @@ message Message {
   int32 pending_count = 14;
   int32 failed_count = 15;
   SystemEvent system_event = 16;
+  EncryptedPayload transit_payload = 17;
+  bytes vault_nonce = 18;
+  bytes vault_ciphertext = 19;
+  string sender_key_id = 20;
+  SignedEnvelope signed_envelope = 21;
 }
 
 message Conversation {
+  reserved 6;
+  reserved "name";
   string id = 1;
   string kind = 2;
   Contact peer = 3;
   Message last_message = 4;
   int64 updated_at_unix_ms = 5;
-  string name = 6;
   string own_role = 7;
   int32 member_count = 8;
   int64 left_at_unix_ms = 9;
+  bytes encrypted_name = 10;
 }
 
 message GroupMember {
@@ -131,12 +171,16 @@ message GroupMember {
   int32 consecutive_failures = 9;
   int64 joined_at_unix_ms = 10;
   bool is_blocked = 11;
+  bytes public_key = 12;
+  string suite_id = 13;
+  repeated PeerServerKey server_keys = 14;
 }
 
 message GroupInvite {
+  reserved 3;
+  reserved "group_name";
   string invite_id = 1;
   string group_id = 2;
-  string group_name = 3;
   string direction = 4;
   string inviter_display_name = 5;
   string inviter_base_url = 6;
@@ -147,6 +191,8 @@ message GroupInvite {
   repeated GroupMember roster = 11;
   int64 created_at_unix_ms = 12;
   int64 expires_at_unix_ms = 13;
+  bytes encrypted_name = 14;
+  EncryptedPayload encrypted_metadata_key = 15;
 }
 
 message MessageDelivery {
@@ -159,17 +205,19 @@ message MessageDelivery {
 }
 
 message DMRequest {
+  reserved 6;
+  reserved "shared_group_names";
   string request_id = 1;
   string peer_id = 2;
   string peer_display_name = 3;
   string peer_base_url = 4;
   string shared_group_id = 5;
-  repeated string shared_group_names = 6;
   string direction = 7;
   string status = 8;
   int64 created_at_unix_ms = 9;
   int64 updated_at_unix_ms = 10;
   int64 expires_at_unix_ms = 11;
+  repeated string shared_group_ids = 12;
 }
 
 message GetProfileRequest {}
@@ -283,9 +331,13 @@ message ListMessagesResponse {
 }
 
 message SendMessageRequest {
+  reserved 2, 3;
+  reserved "content_type", "body";
   string conversation_id = 1;
-  string content_type = 2;
-  string body = 3;
+  EncryptedPayload transit_payload = 4;
+  bytes vault_nonce = 5;
+  bytes vault_ciphertext = 6;
+  string message_id = 7;
 }
 
 message SendMessageResponse {
@@ -318,6 +370,8 @@ message SubscribeEventsResponse {
     DMRequestUpdated dm_request_updated = 10;
     MessageDeliveryChanged message_delivery_changed = 11;
     StreamReady stream_ready = 12;
+    SenderKeyDistributionReceived sender_key_distribution_received = 13;
+    PairingPayloadSubmitted pairing_payload_submitted = 14;
   }
 }
 
@@ -374,9 +428,19 @@ message MessageDeliveryChanged {
   int32 failed_count = 6;
 }
 
+message InviteeMetadataKey {
+  string contact_id = 1;
+  EncryptedPayload encrypted_metadata_key = 2;
+  string invite_id = 3;
+}
+
 message CreateGroupRequest {
-  string name = 1;
+  reserved 1;
+  reserved "name";
   repeated string contact_ids = 2;
+  bytes encrypted_name = 3;
+  repeated InviteeMetadataKey encrypted_metadata_keys = 4;
+  string group_id = 5;
 }
 
 message CreateGroupResponse {
@@ -392,8 +456,10 @@ message ListGroupMembersResponse {
 }
 
 message RenameGroupRequest {
+  reserved 2;
+  reserved "name";
   string conversation_id = 1;
-  string name = 2;
+  bytes encrypted_name = 3;
 }
 
 message RenameGroupResponse {
@@ -403,6 +469,8 @@ message RenameGroupResponse {
 message InviteToGroupRequest {
   string conversation_id = 1;
   string contact_id = 2;
+  EncryptedPayload encrypted_metadata_key = 3;
+  string invite_id = 4;
 }
 
 message InviteToGroupResponse {
@@ -517,3 +585,175 @@ message SetPeerBlockedRequest {
 }
 
 message SetPeerBlockedResponse {}
+
+message RotateServerKeyRequest {}
+
+message RotateServerKeyResponse {
+  string key_id = 1;
+  int64 rotated_at_unix_ms = 2;
+  int32 notified_peer_count = 3;
+}
+
+message PutKeyVaultRequest {
+  bytes identity_x25519_pub = 1;
+  bytes identity_mlkem768_pub = 2;
+  bytes identity_ed25519_pub = 3;
+  bytes prf_wrapped_master_key = 4;
+  bytes prf_salt = 5;
+  bytes prf_credential_id = 6;
+}
+
+message PutKeyVaultResponse {
+  OwnerE2EEBinding identity_binding = 1;
+  int64 updated_at_unix_ms = 2;
+}
+
+message GetKeyVaultRequest {}
+
+message GetKeyVaultResponse {
+  bool exists = 1;
+  OwnerE2EEBinding identity_binding = 2;
+  bytes prf_wrapped_master_key = 3;
+  bytes prf_salt = 4;
+  bytes prf_credential_id = 5;
+  int64 updated_at_unix_ms = 6;
+}
+
+message OneTimePreKey {
+  uint32 prekey_id = 1;
+  bytes x25519_pub = 2;
+  bytes mlkem768_pub = 3;
+  bytes opk_sig = 4;
+}
+
+message UploadPreKeyBundleRequest {
+  bytes signed_prekey_x25519_pub = 1;
+  bytes signed_prekey_mlkem768_pub = 2;
+  bytes signed_prekey_sig = 3;
+  repeated OneTimePreKey onetime_prekeys = 4;
+}
+
+message UploadPreKeyBundleResponse {
+  int32 available_onetime_prekeys = 1;
+}
+
+message FetchPeerPreKeyBundleRequest {
+  string peer_id = 1;
+}
+
+message FetchPeerPreKeyBundleResponse {
+  PreKeyBundle bundle = 1;
+}
+
+message GetRatchetStateRequest {
+  string session_id = 1;
+}
+
+message GetRatchetStateResponse {
+  bool exists = 1;
+  int64 version = 2;
+  bytes ciphertext = 3;
+  bytes nonce = 4;
+  int64 updated_at_unix_ms = 5;
+}
+
+message PutRatchetStateRequest {
+  string session_id = 1;
+  int64 expected_version = 2;
+  bytes ciphertext = 3;
+  bytes nonce = 4;
+}
+
+message PutRatchetStateResponse {
+  int64 version = 1;
+}
+
+message SaveMessageVaultCiphertextRequest {
+  string message_id = 1;
+  bytes vault_nonce = 2;
+  bytes vault_ciphertext = 3;
+  string conversation_id = 4;
+}
+
+message SaveMessageVaultCiphertextResponse {}
+
+message SendSenderKeyDistributionRequest {
+  string group_id = 1;
+  string peer_id = 2;
+  string distribution_id = 3;
+  EncryptedPayload payload = 4;
+}
+
+message SendSenderKeyDistributionResponse {
+  string distribution_id = 1;
+  int64 sent_at_unix_ms = 2;
+}
+
+message PendingSenderKeyDistribution {
+  string distribution_id = 1;
+  string group_id = 2;
+  string sender_peer_id = 3;
+  string sender_key_id = 4;
+  EncryptedPayload payload = 5;
+  int64 created_at_unix_ms = 6;
+}
+
+message SenderKeyDistributionReceived {
+  PendingSenderKeyDistribution distribution = 1;
+}
+
+message ListPendingSenderKeyDistributionsRequest {
+  int64 after_created_at_unix_ms = 1;
+  string after_distribution_id = 2;
+}
+
+message ListPendingSenderKeyDistributionsResponse {
+  repeated PendingSenderKeyDistribution distributions = 1;
+  bool has_more = 2;
+}
+
+message AckSenderKeyDistributionRequest {
+  string distribution_id = 1;
+}
+
+message AckSenderKeyDistributionResponse {}
+
+message UpdateEncryptedContactNameRequest {
+  string contact_id = 1;
+  bytes encrypted_nickname = 2;
+}
+
+message UpdateEncryptedContactNameResponse {}
+
+message PairingPayloadSubmitted {
+  string session_id = 1;
+  bytes sealed_mk_payload = 2;
+}
+
+message CreatePairingSessionRequest {}
+
+message CreatePairingSessionResponse {
+  string session_id = 1;
+  int64 expires_at_unix_ms = 2;
+}
+
+message SubmitPairingPayloadRequest {
+  string session_id = 1;
+  bytes sealed_mk_payload = 2;
+}
+
+message SubmitPairingPayloadResponse {}
+
+message ClaimPairingSessionRequest {
+  string session_id = 1;
+}
+
+message ClaimPairingSessionResponse {
+  bytes sealed_mk_payload = 1;
+}
+
+message CancelPairingSessionRequest {
+  string session_id = 1;
+}
+
+message CancelPairingSessionResponse {}

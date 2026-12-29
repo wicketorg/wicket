@@ -31,6 +31,7 @@ func newEdgeTestAppAt(t *testing.T, publicURL string) *http.Client {
 	t.Helper()
 	app, err := server.NewApp(t.Context(), server.AppConfig{
 		DataDir:        t.TempDir(),
+		KEK:            bytes.Repeat([]byte{0x42}, 32),
 		PublicURL:      publicURL,
 		ClientIPHeader: testClientIPHeader,
 		StaticFS: fstest.MapFS{
@@ -88,6 +89,7 @@ func TestRPCBodyLimits(t *testing.T) {
 
 	app, err := server.NewApp(t.Context(), server.AppConfig{
 		DataDir:        t.TempDir(),
+		KEK:            bytes.Repeat([]byte{0x42}, 32),
 		PublicURL:      "https://alice.example.com",
 		ClientIPHeader: testClientIPHeader,
 		StaticFS: fstest.MapFS{
@@ -236,6 +238,7 @@ func TestClientIPHeaderTrustedProxies(t *testing.T) {
 		t.Helper()
 		app, err := server.NewApp(t.Context(), server.AppConfig{
 			DataDir:        t.TempDir(),
+			KEK:            bytes.Repeat([]byte{0x42}, 32),
 			PublicURL:      "https://alice.example.com",
 			ClientIPHeader: testClientIPHeader,
 			TrustedProxies: trustedProxies,
@@ -292,6 +295,7 @@ func TestClientIPHeaderWithoutTrustedProxiesLogsWarning(t *testing.T) {
 		logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
 		app, err := server.NewApp(t.Context(), server.AppConfig{
 			DataDir:        t.TempDir(),
+			KEK:            bytes.Repeat([]byte{0x42}, 32),
 			PublicURL:      "https://alice.example.com",
 			ClientIPHeader: header,
 			TrustedProxies: proxies,

@@ -31,9 +31,13 @@ func TestEnvelopeSignAndVerifyMessage(t *testing.T) {
 
 	req := &wicketv1.DeliverMessageRequest{
 		MessageId:    "01950000-0000-7000-8000-000000000001",
-		ContentType:  "text/plain",
-		Body:         "hello peer",
 		SentAtUnixMs: fixedNow.UnixMilli(),
+		Payload: &wicketv1.EncryptedPayload{
+			CipherSuite: peercrypto.CipherSuitePQXDHDR,
+			Header:      []byte{1, 2, 3, 4},
+			Nonce:       make([]byte, peercrypto.AEADNonceSize),
+			Ciphertext:  make([]byte, 32),
+		},
 	}
 
 	env, err := coder.SignMessage(
@@ -549,9 +553,13 @@ func TestEnvelopeUnmarshalDiscardsUnknownFields(t *testing.T) {
 
 	msg := &wicketv1.DeliverMessageRequest{
 		MessageId:    "msg-1",
-		ContentType:  "text/plain",
-		Body:         "hello",
 		SentAtUnixMs: fixedNow.UnixMilli(),
+		Payload: &wicketv1.EncryptedPayload{
+			CipherSuite: peercrypto.CipherSuitePQXDHDR,
+			Header:      []byte{1, 2, 3, 4},
+			Nonce:       make([]byte, peercrypto.AEADNonceSize),
+			Ciphertext:  make([]byte, 32),
+		},
 	}
 	payload, err := proto.Marshal(msg)
 	if err != nil {
@@ -580,8 +588,8 @@ func TestEnvelopeUnmarshalDiscardsUnknownFields(t *testing.T) {
 	if err = coder.VerifyAndUnmarshal(env, wicketv1connect.PeerServiceDeliverMessageProcedure, peercrypto.DirectionRequest, pub, &dst1); err != nil {
 		t.Fatalf("VerifyAndUnmarshal with unknown field: %v", err)
 	}
-	if dst1.GetBody() != "hello" || len(dst1.ProtoReflect().GetUnknown()) != 0 {
-		t.Fatalf("VerifyAndUnmarshal got body=%q unknown=%d, want hello / 0", dst1.GetBody(), len(dst1.ProtoReflect().GetUnknown()))
+	if dst1.GetMessageId() != "msg-1" || len(dst1.ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("VerifyAndUnmarshal got message_id=%q unknown=%d, want msg-1 / 0", dst1.GetMessageId(), len(dst1.ProtoReflect().GetUnknown()))
 	}
 
 	var dst2 wicketv1.DeliverMessageRequest
@@ -590,7 +598,7 @@ func TestEnvelopeUnmarshalDiscardsUnknownFields(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UnmarshalAndVerify with unknown field: %v", err)
 	}
-	if dst2.GetBody() != "hello" || len(dst2.ProtoReflect().GetUnknown()) != 0 {
-		t.Fatalf("UnmarshalAndVerify got body=%q unknown=%d, want hello / 0", dst2.GetBody(), len(dst2.ProtoReflect().GetUnknown()))
+	if dst2.GetMessageId() != "msg-1" || len(dst2.ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("UnmarshalAndVerify got message_id=%q unknown=%d, want msg-1 / 0", dst2.GetMessageId(), len(dst2.ProtoReflect().GetUnknown()))
 	}
 }

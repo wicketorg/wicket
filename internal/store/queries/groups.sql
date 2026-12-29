@@ -1,17 +1,17 @@
 -- name: InsertGroupConversation :one
-INSERT INTO conversations (public_id, kind, name, own_role, base_snapshot, base_snapshot_hash, left_at, created_at, updated_at)
-VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at;
+INSERT INTO conversations (public_id, kind, encrypted_name, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, created_at, updated_at)
+VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name;
 
 -- name: UpdateGroupConversationState :one
 UPDATE conversations
-SET name = ?, own_role = ?, left_at = ?, updated_at = ?
+SET encrypted_name = ?, own_role = ?, left_at = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at;
+RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name;
 
 -- name: UpdateGroupBaseSnapshot :exec
 UPDATE conversations
-SET base_snapshot = ?, base_snapshot_hash = ?, updated_at = ?
+SET base_snapshot_ciphertext = ?, base_snapshot_nonce = ?, base_snapshot_hash = ?, updated_at = ?
 WHERE id = ?;
 
 -- name: UpsertConversationMemberRole :exec
@@ -30,8 +30,11 @@ SELECT
     cm.role,
     cm.created_at AS joined_at,
     p.public_id AS peer_public_id,
-    p.base_url,
-    p.display_name,
+    p.base_url_ciphertext,
+    p.base_url_nonce,
+    p.base_url_blind_index,
+    p.display_name_ciphertext,
+    p.display_name_nonce,
     p.is_contact,
     p.is_blocked,
     p.consecutive_failures,
@@ -39,9 +42,23 @@ SELECT
         SELECT pk.key_id
         FROM peer_keys pk
         WHERE pk.peer_id = p.id
-        ORDER BY pk.id DESC
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
         LIMIT 1
-    ), '') AS TEXT) AS key_id
+    ), '') AS TEXT) AS key_id,
+    CAST(COALESCE((
+        SELECT pk.public_key
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), x'') AS BLOB) AS public_key,
+    CAST(COALESCE((
+        SELECT pk.suite_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS suite_id
 FROM conversation_members cm
 JOIN peers p ON p.id = cm.peer_id
 WHERE cm.conversation_id = ?
@@ -54,26 +71,29 @@ INSERT INTO group_events (
     event_type,
     actor_key_id,
     target_key_id,
-    target_base_url,
-    target_display_name,
-    group_name,
+    target_base_url_ciphertext,
+    target_base_url_nonce,
+    target_display_name_ciphertext,
+    target_display_name_nonce,
+    encrypted_name,
     successor_key_id,
     invite_id,
-    invite_proof,
+    invite_proof_ciphertext,
+    invite_proof_nonce,
     event_signature,
     timestamp_unix_ms,
     received_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at;
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, successor_key_id, invite_id, invite_proof_ciphertext, invite_proof_nonce, event_signature, timestamp_unix_ms, received_at, encrypted_name;
 
 -- name: GetGroupEventByEventID :one
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, successor_key_id, invite_id, invite_proof_ciphertext, invite_proof_nonce, event_signature, timestamp_unix_ms, received_at, encrypted_name
 FROM group_events
 WHERE event_id = ?;
 
 -- name: ListGroupEventsByGroupID :many
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, successor_key_id, invite_id, invite_proof_ciphertext, invite_proof_nonce, event_signature, timestamp_unix_ms, received_at, encrypted_name
 FROM group_events
 WHERE group_id = ?
 ORDER BY timestamp_unix_ms ASC, event_id ASC;
@@ -106,6 +126,15 @@ SELECT CAST(COALESCE(MAX(timestamp_unix_ms), 0) AS INTEGER) AS latest_ts
 FROM group_events
 WHERE group_id = ? AND actor_key_id = ?;
 
+-- name: GetLatestGroupEventTimestampByActorPeer :one
+SELECT CAST(COALESCE(MAX(ge.timestamp_unix_ms), 0) AS INTEGER) AS latest_ts
+FROM group_events ge
+WHERE ge.group_id = ?
+  AND (
+    ge.actor_key_id = ?
+    OR ge.actor_key_id IN (SELECT pk.key_id FROM peer_keys pk WHERE pk.peer_id = ?)
+  );
+
 -- name: DeleteGroupEventsBeforeTimestamp :exec
 DELETE FROM group_events
 WHERE group_id = ? AND timestamp_unix_ms < ?;
@@ -135,31 +164,38 @@ ORDER BY invite_id ASC;
 INSERT INTO group_invites (
     invite_id,
     group_id,
-    group_name,
+    encrypted_name,
+    encrypted_metadata_key,
     direction,
-    inviter_base_url,
-    inviter_display_name,
+    inviter_base_url_ciphertext,
+    inviter_base_url_nonce,
+    inviter_display_name_ciphertext,
+    inviter_display_name_nonce,
     inviter_key_id,
-    invitee_base_url,
-    invitee_display_name,
+    invitee_base_url_ciphertext,
+    invitee_base_url_nonce,
+    invitee_display_name_ciphertext,
+    invitee_display_name_nonce,
     invitee_key_id,
-    proof,
-    snapshot,
+    proof_ciphertext,
+    proof_nonce,
+    snapshot_ciphertext,
+    snapshot_nonce,
     status,
     expires_at,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at;
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key;
 
 -- name: GetGroupInviteByInviteID :one
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 WHERE invite_id = ?;
 
 -- name: ListGroupInvites :many
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 ORDER BY created_at DESC, id DESC;
 
@@ -167,16 +203,16 @@ ORDER BY created_at DESC, id DESC;
 UPDATE group_invites
 SET status = ?, updated_at = ?
 WHERE invite_id = ?
-RETURNING id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at;
+RETURNING id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key;
 
 -- name: ListPendingGroupInvitesByGroupAndInvitee :many
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 WHERE group_id = ? AND invitee_key_id = ? AND direction = 'outgoing' AND status = 'pending'
 ORDER BY created_at ASC, id ASC;
 
 -- name: ListPendingIncomingGroupInvitesByGroupAndInvitee :many
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 WHERE group_id = ? AND invitee_key_id = ? AND direction = 'incoming' AND status = 'pending'
 ORDER BY created_at ASC, id ASC;
@@ -203,58 +239,50 @@ WHERE direction = 'incoming'
 INSERT INTO group_pending_peers (
     conversation_id,
     expected_key_id,
-    base_url,
-    display_name,
+    base_url_ciphertext,
+    base_url_nonce,
+    base_url_blind_index,
+    display_name_ciphertext,
+    display_name_nonce,
     attempts,
     next_attempt_at,
     created_at
 )
-VALUES (?, ?, ?, ?, 0, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
 ON CONFLICT (conversation_id, expected_key_id) DO UPDATE SET
-    display_name = CASE
-        WHEN group_pending_peers.display_name = '' THEN excluded.display_name
-        ELSE group_pending_peers.display_name
+    display_name_ciphertext = CASE
+        WHEN group_pending_peers.display_name_ciphertext IS NULL THEN excluded.display_name_ciphertext
+        ELSE group_pending_peers.display_name_ciphertext
+    END,
+    display_name_nonce = CASE
+        WHEN group_pending_peers.display_name_ciphertext IS NULL THEN excluded.display_name_nonce
+        ELSE group_pending_peers.display_name_nonce
     END
-RETURNING conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at;
+RETURNING conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at;
 
 -- name: GetGroupPendingPeerByKeyID :one
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE expected_key_id = ?
 ORDER BY created_at ASC, conversation_id ASC
 LIMIT 1;
 
 -- name: GetGroupPendingPeer :one
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE conversation_id = ? AND expected_key_id = ?;
 
 -- name: ListGroupPendingPeersByKeyID :many
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE expected_key_id = ?
 ORDER BY conversation_id ASC;
 
 -- name: ListGroupPendingPeersByConversationID :many
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE conversation_id = ?
 ORDER BY created_at ASC, expected_key_id ASC;
-
--- name: ListDueGroupPendingPeers :many
-SELECT
-    CAST(MIN(conversation_id) AS INTEGER) AS conversation_id,
-    expected_key_id,
-    base_url,
-    CAST(MAX(display_name) AS TEXT) AS display_name,
-    CAST(MIN(attempts) AS INTEGER) AS attempts,
-    CAST(MIN(next_attempt_at) AS INTEGER) AS next_attempt_at,
-    CAST(MIN(created_at) AS INTEGER) AS created_at
-FROM group_pending_peers
-WHERE next_attempt_at <= ?
-GROUP BY expected_key_id, base_url
-ORDER BY MIN(next_attempt_at) ASC, MIN(created_at) ASC
-LIMIT ?;
 
 -- name: GetNextGroupPendingPeerAttemptAt :one
 SELECT next_attempt_at

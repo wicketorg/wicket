@@ -132,7 +132,7 @@ func (q *Queries) ExpireStalePendingGroupInvites(ctx context.Context, arg Expire
 }
 
 const getGroupEventByEventID = `-- name: GetGroupEventByEventID :one
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, successor_key_id, invite_id, invite_proof_ciphertext, invite_proof_nonce, event_signature, timestamp_unix_ms, received_at, encrypted_name
 FROM group_events
 WHERE event_id = ?
 `
@@ -147,21 +147,24 @@ func (q *Queries) GetGroupEventByEventID(ctx context.Context, eventID string) (G
 		&i.EventType,
 		&i.ActorKeyID,
 		&i.TargetKeyID,
-		&i.TargetBaseUrl,
-		&i.TargetDisplayName,
-		&i.GroupName,
+		&i.TargetBaseUrlCiphertext,
+		&i.TargetBaseUrlNonce,
+		&i.TargetDisplayNameCiphertext,
+		&i.TargetDisplayNameNonce,
 		&i.SuccessorKeyID,
 		&i.InviteID,
-		&i.InviteProof,
+		&i.InviteProofCiphertext,
+		&i.InviteProofNonce,
 		&i.EventSignature,
 		&i.TimestampUnixMs,
 		&i.ReceivedAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
 
 const getGroupInviteByInviteID = `-- name: GetGroupInviteByInviteID :one
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 WHERE invite_id = ?
 `
@@ -173,26 +176,33 @@ func (q *Queries) GetGroupInviteByInviteID(ctx context.Context, inviteID string)
 		&i.ID,
 		&i.InviteID,
 		&i.GroupID,
-		&i.GroupName,
 		&i.Direction,
-		&i.InviterBaseUrl,
-		&i.InviterDisplayName,
+		&i.InviterBaseUrlCiphertext,
+		&i.InviterBaseUrlNonce,
+		&i.InviterDisplayNameCiphertext,
+		&i.InviterDisplayNameNonce,
 		&i.InviterKeyID,
-		&i.InviteeBaseUrl,
-		&i.InviteeDisplayName,
+		&i.InviteeBaseUrlCiphertext,
+		&i.InviteeBaseUrlNonce,
+		&i.InviteeDisplayNameCiphertext,
+		&i.InviteeDisplayNameNonce,
 		&i.InviteeKeyID,
-		&i.Proof,
-		&i.Snapshot,
+		&i.ProofCiphertext,
+		&i.ProofNonce,
+		&i.SnapshotCiphertext,
+		&i.SnapshotNonce,
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EncryptedName,
+		&i.EncryptedMetadataKey,
 	)
 	return i, err
 }
 
 const getGroupPendingPeer = `-- name: GetGroupPendingPeer :one
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE conversation_id = ? AND expected_key_id = ?
 `
@@ -208,8 +218,11 @@ func (q *Queries) GetGroupPendingPeer(ctx context.Context, arg GetGroupPendingPe
 	err := row.Scan(
 		&i.ConversationID,
 		&i.ExpectedKeyID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.CreatedAt,
@@ -218,7 +231,7 @@ func (q *Queries) GetGroupPendingPeer(ctx context.Context, arg GetGroupPendingPe
 }
 
 const getGroupPendingPeerByKeyID = `-- name: GetGroupPendingPeerByKeyID :one
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE expected_key_id = ?
 ORDER BY created_at ASC, conversation_id ASC
@@ -231,8 +244,11 @@ func (q *Queries) GetGroupPendingPeerByKeyID(ctx context.Context, expectedKeyID 
 	err := row.Scan(
 		&i.ConversationID,
 		&i.ExpectedKeyID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.CreatedAt,
@@ -253,6 +269,29 @@ type GetLatestGroupEventTimestampByActorParams struct {
 
 func (q *Queries) GetLatestGroupEventTimestampByActor(ctx context.Context, arg GetLatestGroupEventTimestampByActorParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getLatestGroupEventTimestampByActor, arg.GroupID, arg.ActorKeyID)
+	var latest_ts int64
+	err := row.Scan(&latest_ts)
+	return latest_ts, err
+}
+
+const getLatestGroupEventTimestampByActorPeer = `-- name: GetLatestGroupEventTimestampByActorPeer :one
+SELECT CAST(COALESCE(MAX(ge.timestamp_unix_ms), 0) AS INTEGER) AS latest_ts
+FROM group_events ge
+WHERE ge.group_id = ?
+  AND (
+    ge.actor_key_id = ?
+    OR ge.actor_key_id IN (SELECT pk.key_id FROM peer_keys pk WHERE pk.peer_id = ?)
+  )
+`
+
+type GetLatestGroupEventTimestampByActorPeerParams struct {
+	GroupID    string
+	ActorKeyID string
+	PeerID     int64
+}
+
+func (q *Queries) GetLatestGroupEventTimestampByActorPeer(ctx context.Context, arg GetLatestGroupEventTimestampByActorPeerParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getLatestGroupEventTimestampByActorPeer, arg.GroupID, arg.ActorKeyID, arg.PeerID)
 	var latest_ts int64
 	err := row.Scan(&latest_ts)
 	return latest_ts, err
@@ -308,28 +347,30 @@ func (q *Queries) InsertGroupConsumedInvite(ctx context.Context, arg InsertGroup
 }
 
 const insertGroupConversation = `-- name: InsertGroupConversation :one
-INSERT INTO conversations (public_id, kind, name, own_role, base_snapshot, base_snapshot_hash, left_at, created_at, updated_at)
-VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+INSERT INTO conversations (public_id, kind, encrypted_name, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, created_at, updated_at)
+VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 `
 
 type InsertGroupConversationParams struct {
-	PublicID         string
-	Name             string
-	OwnRole          string
-	BaseSnapshot     []byte
-	BaseSnapshotHash string
-	LeftAt           sql.NullInt64
-	CreatedAt        int64
-	UpdatedAt        int64
+	PublicID               string
+	EncryptedName          []byte
+	OwnRole                string
+	BaseSnapshotCiphertext []byte
+	BaseSnapshotNonce      []byte
+	BaseSnapshotHash       string
+	LeftAt                 sql.NullInt64
+	CreatedAt              int64
+	UpdatedAt              int64
 }
 
 func (q *Queries) InsertGroupConversation(ctx context.Context, arg InsertGroupConversationParams) (Conversation, error) {
 	row := q.db.QueryRowContext(ctx, insertGroupConversation,
 		arg.PublicID,
-		arg.Name,
+		arg.EncryptedName,
 		arg.OwnRole,
-		arg.BaseSnapshot,
+		arg.BaseSnapshotCiphertext,
+		arg.BaseSnapshotNonce,
 		arg.BaseSnapshotHash,
 		arg.LeftAt,
 		arg.CreatedAt,
@@ -342,11 +383,12 @@ func (q *Queries) InsertGroupConversation(ctx context.Context, arg InsertGroupCo
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Name,
 		&i.OwnRole,
-		&i.BaseSnapshot,
+		&i.BaseSnapshotCiphertext,
+		&i.BaseSnapshotNonce,
 		&i.BaseSnapshotHash,
 		&i.LeftAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
@@ -358,35 +400,41 @@ INSERT INTO group_events (
     event_type,
     actor_key_id,
     target_key_id,
-    target_base_url,
-    target_display_name,
-    group_name,
+    target_base_url_ciphertext,
+    target_base_url_nonce,
+    target_display_name_ciphertext,
+    target_display_name_nonce,
+    encrypted_name,
     successor_key_id,
     invite_id,
-    invite_proof,
+    invite_proof_ciphertext,
+    invite_proof_nonce,
     event_signature,
     timestamp_unix_ms,
     received_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, successor_key_id, invite_id, invite_proof_ciphertext, invite_proof_nonce, event_signature, timestamp_unix_ms, received_at, encrypted_name
 `
 
 type InsertGroupEventParams struct {
-	EventID           string
-	GroupID           string
-	EventType         string
-	ActorKeyID        string
-	TargetKeyID       string
-	TargetBaseUrl     string
-	TargetDisplayName string
-	GroupName         string
-	SuccessorKeyID    string
-	InviteID          string
-	InviteProof       []byte
-	EventSignature    []byte
-	TimestampUnixMs   int64
-	ReceivedAt        int64
+	EventID                     string
+	GroupID                     string
+	EventType                   string
+	ActorKeyID                  string
+	TargetKeyID                 string
+	TargetBaseUrlCiphertext     []byte
+	TargetBaseUrlNonce          []byte
+	TargetDisplayNameCiphertext []byte
+	TargetDisplayNameNonce      []byte
+	EncryptedName               []byte
+	SuccessorKeyID              string
+	InviteID                    string
+	InviteProofCiphertext       []byte
+	InviteProofNonce            []byte
+	EventSignature              []byte
+	TimestampUnixMs             int64
+	ReceivedAt                  int64
 }
 
 func (q *Queries) InsertGroupEvent(ctx context.Context, arg InsertGroupEventParams) (GroupEvent, error) {
@@ -396,12 +444,15 @@ func (q *Queries) InsertGroupEvent(ctx context.Context, arg InsertGroupEventPara
 		arg.EventType,
 		arg.ActorKeyID,
 		arg.TargetKeyID,
-		arg.TargetBaseUrl,
-		arg.TargetDisplayName,
-		arg.GroupName,
+		arg.TargetBaseUrlCiphertext,
+		arg.TargetBaseUrlNonce,
+		arg.TargetDisplayNameCiphertext,
+		arg.TargetDisplayNameNonce,
+		arg.EncryptedName,
 		arg.SuccessorKeyID,
 		arg.InviteID,
-		arg.InviteProof,
+		arg.InviteProofCiphertext,
+		arg.InviteProofNonce,
 		arg.EventSignature,
 		arg.TimestampUnixMs,
 		arg.ReceivedAt,
@@ -414,15 +465,18 @@ func (q *Queries) InsertGroupEvent(ctx context.Context, arg InsertGroupEventPara
 		&i.EventType,
 		&i.ActorKeyID,
 		&i.TargetKeyID,
-		&i.TargetBaseUrl,
-		&i.TargetDisplayName,
-		&i.GroupName,
+		&i.TargetBaseUrlCiphertext,
+		&i.TargetBaseUrlNonce,
+		&i.TargetDisplayNameCiphertext,
+		&i.TargetDisplayNameNonce,
 		&i.SuccessorKeyID,
 		&i.InviteID,
-		&i.InviteProof,
+		&i.InviteProofCiphertext,
+		&i.InviteProofNonce,
 		&i.EventSignature,
 		&i.TimestampUnixMs,
 		&i.ReceivedAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
@@ -431,58 +485,79 @@ const insertGroupInvite = `-- name: InsertGroupInvite :one
 INSERT INTO group_invites (
     invite_id,
     group_id,
-    group_name,
+    encrypted_name,
+    encrypted_metadata_key,
     direction,
-    inviter_base_url,
-    inviter_display_name,
+    inviter_base_url_ciphertext,
+    inviter_base_url_nonce,
+    inviter_display_name_ciphertext,
+    inviter_display_name_nonce,
     inviter_key_id,
-    invitee_base_url,
-    invitee_display_name,
+    invitee_base_url_ciphertext,
+    invitee_base_url_nonce,
+    invitee_display_name_ciphertext,
+    invitee_display_name_nonce,
     invitee_key_id,
-    proof,
-    snapshot,
+    proof_ciphertext,
+    proof_nonce,
+    snapshot_ciphertext,
+    snapshot_nonce,
     status,
     expires_at,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 `
 
 type InsertGroupInviteParams struct {
-	InviteID           string
-	GroupID            string
-	GroupName          string
-	Direction          string
-	InviterBaseUrl     string
-	InviterDisplayName string
-	InviterKeyID       string
-	InviteeBaseUrl     string
-	InviteeDisplayName string
-	InviteeKeyID       string
-	Proof              []byte
-	Snapshot           []byte
-	Status             string
-	ExpiresAt          int64
-	CreatedAt          int64
-	UpdatedAt          int64
+	InviteID                     string
+	GroupID                      string
+	EncryptedName                []byte
+	EncryptedMetadataKey         []byte
+	Direction                    string
+	InviterBaseUrlCiphertext     []byte
+	InviterBaseUrlNonce          []byte
+	InviterDisplayNameCiphertext []byte
+	InviterDisplayNameNonce      []byte
+	InviterKeyID                 string
+	InviteeBaseUrlCiphertext     []byte
+	InviteeBaseUrlNonce          []byte
+	InviteeDisplayNameCiphertext []byte
+	InviteeDisplayNameNonce      []byte
+	InviteeKeyID                 string
+	ProofCiphertext              []byte
+	ProofNonce                   []byte
+	SnapshotCiphertext           []byte
+	SnapshotNonce                []byte
+	Status                       string
+	ExpiresAt                    int64
+	CreatedAt                    int64
+	UpdatedAt                    int64
 }
 
 func (q *Queries) InsertGroupInvite(ctx context.Context, arg InsertGroupInviteParams) (GroupInvite, error) {
 	row := q.db.QueryRowContext(ctx, insertGroupInvite,
 		arg.InviteID,
 		arg.GroupID,
-		arg.GroupName,
+		arg.EncryptedName,
+		arg.EncryptedMetadataKey,
 		arg.Direction,
-		arg.InviterBaseUrl,
-		arg.InviterDisplayName,
+		arg.InviterBaseUrlCiphertext,
+		arg.InviterBaseUrlNonce,
+		arg.InviterDisplayNameCiphertext,
+		arg.InviterDisplayNameNonce,
 		arg.InviterKeyID,
-		arg.InviteeBaseUrl,
-		arg.InviteeDisplayName,
+		arg.InviteeBaseUrlCiphertext,
+		arg.InviteeBaseUrlNonce,
+		arg.InviteeDisplayNameCiphertext,
+		arg.InviteeDisplayNameNonce,
 		arg.InviteeKeyID,
-		arg.Proof,
-		arg.Snapshot,
+		arg.ProofCiphertext,
+		arg.ProofNonce,
+		arg.SnapshotCiphertext,
+		arg.SnapshotNonce,
 		arg.Status,
 		arg.ExpiresAt,
 		arg.CreatedAt,
@@ -493,20 +568,27 @@ func (q *Queries) InsertGroupInvite(ctx context.Context, arg InsertGroupInvitePa
 		&i.ID,
 		&i.InviteID,
 		&i.GroupID,
-		&i.GroupName,
 		&i.Direction,
-		&i.InviterBaseUrl,
-		&i.InviterDisplayName,
+		&i.InviterBaseUrlCiphertext,
+		&i.InviterBaseUrlNonce,
+		&i.InviterDisplayNameCiphertext,
+		&i.InviterDisplayNameNonce,
 		&i.InviterKeyID,
-		&i.InviteeBaseUrl,
-		&i.InviteeDisplayName,
+		&i.InviteeBaseUrlCiphertext,
+		&i.InviteeBaseUrlNonce,
+		&i.InviteeDisplayNameCiphertext,
+		&i.InviteeDisplayNameNonce,
 		&i.InviteeKeyID,
-		&i.Proof,
-		&i.Snapshot,
+		&i.ProofCiphertext,
+		&i.ProofNonce,
+		&i.SnapshotCiphertext,
+		&i.SnapshotNonce,
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EncryptedName,
+		&i.EncryptedMetadataKey,
 	)
 	return i, err
 }
@@ -529,68 +611,6 @@ func (q *Queries) IsGroupInviteConsumed(ctx context.Context, arg IsGroupInviteCo
 	var consumed bool
 	err := row.Scan(&consumed)
 	return consumed, err
-}
-
-const listDueGroupPendingPeers = `-- name: ListDueGroupPendingPeers :many
-SELECT
-    CAST(MIN(conversation_id) AS INTEGER) AS conversation_id,
-    expected_key_id,
-    base_url,
-    CAST(MAX(display_name) AS TEXT) AS display_name,
-    CAST(MIN(attempts) AS INTEGER) AS attempts,
-    CAST(MIN(next_attempt_at) AS INTEGER) AS next_attempt_at,
-    CAST(MIN(created_at) AS INTEGER) AS created_at
-FROM group_pending_peers
-WHERE next_attempt_at <= ?
-GROUP BY expected_key_id, base_url
-ORDER BY MIN(next_attempt_at) ASC, MIN(created_at) ASC
-LIMIT ?
-`
-
-type ListDueGroupPendingPeersParams struct {
-	NextAttemptAt int64
-	Limit         int64
-}
-
-type ListDueGroupPendingPeersRow struct {
-	ConversationID int64
-	ExpectedKeyID  string
-	BaseUrl        string
-	DisplayName    string
-	Attempts       int64
-	NextAttemptAt  int64
-	CreatedAt      int64
-}
-
-func (q *Queries) ListDueGroupPendingPeers(ctx context.Context, arg ListDueGroupPendingPeersParams) ([]ListDueGroupPendingPeersRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDueGroupPendingPeers, arg.NextAttemptAt, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListDueGroupPendingPeersRow{}
-	for rows.Next() {
-		var i ListDueGroupPendingPeersRow
-		if err := rows.Scan(
-			&i.ConversationID,
-			&i.ExpectedKeyID,
-			&i.BaseUrl,
-			&i.DisplayName,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listGroupEventIDsByGroupID = `-- name: ListGroupEventIDsByGroupID :many
@@ -624,7 +644,7 @@ func (q *Queries) ListGroupEventIDsByGroupID(ctx context.Context, groupID string
 }
 
 const listGroupEventsByGroupID = `-- name: ListGroupEventsByGroupID :many
-SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url, target_display_name, group_name, successor_key_id, invite_id, invite_proof, event_signature, timestamp_unix_ms, received_at
+SELECT id, event_id, group_id, event_type, actor_key_id, target_key_id, target_base_url_ciphertext, target_base_url_nonce, target_display_name_ciphertext, target_display_name_nonce, successor_key_id, invite_id, invite_proof_ciphertext, invite_proof_nonce, event_signature, timestamp_unix_ms, received_at, encrypted_name
 FROM group_events
 WHERE group_id = ?
 ORDER BY timestamp_unix_ms ASC, event_id ASC
@@ -646,15 +666,18 @@ func (q *Queries) ListGroupEventsByGroupID(ctx context.Context, groupID string) 
 			&i.EventType,
 			&i.ActorKeyID,
 			&i.TargetKeyID,
-			&i.TargetBaseUrl,
-			&i.TargetDisplayName,
-			&i.GroupName,
+			&i.TargetBaseUrlCiphertext,
+			&i.TargetBaseUrlNonce,
+			&i.TargetDisplayNameCiphertext,
+			&i.TargetDisplayNameNonce,
 			&i.SuccessorKeyID,
 			&i.InviteID,
-			&i.InviteProof,
+			&i.InviteProofCiphertext,
+			&i.InviteProofNonce,
 			&i.EventSignature,
 			&i.TimestampUnixMs,
 			&i.ReceivedAt,
+			&i.EncryptedName,
 		); err != nil {
 			return nil, err
 		}
@@ -670,7 +693,7 @@ func (q *Queries) ListGroupEventsByGroupID(ctx context.Context, groupID string) 
 }
 
 const listGroupInvites = `-- name: ListGroupInvites :many
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 ORDER BY created_at DESC, id DESC
 `
@@ -688,20 +711,27 @@ func (q *Queries) ListGroupInvites(ctx context.Context) ([]GroupInvite, error) {
 			&i.ID,
 			&i.InviteID,
 			&i.GroupID,
-			&i.GroupName,
 			&i.Direction,
-			&i.InviterBaseUrl,
-			&i.InviterDisplayName,
+			&i.InviterBaseUrlCiphertext,
+			&i.InviterBaseUrlNonce,
+			&i.InviterDisplayNameCiphertext,
+			&i.InviterDisplayNameNonce,
 			&i.InviterKeyID,
-			&i.InviteeBaseUrl,
-			&i.InviteeDisplayName,
+			&i.InviteeBaseUrlCiphertext,
+			&i.InviteeBaseUrlNonce,
+			&i.InviteeDisplayNameCiphertext,
+			&i.InviteeDisplayNameNonce,
 			&i.InviteeKeyID,
-			&i.Proof,
-			&i.Snapshot,
+			&i.ProofCiphertext,
+			&i.ProofNonce,
+			&i.SnapshotCiphertext,
+			&i.SnapshotNonce,
 			&i.Status,
 			&i.ExpiresAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.EncryptedName,
+			&i.EncryptedMetadataKey,
 		); err != nil {
 			return nil, err
 		}
@@ -722,8 +752,11 @@ SELECT
     cm.role,
     cm.created_at AS joined_at,
     p.public_id AS peer_public_id,
-    p.base_url,
-    p.display_name,
+    p.base_url_ciphertext,
+    p.base_url_nonce,
+    p.base_url_blind_index,
+    p.display_name_ciphertext,
+    p.display_name_nonce,
     p.is_contact,
     p.is_blocked,
     p.consecutive_failures,
@@ -731,9 +764,23 @@ SELECT
         SELECT pk.key_id
         FROM peer_keys pk
         WHERE pk.peer_id = p.id
-        ORDER BY pk.id DESC
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
         LIMIT 1
-    ), '') AS TEXT) AS key_id
+    ), '') AS TEXT) AS key_id,
+    CAST(COALESCE((
+        SELECT pk.public_key
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), x'') AS BLOB) AS public_key,
+    CAST(COALESCE((
+        SELECT pk.suite_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS suite_id
 FROM conversation_members cm
 JOIN peers p ON p.id = cm.peer_id
 WHERE cm.conversation_id = ?
@@ -741,16 +788,21 @@ ORDER BY cm.created_at ASC, cm.id ASC
 `
 
 type ListGroupMembersWithDetailsRow struct {
-	PeerID              int64
-	Role                string
-	JoinedAt            int64
-	PeerPublicID        string
-	BaseUrl             string
-	DisplayName         string
-	IsContact           int64
-	IsBlocked           int64
-	ConsecutiveFailures int64
-	KeyID               string
+	PeerID                int64
+	Role                  string
+	JoinedAt              int64
+	PeerPublicID          string
+	BaseUrlCiphertext     []byte
+	BaseUrlNonce          []byte
+	BaseUrlBlindIndex     []byte
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	IsContact             int64
+	IsBlocked             int64
+	ConsecutiveFailures   int64
+	KeyID                 string
+	PublicKey             []byte
+	SuiteID               string
 }
 
 func (q *Queries) ListGroupMembersWithDetails(ctx context.Context, conversationID int64) ([]ListGroupMembersWithDetailsRow, error) {
@@ -767,12 +819,17 @@ func (q *Queries) ListGroupMembersWithDetails(ctx context.Context, conversationI
 			&i.Role,
 			&i.JoinedAt,
 			&i.PeerPublicID,
-			&i.BaseUrl,
-			&i.DisplayName,
+			&i.BaseUrlCiphertext,
+			&i.BaseUrlNonce,
+			&i.BaseUrlBlindIndex,
+			&i.DisplayNameCiphertext,
+			&i.DisplayNameNonce,
 			&i.IsContact,
 			&i.IsBlocked,
 			&i.ConsecutiveFailures,
 			&i.KeyID,
+			&i.PublicKey,
+			&i.SuiteID,
 		); err != nil {
 			return nil, err
 		}
@@ -788,7 +845,7 @@ func (q *Queries) ListGroupMembersWithDetails(ctx context.Context, conversationI
 }
 
 const listGroupPendingPeersByConversationID = `-- name: ListGroupPendingPeersByConversationID :many
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE conversation_id = ?
 ORDER BY created_at ASC, expected_key_id ASC
@@ -806,8 +863,11 @@ func (q *Queries) ListGroupPendingPeersByConversationID(ctx context.Context, con
 		if err := rows.Scan(
 			&i.ConversationID,
 			&i.ExpectedKeyID,
-			&i.BaseUrl,
-			&i.DisplayName,
+			&i.BaseUrlCiphertext,
+			&i.BaseUrlNonce,
+			&i.BaseUrlBlindIndex,
+			&i.DisplayNameCiphertext,
+			&i.DisplayNameNonce,
 			&i.Attempts,
 			&i.NextAttemptAt,
 			&i.CreatedAt,
@@ -826,7 +886,7 @@ func (q *Queries) ListGroupPendingPeersByConversationID(ctx context.Context, con
 }
 
 const listGroupPendingPeersByKeyID = `-- name: ListGroupPendingPeersByKeyID :many
-SELECT conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+SELECT conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 FROM group_pending_peers
 WHERE expected_key_id = ?
 ORDER BY conversation_id ASC
@@ -844,8 +904,11 @@ func (q *Queries) ListGroupPendingPeersByKeyID(ctx context.Context, expectedKeyI
 		if err := rows.Scan(
 			&i.ConversationID,
 			&i.ExpectedKeyID,
-			&i.BaseUrl,
-			&i.DisplayName,
+			&i.BaseUrlCiphertext,
+			&i.BaseUrlNonce,
+			&i.BaseUrlBlindIndex,
+			&i.DisplayNameCiphertext,
+			&i.DisplayNameNonce,
 			&i.Attempts,
 			&i.NextAttemptAt,
 			&i.CreatedAt,
@@ -864,7 +927,7 @@ func (q *Queries) ListGroupPendingPeersByKeyID(ctx context.Context, expectedKeyI
 }
 
 const listPendingGroupInvitesByGroupAndInvitee = `-- name: ListPendingGroupInvitesByGroupAndInvitee :many
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 WHERE group_id = ? AND invitee_key_id = ? AND direction = 'outgoing' AND status = 'pending'
 ORDER BY created_at ASC, id ASC
@@ -888,20 +951,27 @@ func (q *Queries) ListPendingGroupInvitesByGroupAndInvitee(ctx context.Context, 
 			&i.ID,
 			&i.InviteID,
 			&i.GroupID,
-			&i.GroupName,
 			&i.Direction,
-			&i.InviterBaseUrl,
-			&i.InviterDisplayName,
+			&i.InviterBaseUrlCiphertext,
+			&i.InviterBaseUrlNonce,
+			&i.InviterDisplayNameCiphertext,
+			&i.InviterDisplayNameNonce,
 			&i.InviterKeyID,
-			&i.InviteeBaseUrl,
-			&i.InviteeDisplayName,
+			&i.InviteeBaseUrlCiphertext,
+			&i.InviteeBaseUrlNonce,
+			&i.InviteeDisplayNameCiphertext,
+			&i.InviteeDisplayNameNonce,
 			&i.InviteeKeyID,
-			&i.Proof,
-			&i.Snapshot,
+			&i.ProofCiphertext,
+			&i.ProofNonce,
+			&i.SnapshotCiphertext,
+			&i.SnapshotNonce,
 			&i.Status,
 			&i.ExpiresAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.EncryptedName,
+			&i.EncryptedMetadataKey,
 		); err != nil {
 			return nil, err
 		}
@@ -917,7 +987,7 @@ func (q *Queries) ListPendingGroupInvitesByGroupAndInvitee(ctx context.Context, 
 }
 
 const listPendingIncomingGroupInvitesByGroupAndInvitee = `-- name: ListPendingIncomingGroupInvitesByGroupAndInvitee :many
-SELECT id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 FROM group_invites
 WHERE group_id = ? AND invitee_key_id = ? AND direction = 'incoming' AND status = 'pending'
 ORDER BY created_at ASC, id ASC
@@ -941,20 +1011,27 @@ func (q *Queries) ListPendingIncomingGroupInvitesByGroupAndInvitee(ctx context.C
 			&i.ID,
 			&i.InviteID,
 			&i.GroupID,
-			&i.GroupName,
 			&i.Direction,
-			&i.InviterBaseUrl,
-			&i.InviterDisplayName,
+			&i.InviterBaseUrlCiphertext,
+			&i.InviterBaseUrlNonce,
+			&i.InviterDisplayNameCiphertext,
+			&i.InviterDisplayNameNonce,
 			&i.InviterKeyID,
-			&i.InviteeBaseUrl,
-			&i.InviteeDisplayName,
+			&i.InviteeBaseUrlCiphertext,
+			&i.InviteeBaseUrlNonce,
+			&i.InviteeDisplayNameCiphertext,
+			&i.InviteeDisplayNameNonce,
 			&i.InviteeKeyID,
-			&i.Proof,
-			&i.Snapshot,
+			&i.ProofCiphertext,
+			&i.ProofNonce,
+			&i.SnapshotCiphertext,
+			&i.SnapshotNonce,
 			&i.Status,
 			&i.ExpiresAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.EncryptedName,
+			&i.EncryptedMetadataKey,
 		); err != nil {
 			return nil, err
 		}
@@ -1042,20 +1119,22 @@ func (q *Queries) ListUnexpiredConsumedInviteIDs(ctx context.Context, arg ListUn
 
 const updateGroupBaseSnapshot = `-- name: UpdateGroupBaseSnapshot :exec
 UPDATE conversations
-SET base_snapshot = ?, base_snapshot_hash = ?, updated_at = ?
+SET base_snapshot_ciphertext = ?, base_snapshot_nonce = ?, base_snapshot_hash = ?, updated_at = ?
 WHERE id = ?
 `
 
 type UpdateGroupBaseSnapshotParams struct {
-	BaseSnapshot     []byte
-	BaseSnapshotHash string
-	UpdatedAt        int64
-	ID               int64
+	BaseSnapshotCiphertext []byte
+	BaseSnapshotNonce      []byte
+	BaseSnapshotHash       string
+	UpdatedAt              int64
+	ID                     int64
 }
 
 func (q *Queries) UpdateGroupBaseSnapshot(ctx context.Context, arg UpdateGroupBaseSnapshotParams) error {
 	_, err := q.db.ExecContext(ctx, updateGroupBaseSnapshot,
-		arg.BaseSnapshot,
+		arg.BaseSnapshotCiphertext,
+		arg.BaseSnapshotNonce,
 		arg.BaseSnapshotHash,
 		arg.UpdatedAt,
 		arg.ID,
@@ -1065,22 +1144,22 @@ func (q *Queries) UpdateGroupBaseSnapshot(ctx context.Context, arg UpdateGroupBa
 
 const updateGroupConversationState = `-- name: UpdateGroupConversationState :one
 UPDATE conversations
-SET name = ?, own_role = ?, left_at = ?, updated_at = ?
+SET encrypted_name = ?, own_role = ?, left_at = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 `
 
 type UpdateGroupConversationStateParams struct {
-	Name      string
-	OwnRole   string
-	LeftAt    sql.NullInt64
-	UpdatedAt int64
-	ID        int64
+	EncryptedName []byte
+	OwnRole       string
+	LeftAt        sql.NullInt64
+	UpdatedAt     int64
+	ID            int64
 }
 
 func (q *Queries) UpdateGroupConversationState(ctx context.Context, arg UpdateGroupConversationStateParams) (Conversation, error) {
 	row := q.db.QueryRowContext(ctx, updateGroupConversationState,
-		arg.Name,
+		arg.EncryptedName,
 		arg.OwnRole,
 		arg.LeftAt,
 		arg.UpdatedAt,
@@ -1093,11 +1172,12 @@ func (q *Queries) UpdateGroupConversationState(ctx context.Context, arg UpdateGr
 		&i.Kind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.Name,
 		&i.OwnRole,
-		&i.BaseSnapshot,
+		&i.BaseSnapshotCiphertext,
+		&i.BaseSnapshotNonce,
 		&i.BaseSnapshotHash,
 		&i.LeftAt,
+		&i.EncryptedName,
 	)
 	return i, err
 }
@@ -1106,7 +1186,7 @@ const updateGroupInviteStatus = `-- name: UpdateGroupInviteStatus :one
 UPDATE group_invites
 SET status = ?, updated_at = ?
 WHERE invite_id = ?
-RETURNING id, invite_id, group_id, group_name, direction, inviter_base_url, inviter_display_name, inviter_key_id, invitee_base_url, invitee_display_name, invitee_key_id, proof, snapshot, status, expires_at, created_at, updated_at
+RETURNING id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 `
 
 type UpdateGroupInviteStatusParams struct {
@@ -1122,20 +1202,27 @@ func (q *Queries) UpdateGroupInviteStatus(ctx context.Context, arg UpdateGroupIn
 		&i.ID,
 		&i.InviteID,
 		&i.GroupID,
-		&i.GroupName,
 		&i.Direction,
-		&i.InviterBaseUrl,
-		&i.InviterDisplayName,
+		&i.InviterBaseUrlCiphertext,
+		&i.InviterBaseUrlNonce,
+		&i.InviterDisplayNameCiphertext,
+		&i.InviterDisplayNameNonce,
 		&i.InviterKeyID,
-		&i.InviteeBaseUrl,
-		&i.InviteeDisplayName,
+		&i.InviteeBaseUrlCiphertext,
+		&i.InviteeBaseUrlNonce,
+		&i.InviteeDisplayNameCiphertext,
+		&i.InviteeDisplayNameNonce,
 		&i.InviteeKeyID,
-		&i.Proof,
-		&i.Snapshot,
+		&i.ProofCiphertext,
+		&i.ProofNonce,
+		&i.SnapshotCiphertext,
+		&i.SnapshotNonce,
 		&i.Status,
 		&i.ExpiresAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.EncryptedName,
+		&i.EncryptedMetadataKey,
 	)
 	return i, err
 }
@@ -1191,36 +1278,49 @@ const upsertGroupPendingPeer = `-- name: UpsertGroupPendingPeer :one
 INSERT INTO group_pending_peers (
     conversation_id,
     expected_key_id,
-    base_url,
-    display_name,
+    base_url_ciphertext,
+    base_url_nonce,
+    base_url_blind_index,
+    display_name_ciphertext,
+    display_name_nonce,
     attempts,
     next_attempt_at,
     created_at
 )
-VALUES (?, ?, ?, ?, 0, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
 ON CONFLICT (conversation_id, expected_key_id) DO UPDATE SET
-    display_name = CASE
-        WHEN group_pending_peers.display_name = '' THEN excluded.display_name
-        ELSE group_pending_peers.display_name
+    display_name_ciphertext = CASE
+        WHEN group_pending_peers.display_name_ciphertext IS NULL THEN excluded.display_name_ciphertext
+        ELSE group_pending_peers.display_name_ciphertext
+    END,
+    display_name_nonce = CASE
+        WHEN group_pending_peers.display_name_ciphertext IS NULL THEN excluded.display_name_nonce
+        ELSE group_pending_peers.display_name_nonce
     END
-RETURNING conversation_id, expected_key_id, base_url, display_name, attempts, next_attempt_at, created_at
+RETURNING conversation_id, expected_key_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, attempts, next_attempt_at, created_at
 `
 
 type UpsertGroupPendingPeerParams struct {
-	ConversationID int64
-	ExpectedKeyID  string
-	BaseUrl        string
-	DisplayName    string
-	NextAttemptAt  int64
-	CreatedAt      int64
+	ConversationID        int64
+	ExpectedKeyID         string
+	BaseUrlCiphertext     []byte
+	BaseUrlNonce          []byte
+	BaseUrlBlindIndex     []byte
+	DisplayNameCiphertext []byte
+	DisplayNameNonce      []byte
+	NextAttemptAt         int64
+	CreatedAt             int64
 }
 
 func (q *Queries) UpsertGroupPendingPeer(ctx context.Context, arg UpsertGroupPendingPeerParams) (GroupPendingPeer, error) {
 	row := q.db.QueryRowContext(ctx, upsertGroupPendingPeer,
 		arg.ConversationID,
 		arg.ExpectedKeyID,
-		arg.BaseUrl,
-		arg.DisplayName,
+		arg.BaseUrlCiphertext,
+		arg.BaseUrlNonce,
+		arg.BaseUrlBlindIndex,
+		arg.DisplayNameCiphertext,
+		arg.DisplayNameNonce,
 		arg.NextAttemptAt,
 		arg.CreatedAt,
 	)
@@ -1228,8 +1328,11 @@ func (q *Queries) UpsertGroupPendingPeer(ctx context.Context, arg UpsertGroupPen
 	err := row.Scan(
 		&i.ConversationID,
 		&i.ExpectedKeyID,
-		&i.BaseUrl,
-		&i.DisplayName,
+		&i.BaseUrlCiphertext,
+		&i.BaseUrlNonce,
+		&i.BaseUrlBlindIndex,
+		&i.DisplayNameCiphertext,
+		&i.DisplayNameNonce,
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.CreatedAt,

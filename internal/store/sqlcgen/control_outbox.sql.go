@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 )
 
 const countControlOutbox = `-- name: CountControlOutbox :one
@@ -46,8 +47,42 @@ func (q *Queries) DeleteControlOutboxByRPCTypeAndDedupeKey(ctx context.Context, 
 	return err
 }
 
+const deleteGroupControlOutboxForPeer = `-- name: DeleteGroupControlOutboxForPeer :exec
+DELETE FROM control_outbox
+WHERE group_id = ?
+  AND peer_id = ?
+  AND (
+    rpc_type IN ('deliver_group_invite', 'deliver_sender_key_distribution')
+    OR (rpc_type = 'deliver_group_event' AND COALESCE(event_type, '') NOT IN ('MEMBER_REMOVED', 'INVITE_REVOKED', 'MEMBER_LEFT'))
+  )
+`
+
+type DeleteGroupControlOutboxForPeerParams struct {
+	GroupID sql.NullString
+	PeerID  int64
+}
+
+func (q *Queries) DeleteGroupControlOutboxForPeer(ctx context.Context, arg DeleteGroupControlOutboxForPeerParams) error {
+	_, err := q.db.ExecContext(ctx, deleteGroupControlOutboxForPeer, arg.GroupID, arg.PeerID)
+	return err
+}
+
+const deleteGroupControlOutboxOnLeave = `-- name: DeleteGroupControlOutboxOnLeave :exec
+DELETE FROM control_outbox
+WHERE group_id = ?
+  AND (
+    rpc_type IN ('deliver_group_invite', 'deliver_sender_key_distribution')
+    OR (rpc_type = 'deliver_group_event' AND COALESCE(event_type, '') != 'MEMBER_LEFT')
+  )
+`
+
+func (q *Queries) DeleteGroupControlOutboxOnLeave(ctx context.Context, groupID sql.NullString) error {
+	_, err := q.db.ExecContext(ctx, deleteGroupControlOutboxOnLeave, groupID)
+	return err
+}
+
 const getControlOutboxByID = `-- name: GetControlOutboxByID :one
-SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+SELECT id, rpc_type, peer_id, dedupe_key, group_id, event_type, payload_ciphertext, payload_nonce, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
 FROM control_outbox
 WHERE id = ?
 `
@@ -60,7 +95,10 @@ func (q *Queries) GetControlOutboxByID(ctx context.Context, id int64) (ControlOu
 		&i.RpcType,
 		&i.PeerID,
 		&i.DedupeKey,
-		&i.Payload,
+		&i.GroupID,
+		&i.EventType,
+		&i.PayloadCiphertext,
+		&i.PayloadNonce,
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.MaxRetryUntil,
@@ -86,7 +124,7 @@ func (q *Queries) GetNextControlOutboxAttemptAt(ctx context.Context) (int64, err
 }
 
 const listControlOutboxByPeerID = `-- name: ListControlOutboxByPeerID :many
-SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+SELECT id, rpc_type, peer_id, dedupe_key, group_id, event_type, payload_ciphertext, payload_nonce, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
 FROM control_outbox
 WHERE peer_id = ?
 ORDER BY id ASC
@@ -106,7 +144,10 @@ func (q *Queries) ListControlOutboxByPeerID(ctx context.Context, peerID int64) (
 			&i.RpcType,
 			&i.PeerID,
 			&i.DedupeKey,
-			&i.Payload,
+			&i.GroupID,
+			&i.EventType,
+			&i.PayloadCiphertext,
+			&i.PayloadNonce,
 			&i.Attempts,
 			&i.NextAttemptAt,
 			&i.MaxRetryUntil,
@@ -128,7 +169,7 @@ func (q *Queries) ListControlOutboxByPeerID(ctx context.Context, peerID int64) (
 }
 
 const listDueControlOutbox = `-- name: ListDueControlOutbox :many
-SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+SELECT id, rpc_type, peer_id, dedupe_key, group_id, event_type, payload_ciphertext, payload_nonce, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
 FROM control_outbox
 WHERE next_attempt_at <= ?
 ORDER BY next_attempt_at ASC, id ASC
@@ -154,49 +195,10 @@ func (q *Queries) ListDueControlOutbox(ctx context.Context, arg ListDueControlOu
 			&i.RpcType,
 			&i.PeerID,
 			&i.DedupeKey,
-			&i.Payload,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.MaxRetryUntil,
-			&i.LastError,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listGroupControlOutbox = `-- name: ListGroupControlOutbox :many
-SELECT id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
-FROM control_outbox
-WHERE rpc_type IN ('deliver_group_invite', 'deliver_group_event')
-ORDER BY id ASC
-`
-
-func (q *Queries) ListGroupControlOutbox(ctx context.Context) ([]ControlOutbox, error) {
-	rows, err := q.db.QueryContext(ctx, listGroupControlOutbox)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ControlOutbox{}
-	for rows.Next() {
-		var i ControlOutbox
-		if err := rows.Scan(
-			&i.ID,
-			&i.RpcType,
-			&i.PeerID,
-			&i.DedupeKey,
-			&i.Payload,
+			&i.GroupID,
+			&i.EventType,
+			&i.PayloadCiphertext,
+			&i.PayloadNonce,
 			&i.Attempts,
 			&i.NextAttemptAt,
 			&i.MaxRetryUntil,
@@ -247,7 +249,10 @@ INSERT INTO control_outbox (
     rpc_type,
     peer_id,
     dedupe_key,
-    payload,
+    group_id,
+    event_type,
+    payload_ciphertext,
+    payload_nonce,
     attempts,
     next_attempt_at,
     max_retry_until,
@@ -255,28 +260,34 @@ INSERT INTO control_outbox (
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (rpc_type, peer_id, dedupe_key) DO UPDATE SET
-    payload = excluded.payload,
+    group_id = excluded.group_id,
+    event_type = excluded.event_type,
+    payload_ciphertext = excluded.payload_ciphertext,
+    payload_nonce = excluded.payload_nonce,
     attempts = excluded.attempts,
     next_attempt_at = excluded.next_attempt_at,
     max_retry_until = excluded.max_retry_until,
     last_error = excluded.last_error,
     updated_at = excluded.updated_at
-RETURNING id, rpc_type, peer_id, dedupe_key, payload, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
+RETURNING id, rpc_type, peer_id, dedupe_key, group_id, event_type, payload_ciphertext, payload_nonce, attempts, next_attempt_at, max_retry_until, last_error, created_at, updated_at
 `
 
 type UpsertControlOutboxParams struct {
-	RpcType       string
-	PeerID        int64
-	DedupeKey     string
-	Payload       []byte
-	Attempts      int64
-	NextAttemptAt int64
-	MaxRetryUntil int64
-	LastError     string
-	CreatedAt     int64
-	UpdatedAt     int64
+	RpcType           string
+	PeerID            int64
+	DedupeKey         string
+	GroupID           sql.NullString
+	EventType         sql.NullString
+	PayloadCiphertext []byte
+	PayloadNonce      []byte
+	Attempts          int64
+	NextAttemptAt     int64
+	MaxRetryUntil     int64
+	LastError         string
+	CreatedAt         int64
+	UpdatedAt         int64
 }
 
 func (q *Queries) UpsertControlOutbox(ctx context.Context, arg UpsertControlOutboxParams) (ControlOutbox, error) {
@@ -284,7 +295,10 @@ func (q *Queries) UpsertControlOutbox(ctx context.Context, arg UpsertControlOutb
 		arg.RpcType,
 		arg.PeerID,
 		arg.DedupeKey,
-		arg.Payload,
+		arg.GroupID,
+		arg.EventType,
+		arg.PayloadCiphertext,
+		arg.PayloadNonce,
 		arg.Attempts,
 		arg.NextAttemptAt,
 		arg.MaxRetryUntil,
@@ -298,7 +312,10 @@ func (q *Queries) UpsertControlOutbox(ctx context.Context, arg UpsertControlOutb
 		&i.RpcType,
 		&i.PeerID,
 		&i.DedupeKey,
-		&i.Payload,
+		&i.GroupID,
+		&i.EventType,
+		&i.PayloadCiphertext,
+		&i.PayloadNonce,
 		&i.Attempts,
 		&i.NextAttemptAt,
 		&i.MaxRetryUntil,

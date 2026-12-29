@@ -164,7 +164,7 @@ type peerInstance struct {
 	store   *store.Store
 	broker  *recordingBroker
 	svc     *peer.Service
-	key     sqlcgen.ServerKey
+	key     store.ServerKey
 	server  *httptest.Server
 	adapter *peerHandlerAdapter
 }
@@ -212,7 +212,7 @@ func newPeerInstance(t *testing.T, name string, port int, clock *testClock, netw
 	t.Helper()
 
 	broker := &recordingBroker{}
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), name+".db"), store.WithEventBroker(broker))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), name+".db"), store.WithEventBroker(broker), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("open store for %s: %v", name, err)
 	}
@@ -280,7 +280,7 @@ func newPeerInstance(t *testing.T, name string, port int, clock *testClock, netw
 func TestEnsureServerKeysIdempotent(t *testing.T) {
 	t.Parallel()
 
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "keys.db"))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "keys.db"), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -460,7 +460,7 @@ func TestTwoInstanceInviteLifecycleAndContactManagement(t *testing.T) {
 	if len(bobEvents) != 2 {
 		t.Fatalf("Bob event count = %d, want 2", len(bobEvents))
 	}
-	removedEv, err := events.Decode(bobEvents[1].ID, bobEvents[1].Payload)
+	removedEv, err := events.DecodeRow(bob.store, bobEvents[1])
 	if err != nil {
 		t.Fatalf("Decode ContactRemoved: %v", err)
 	}
@@ -663,7 +663,7 @@ func assertLastEventIsContactAdded(t *testing.T, inst *peerInstance, wantContact
 		t.Fatalf("%s expected at least 1 event", inst.name)
 	}
 	last := rows[len(rows)-1]
-	decoded, err := events.Decode(last.ID, last.Payload)
+	decoded, err := events.DecodeRow(inst.store, last)
 	if err != nil {
 		t.Fatalf("%s Decode event: %v", inst.name, err)
 	}
@@ -686,16 +686,26 @@ const (
 // setActiveKey makes inst use the given key pair as its active server key.
 func setActiveKey(t *testing.T, inst *peerInstance, clock *testClock, pub, priv []byte) {
 	t.Helper()
-	key, err := inst.store.Writer().InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
-		SuiteID:    peercrypto.SuiteIDMLDSA65Ed25519V1,
-		KeyID:      peercrypto.KeyID(peercrypto.SuiteIDMLDSA65Ed25519V1, pub),
-		PublicKey:  pub,
-		PrivateKey: priv,
-		IsActive:   1,
-		CreatedAt:  clock.Now().UnixMilli(),
+	keyID := peercrypto.KeyID(peercrypto.SuiteIDMLDSA65Ed25519V1, pub)
+	privCT, privNonce, err := inst.store.EncryptServerPrivateKey(keyID, priv)
+	if err != nil {
+		t.Fatalf("%s EncryptServerPrivateKey: %v", inst.name, err)
+	}
+	row, err := inst.store.Writer().InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
+		SuiteID:              peercrypto.SuiteIDMLDSA65Ed25519V1,
+		KeyID:                keyID,
+		PublicKey:            pub,
+		PrivateKeyCiphertext: privCT,
+		PrivateKeyNonce:      privNonce,
+		IsActive:             1,
+		CreatedAt:            clock.Now().UnixMilli(),
 	})
 	if err != nil {
 		t.Fatalf("%s InsertServerKey: %v", inst.name, err)
+	}
+	key, err := inst.store.DecryptServerKey(row)
+	if err != nil {
+		t.Fatalf("%s DecryptServerKey: %v", inst.name, err)
 	}
 	inst.key = key
 }
@@ -1017,16 +1027,27 @@ func TestConcurrentInviteRedemption(t *testing.T) {
 
 func seedGroupOnlyPeer(t *testing.T, inst *peerInstance, target *peerInstance, nowMs int64) sqlcgen.Peer {
 	t.Helper()
+	urlCT, urlNonce, urlIdx, err := inst.store.EncryptPeerBaseURL(target.server.URL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := inst.store.EncryptPeerDisplayName(urlIdx, "Group "+target.name)
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	var peerRow sqlcgen.Peer
-	err := inst.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+	err = inst.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var txErr error
 		peerRow, txErr = q.UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-			PublicID:        "peer-" + target.server.URL,
-			BaseUrl:         target.server.URL,
-			DisplayName:     "Group " + target.name,
-			SupportedSuites: peercrypto.SuiteIDMLDSA65Ed25519V1,
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              "peer-" + target.server.URL,
+			BaseUrlCiphertext:     urlCT,
+			BaseUrlNonce:          urlNonce,
+			BaseUrlBlindIndex:     urlIdx,
+			DisplayNameCiphertext: nameCT,
+			DisplayNameNonce:      nameNonce,
+			SupportedSuites:       peercrypto.SuiteIDMLDSA65Ed25519V1,
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if txErr != nil {
 			return txErr
@@ -1132,7 +1153,7 @@ func TestInvitePromotesGroupOnlyPeers(t *testing.T) {
 		t.Fatalf("link promoting group-only peers: %v", err)
 	}
 
-	aliceBobAfter, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+	aliceBobAfter, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.server.URL))
 	if err != nil {
 		t.Fatalf("Alice GetPeerByBaseURL(bob): %v", err)
 	}
@@ -1140,7 +1161,7 @@ func TestInvitePromotesGroupOnlyPeers(t *testing.T) {
 		t.Fatalf("Alice peer not promoted cleanly: %+v", aliceBobAfter)
 	}
 
-	bobAliceAfter, err := bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.server.URL)
+	bobAliceAfter, err := bob.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), bob.store.PeerBaseURLBlindIndex(alice.server.URL))
 	if err != nil {
 		t.Fatalf("Bob GetPeerByBaseURL(alice): %v", err)
 	}
@@ -1199,7 +1220,7 @@ func TestRemoveContactTrustBoundary(t *testing.T) {
 			}
 
 			nowMs := clock.Now().UnixMilli()
-			bobPeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), bob.server.URL)
+			bobPeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.server.URL))
 			if err != nil {
 				t.Fatalf("GetPeerByBaseURL(bob): %v", err)
 			}
@@ -1284,5 +1305,139 @@ func TestRemoveContactTrustBoundary(t *testing.T) {
 				t.Fatalf("second RemoveContact code = %v, want NotFound", connect.CodeOf(err))
 			}
 		})
+	}
+}
+
+func TestRotateServerKeyRevokesPendingInvites(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "alice", 2001, clock, netw)
+	bob := newPeerInstance(t, "bob", 2002, clock, netw)
+
+	invResp, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{Label: "for bob"})
+	if err != nil {
+		t.Fatalf("Alice.CreateInvite: %v", err)
+	}
+
+	if _, err = peer.RotateServerKey(t.Context(), alice.store, peer.RotateServerKeyOptions{
+		Now: clock.Now,
+	}); err != nil {
+		t.Fatalf("RotateServerKey: %v", err)
+	}
+
+	// Old pending invite must be gone from ListInvites.
+	listResp, err := alice.svc.ListInvites(t.Context(), &wicketv1.ListInvitesRequest{})
+	if err != nil {
+		t.Fatalf("Alice.ListInvites: %v", err)
+	}
+	if len(listResp.GetInvites()) != 0 {
+		t.Fatalf("Alice pending invites after rotation = %d, want 0", len(listResp.GetInvites()))
+	}
+
+	// Redeeming the pre-rotation invite must fail with FailedPrecondition ("revoked")
+	// and leave zero contacts on both sides.
+	_, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: invResp.GetInviteUrl(),
+	})
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("Bob.RedeemInvite code = %v (err=%v), want FailedPrecondition", connect.CodeOf(err), err)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "revoked") {
+		t.Fatalf("Bob.RedeemInvite err = %q, want substring %q", err.Error(), "revoked")
+	}
+
+	aliceContacts, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
+	if err != nil {
+		t.Fatalf("Alice.ListContacts: %v", err)
+	}
+	bobContacts, err := bob.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
+	if err != nil {
+		t.Fatalf("Bob.ListContacts: %v", err)
+	}
+	if len(aliceContacts.GetContacts()) != 0 || len(bobContacts.GetContacts()) != 0 {
+		t.Fatalf("contacts after revoked invite: alice=%d bob=%d, want 0, 0",
+			len(aliceContacts.GetContacts()), len(bobContacts.GetContacts()))
+	}
+
+	// A fresh invite created after rotation still works cleanly.
+	freshInv, err := alice.svc.CreateInvite(t.Context(), &wicketv1.CreateInviteRequest{Label: "after rotation"})
+	if err != nil {
+		t.Fatalf("Alice.CreateInvite(fresh): %v", err)
+	}
+	if _, err = bob.svc.RedeemInvite(t.Context(), &wicketv1.RedeemInviteRequest{
+		Invite: freshInv.GetInviteUrl(),
+	}); err != nil {
+		t.Fatalf("Bob.RedeemInvite(fresh): %v", err)
+	}
+}
+
+func TestListContactsIncludesServerPublicKeysAndExcludesExpired(t *testing.T) {
+	t.Parallel()
+
+	clock := newTestClock()
+	netw := newPipeNetwork()
+	alice := newPeerInstance(t, "Alice", 20121, clock, netw)
+	bob := newPeerInstance(t, "Bob", 20122, clock, netw)
+
+	if err := link(t, alice, bob); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+
+	bobPeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(bob.server.URL))
+	if err != nil {
+		t.Fatalf("GetPeerByBaseURLBlindIndex: %v", err)
+	}
+
+	nowMs := clock.Now().UnixMilli()
+	expiredPub := []byte("expired-pub")
+	gracePub := []byte("grace-pub")
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if _, txErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    bobPeer.ID,
+			SuiteID:   bob.key.SuiteID,
+			KeyID:     "expired-key",
+			PublicKey: expiredPub,
+			CreatedAt: nowMs - 10_000,
+		}); txErr != nil {
+			return txErr
+		}
+		if txErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: nowMs - 1, Valid: true},
+			KeyID:      "expired-key",
+		}); txErr != nil {
+			return txErr
+		}
+		if _, txErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    bobPeer.ID,
+			SuiteID:   bob.key.SuiteID,
+			KeyID:     "grace-key",
+			PublicKey: gracePub,
+			CreatedAt: nowMs - 5_000,
+		}); txErr != nil {
+			return txErr
+		}
+		return q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: nowMs + 60_000, Valid: true},
+			KeyID:      "grace-key",
+		})
+	}); err != nil {
+		t.Fatalf("seed rotated keys: %v", err)
+	}
+
+	resp, err := alice.svc.ListContacts(t.Context(), &wicketv1.ListContactsRequest{})
+	if err != nil {
+		t.Fatalf("ListContacts: %v", err)
+	}
+	if len(resp.GetContacts()) != 1 {
+		t.Fatalf("contacts = %d, want 1", len(resp.GetContacts()))
+	}
+	c := resp.GetContacts()[0]
+	if c.GetKeyId() != bob.key.KeyID || !bytes.Equal(c.GetPublicKey(), bob.key.PublicKey) || c.GetSuiteId() != bob.key.SuiteID {
+		t.Fatalf("unexpected active contact key: key_id=%q suite=%q pubLen=%d", c.GetKeyId(), c.GetSuiteId(), len(c.GetPublicKey()))
+	}
+	if len(c.GetServerKeys()) != 2 {
+		t.Fatalf("server_keys = %d, want 2 (active + grace, excluding expired)", len(c.GetServerKeys()))
 	}
 }

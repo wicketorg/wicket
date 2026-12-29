@@ -138,7 +138,9 @@ export function SetupPage({ mode }: SetupPageProps) {
         {isRecovery ? (
           <p className="mb-5 rounded-xl bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
             Your display name and contacts stay intact. Existing passkeys and
-            sessions will be removed once your new passkey is registered.
+            sessions will be removed once your new passkey is registered. To
+            read your encrypted messages, you will need your Recovery Kit or
+            another unlocked device.
           </p>
         ) : null}
 

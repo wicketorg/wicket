@@ -1,31 +1,31 @@
 -- name: InsertConversation :one
 INSERT INTO conversations (public_id, kind, created_at, updated_at)
 VALUES (?, ?, ?, ?)
-RETURNING id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at;
+RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name;
 
 -- name: InsertConversationMember :exec
 INSERT OR IGNORE INTO conversation_members (conversation_id, peer_id, created_at)
 VALUES (?, ?, ?);
 
 -- name: GetConversationByID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+SELECT id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 FROM conversations
 WHERE id = ?;
 
 -- name: GetConversationByPublicID :one
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+SELECT id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 FROM conversations
 WHERE public_id = ?;
 
 -- name: GetDMConversationByPeerID :one
-SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.name, c.own_role, c.base_snapshot, c.base_snapshot_hash, c.left_at
+SELECT c.id, c.public_id, c.kind, c.created_at, c.updated_at, c.own_role, c.base_snapshot_ciphertext, c.base_snapshot_nonce, c.base_snapshot_hash, c.left_at, c.encrypted_name
 FROM conversations c
 JOIN conversation_members cm ON cm.conversation_id = c.id
 WHERE c.kind = 'dm' AND cm.peer_id = ?
 LIMIT 1;
 
 -- name: ListConversations :many
-SELECT id, public_id, kind, created_at, updated_at, name, own_role, base_snapshot, base_snapshot_hash, left_at
+SELECT id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 FROM conversations
 ORDER BY updated_at DESC, id DESC;
 
@@ -34,7 +34,7 @@ SELECT
     c.id,
     c.public_id,
     c.kind,
-    c.name,
+    c.encrypted_name,
     c.own_role,
     c.left_at,
     CAST(CASE
@@ -47,28 +47,57 @@ SELECT
     c.updated_at,
     CAST(COALESCE(lm.created_at, c.updated_at, c.created_at) AS INTEGER) AS latest_activity_at,
     p.public_id AS peer_public_id,
-    p.display_name AS peer_display_name,
-    p.base_url AS peer_base_url,
+    p.display_name_ciphertext AS peer_display_name_ciphertext,
+    p.display_name_nonce AS peer_display_name_nonce,
+    p.base_url_ciphertext AS peer_base_url_ciphertext,
+    p.base_url_nonce AS peer_base_url_nonce,
+    p.base_url_blind_index AS peer_base_url_blind_index,
+    p.encrypted_nickname AS peer_encrypted_nickname,
     p.created_at AS peer_created_at,
     CAST(COALESCE((
         SELECT pk.key_id
         FROM peer_keys pk
         WHERE pk.peer_id = p.id
-        ORDER BY pk.id DESC
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
         LIMIT 1
     ), '') AS TEXT) AS peer_key_id,
+    CAST(COALESCE((
+        SELECT pk.public_key
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), x'') AS BLOB) AS peer_public_key,
+    CAST(COALESCE((
+        SELECT pk.suite_id
+        FROM peer_keys pk
+        WHERE pk.peer_id = p.id
+        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
+        LIMIT 1
+    ), '') AS TEXT) AS peer_suite_id,
+    p.id AS peer_id,
     lm.public_id AS last_message_public_id,
     lm.direction AS last_message_direction,
-    lm.content_type AS last_message_content_type,
-    lm.body AS last_message_body,
+    lm.cipher_suite AS last_message_cipher_suite,
+    lm.sender_key_id AS last_message_sender_key_id,
+    lm.transit_header AS last_message_transit_header,
+    lm.transit_nonce AS last_message_transit_nonce,
+    lm.transit_ciphertext AS last_message_transit_ciphertext,
+    lm.vault_nonce AS last_message_vault_nonce,
+    lm.vault_ciphertext AS last_message_vault_ciphertext,
+    lm.signed_envelope_ciphertext AS last_message_signed_envelope_ciphertext,
+    lm.signed_envelope_nonce AS last_message_signed_envelope_nonce,
     lm.status AS last_message_status,
     lm.error_message AS last_message_error_message,
     lm.created_at AS last_message_created_at,
     CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
     CAST(COALESCE(lm.system_event_json, '') AS TEXT) AS last_message_system_event_json,
     CAST(COALESCE(lsp.public_id, '') AS TEXT) AS last_message_sender_peer_public_id,
-    CAST(COALESCE(lsp.display_name, '') AS TEXT) AS last_message_sender_display_name,
-    CAST(COALESCE(lsp.base_url, '') AS TEXT) AS last_message_sender_base_url,
+    lsp.display_name_ciphertext AS last_message_sender_display_name_ciphertext,
+    lsp.display_name_nonce AS last_message_sender_display_name_nonce,
+    lsp.base_url_ciphertext AS last_message_sender_base_url_ciphertext,
+    lsp.base_url_nonce AS last_message_sender_base_url_nonce,
+    lsp.base_url_blind_index AS last_message_sender_base_url_blind_index,
     CAST(CASE
         WHEN lm.id IS NOT NULL AND lm.direction = 'outgoing' THEN
             (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = lm.id AND md.status = 'sent')
@@ -136,15 +165,22 @@ INSERT INTO messages (
     conversation_id,
     sender_peer_id,
     direction,
-    content_type,
-    body,
+    cipher_suite,
+    sender_key_id,
+    transit_header,
+    transit_nonce,
+    transit_ciphertext,
+    vault_nonce,
+    vault_ciphertext,
+    signed_envelope_ciphertext,
+    signed_envelope_nonce,
     status,
     error_message,
     created_at,
     updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
 
 -- name: InsertSystemMessage :one
 INSERT INTO messages (
@@ -152,8 +188,6 @@ INSERT INTO messages (
     conversation_id,
     sender_peer_id,
     direction,
-    content_type,
-    body,
     status,
     error_message,
     created_at,
@@ -161,16 +195,16 @@ INSERT INTO messages (
     is_system,
     system_event_json
 )
-VALUES (?, ?, NULL, 'incoming', 'text/plain', ?, 'received', '', ?, ?, 1, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
+VALUES (?, ?, NULL, 'incoming', 'received', '', ?, ?, 1, ?)
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
 
 -- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE id = ?;
 
 -- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing';
 
@@ -180,12 +214,12 @@ FROM messages
 WHERE public_id = ?;
 
 -- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?;
 
 -- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -198,8 +232,15 @@ SELECT
     m.conversation_id,
     m.sender_peer_id,
     m.direction,
-    m.content_type,
-    m.body,
+    m.cipher_suite,
+    m.sender_key_id,
+    m.transit_header,
+    m.transit_nonce,
+    m.transit_ciphertext,
+    m.vault_nonce,
+    m.vault_ciphertext,
+    m.signed_envelope_ciphertext,
+    m.signed_envelope_nonce,
     m.status,
     m.error_message,
     m.created_at,
@@ -207,8 +248,11 @@ SELECT
     m.is_system,
     m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
-    CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
-    CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
+    sp.display_name_ciphertext AS sender_display_name_ciphertext,
+    sp.display_name_nonce AS sender_display_name_nonce,
+    sp.base_url_ciphertext AS sender_base_url_ciphertext,
+    sp.base_url_nonce AS sender_base_url_nonce,
+    sp.base_url_blind_index AS sender_base_url_blind_index,
     CAST(CASE
         WHEN m.direction = 'outgoing' THEN
             (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'sent')
@@ -237,8 +281,15 @@ SELECT
     m.conversation_id,
     m.sender_peer_id,
     m.direction,
-    m.content_type,
-    m.body,
+    m.cipher_suite,
+    m.sender_key_id,
+    m.transit_header,
+    m.transit_nonce,
+    m.transit_ciphertext,
+    m.vault_nonce,
+    m.vault_ciphertext,
+    m.signed_envelope_ciphertext,
+    m.signed_envelope_nonce,
     m.status,
     m.error_message,
     m.created_at,
@@ -246,8 +297,11 @@ SELECT
     m.is_system,
     m.system_event_json,
     CAST(COALESCE(sp.public_id, '') AS TEXT) AS sender_peer_public_id,
-    CAST(COALESCE(sp.display_name, '') AS TEXT) AS sender_display_name,
-    CAST(COALESCE(sp.base_url, '') AS TEXT) AS sender_base_url,
+    sp.display_name_ciphertext AS sender_display_name_ciphertext,
+    sp.display_name_nonce AS sender_display_name_nonce,
+    sp.base_url_ciphertext AS sender_base_url_ciphertext,
+    sp.base_url_nonce AS sender_base_url_nonce,
+    sp.base_url_blind_index AS sender_base_url_blind_index,
     CAST(CASE
         WHEN m.direction = 'outgoing' THEN
             (SELECT COUNT(*) FROM message_deliveries md WHERE md.message_id = m.id AND md.status = 'sent')
@@ -270,7 +324,7 @@ ORDER BY m.id DESC
 LIMIT ?;
 
 -- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -280,10 +334,10 @@ LIMIT 1;
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ?
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
 
 -- name: UpdatePendingMessageStatus :one
 UPDATE messages
 SET status = ?, error_message = ?, updated_at = ?
 WHERE id = ? AND status = 'pending'
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, content_type, body, status, error_message, created_at, updated_at, is_system, system_event_json;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;

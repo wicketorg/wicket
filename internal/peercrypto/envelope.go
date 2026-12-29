@@ -52,14 +52,23 @@ func WithClock(now func() time.Time) EnvelopeOption {
 	}
 }
 
+// WithSenderBaseURL sets an unauthenticated sender_base_url routing hint on
+// outgoing request envelopes for offline key-rotation catch-up.
+func WithSenderBaseURL(baseURL string) EnvelopeOption {
+	return func(c *EnvelopeCoder) {
+		c.senderBaseURL = baseURL
+	}
+}
+
 // EnvelopeCoder signs and verifies PeerService SignedEnvelope messages.
 // Signatures are carried in the Protobuf SignedEnvelope body rather than HTTP
 // headers because ML-DSA-65 signatures (~3.3 KB) exceed reverse proxy header
 // size limits and would be dropped in transit.
 type EnvelopeCoder struct {
-	registry     *Registry
-	replayWindow time.Duration
-	now          func() time.Time
+	registry      *Registry
+	replayWindow  time.Duration
+	now           func() time.Time
+	senderBaseURL string
 }
 
 func NewEnvelopeCoder(opts ...EnvelopeOption) *EnvelopeCoder {
@@ -113,6 +122,10 @@ func (c *EnvelopeCoder) SignEnvelope(
 		return nil, err
 	}
 
+	var senderHint string
+	if direction == DirectionRequest {
+		senderHint = c.senderBaseURL
+	}
 	return &wicketv1.SignedEnvelope{
 		SuiteId:       suiteID,
 		KeyId:         keyID,
@@ -121,6 +134,7 @@ func (c *EnvelopeCoder) SignEnvelope(
 		Signature:     sig,
 		Audience:      audience,
 		RequestHash:   slices.Clone(requestHash),
+		SenderBaseUrl: senderHint,
 	}, nil
 }
 

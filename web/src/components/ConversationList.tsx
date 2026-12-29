@@ -1,13 +1,25 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, NavLink } from "react-router";
 import {
+  type Contact,
   type Conversation,
   MessageDirection,
   MessageStatus,
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
+import { useE2EE } from "../lib/e2ee/context";
+import {
+  useDecryptedContactNames,
+  useDecryptedGroupNames,
+  useDecryptedMessages,
+} from "../lib/e2ee/hooks";
+import {
+  DECRYPTING_PREVIEW,
+  ENCRYPTED_PREVIEW_LOCKED,
+  UNDECRYPTABLE_TEXT,
+} from "../lib/e2ee/manager";
 import { formatConnectError, formatTimestamp } from "../lib/errors";
-import { formatSystemEvent } from "../lib/identity";
+import { extractVerifiedHost, formatSystemEvent } from "../lib/identity";
 import { formatMessageStatus } from "../lib/messages";
 import { Avatar } from "./Avatar";
 import { PendingRequestsSection } from "./PendingRequestsSection";
@@ -28,25 +40,41 @@ function statusBadgeClass(status: MessageStatus, hasFailed = false): string {
 
 function formatConversationPreview(
   conv: Conversation,
-  resolvePeerName: (peerId: string) => string,
+  resolvePeerName: (peerId: string, convPeer?: Conversation["peer"]) => string,
+  decryptedBody: string | undefined,
+  unlocked: boolean,
+  isUndecryptable: boolean,
 ): string | null {
   const lastMsg = conv.lastMessage;
   if (!lastMsg) {
     return null;
   }
   if (lastMsg.systemEvent) {
-    return formatSystemEvent(lastMsg.systemEvent, resolvePeerName);
+    return formatSystemEvent(lastMsg.systemEvent, (peerId) =>
+      resolvePeerName(peerId, conv.peer),
+    );
   }
+  const body =
+    decryptedBody ??
+    (!unlocked
+      ? ENCRYPTED_PREVIEW_LOCKED
+      : isUndecryptable
+        ? UNDECRYPTABLE_TEXT
+        : DECRYPTING_PREVIEW);
   if (conv.kind !== "group" || lastMsg.isSystem) {
-    return lastMsg.body;
+    return body;
   }
   if (lastMsg.direction === MessageDirection.OUTGOING) {
-    return `You: ${lastMsg.body}`;
+    return `You: ${body}`;
   }
-  if (lastMsg.senderDisplayName) {
-    return `${lastMsg.senderDisplayName}: ${lastMsg.body}`;
+  const senderName =
+    (lastMsg.senderPeerId
+      ? resolvePeerName(lastMsg.senderPeerId, conv.peer)
+      : "") || lastMsg.senderDisplayName;
+  if (senderName) {
+    return `${senderName}: ${body}`;
   }
-  return lastMsg.body;
+  return body;
 }
 
 export interface ConversationListProps {
@@ -55,6 +83,7 @@ export interface ConversationListProps {
 
 export function ConversationList({ className }: ConversationListProps) {
   const { client } = useWicketClients();
+  const e2ee = useE2EE();
 
   const conversationsQuery = useQuery({
     queryKey: queryKeys.conversations,
@@ -66,15 +95,36 @@ export function ConversationList({ className }: ConversationListProps) {
     queryFn: () => client.listContacts({}),
   });
 
-  const contactNameById = new Map<string, string>();
-  for (const contact of contactsQuery.data?.contacts ?? []) {
-    if (contact.id && contact.displayName) {
-      contactNameById.set(contact.id, contact.displayName);
+  const conversations = conversationsQuery.data?.conversations ?? [];
+  const contacts = contactsQuery.data?.contacts ?? [];
+  const decryptedGroupNames = useDecryptedGroupNames(conversations);
+  const decryptedContactNames = useDecryptedContactNames(contacts);
+  const lastMessages = conversations
+    .map((c) => c.lastMessage)
+    .filter((m): m is NonNullable<typeof m> => Boolean(m));
+  const decryptedLastMessages = useDecryptedMessages(lastMessages);
+
+  const contactById = new Map<string, Contact>();
+  for (const contact of contacts) {
+    if (contact.id) {
+      contactById.set(contact.id, contact);
     }
   }
-  const resolvePeerName = (peerId: string) => contactNameById.get(peerId) ?? "";
-
-  const conversations = conversationsQuery.data?.conversations ?? [];
+  const resolvePeerName = (
+    peerId: string,
+    convPeer?: Conversation["peer"],
+  ): string => {
+    const contact = contactById.get(peerId);
+    const matchingPeer = convPeer?.id === peerId ? convPeer : undefined;
+    const name =
+      decryptedContactNames.get(peerId)?.trim() ||
+      contact?.displayName.trim() ||
+      matchingPeer?.displayName.trim();
+    if (name) {
+      return name;
+    }
+    return extractVerifiedHost(contact?.baseUrl || matchingPeer?.baseUrl || "");
+  };
 
   return (
     <div className={className}>
@@ -124,10 +174,25 @@ export function ConversationList({ className }: ConversationListProps) {
           {conversations.map((conv) => {
             const isGroup = conv.kind === "group";
             const title = isGroup
-              ? conv.name || "Untitled group"
-              : conv.peer?.displayName || "Unknown contact";
+              ? decryptedGroupNames.get(conv.id) || "Untitled group"
+              : (conv.peer?.id
+                  ? decryptedContactNames.get(conv.peer.id)
+                  : undefined) ||
+                conv.peer?.displayName ||
+                "Unknown contact";
             const lastMsg = conv.lastMessage;
-            const preview = formatConversationPreview(conv, resolvePeerName);
+            const preview = formatConversationPreview(
+              conv,
+              resolvePeerName,
+              lastMsg ? decryptedLastMessages.get(lastMsg.id) : undefined,
+              e2ee.status === "unlocked",
+              lastMsg
+                ? e2ee.manager.isMessageUndecryptable(
+                    lastMsg.conversationId,
+                    lastMsg.id,
+                  )
+                : false,
+            );
             const hasGroupFailure =
               isGroup &&
               lastMsg?.direction === MessageDirection.OUTGOING &&

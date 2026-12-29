@@ -1,6 +1,7 @@
 package group_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
@@ -8,7 +9,7 @@ import (
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/internal/group"
-	"github.com/wicketorg/wicket/internal/store/sqlcgen"
+	"github.com/wicketorg/wicket/internal/peercrypto"
 )
 
 func mustMarshalProof(t *testing.T, proof *wicketv1.GroupInviteProof) []byte {
@@ -20,10 +21,39 @@ func mustMarshalProof(t *testing.T, proof *wicketv1.GroupInviteProof) []byte {
 	return b
 }
 
+func testEncName(label string) []byte {
+	out := make([]byte, 40)
+	out[3] = 1
+	copy(out[4:], label)
+	return out
+}
+
+func testMetaKey() *wicketv1.EncryptedPayload {
+	return &wicketv1.EncryptedPayload{
+		CipherSuite: "sk-dist-v1",
+		Header:      []byte{1, 2, 3, 4},
+		Nonce:       make([]byte, 12),
+		Ciphertext:  make([]byte, 272),
+	}
+}
+
+func testGroupMsgPayload(label string) *wicketv1.EncryptedPayload {
+	minLen := max(len(label), 1)
+	paddedLen := ((minLen + 255) / 256) * 256
+	ct := make([]byte, paddedLen+16)
+	copy(ct, label)
+	return &wicketv1.EncryptedPayload{
+		CipherSuite: peercrypto.CipherSuiteSenderKey,
+		Header:      make([]byte, peercrypto.SenderKeyHeaderBytes),
+		Nonce:       make([]byte, 12),
+		Ciphertext:  ct,
+	}
+}
+
 func baseSnap(groupID, name string, roster []*wicketv1.GroupMemberRef, included, consumed []string) *wicketv1.GroupSnapshot {
 	return &wicketv1.GroupSnapshot{
 		GroupId:           groupID,
-		GroupName:         name,
+		EncryptedName:     testEncName(name),
 		SnapshotAtUnixMs:  1000,
 		SuiteId:           "mldsa65-ed25519-v1",
 		SignerKeyId:       "alice-key",
@@ -52,13 +82,13 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 	// Deliberately provide events out of timestamp order, including an event with
 	// a timestamp earlier than snapshot_at_unix_ms (must be skipped) and
 	// a duplicate of ev-already-in-snap that must be skipped.
-	evs := []sqlcgen.GroupEvent{
+	evs := []group.GroupEvent{
 		{
 			EventID:         "ev-rename-late",
 			GroupID:         "grp-1",
 			EventType:       group.EventGroupRenamed,
 			ActorKeyID:      "alice-key",
-			GroupName:       "Final Name",
+			EncryptedName:   testEncName("Final Name"),
 			TimestampUnixMs: 2000,
 		},
 		{
@@ -66,7 +96,7 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 			GroupID:         "grp-1",
 			EventType:       group.EventGroupRenamed,
 			ActorKeyID:      "alice-key",
-			GroupName:       "Should Be Skipped",
+			EncryptedName:   testEncName("Should Be Skipped"),
 			TimestampUnixMs: 9999,
 		},
 		{
@@ -74,7 +104,7 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 			GroupID:         "grp-1",
 			EventType:       group.EventGroupRenamed,
 			ActorKeyID:      "alice-key",
-			GroupName:       "Pre-Snapshot Name",
+			EncryptedName:   testEncName("Pre-Snapshot Name"),
 			TimestampUnixMs: 500, // earlier than snapshot_at_unix_ms=1000
 		},
 		{
@@ -98,8 +128,8 @@ func TestFoldOutOfOrderClockSkewAndIncludedEvents(t *testing.T) {
 	if got.AppliedEvents["ev-rename-before-snap"] {
 		t.Fatal("event before snapshot_at_unix_ms must not be applied")
 	}
-	if got.Name != "Final Name" {
-		t.Fatalf("Name = %q, want %q", got.Name, "Final Name")
+	if !bytes.Equal(got.EncryptedName, testEncName("Final Name")) {
+		t.Fatalf("EncryptedName = %x, want %x", got.EncryptedName, testEncName("Final Name"))
 	}
 	if len(got.Roster) != 2 {
 		t.Fatalf("len(Roster) = %d, want 2", len(got.Roster))
@@ -134,10 +164,10 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 		IssuedAtUnixMs: 1600,
 	})
 
-	evs := make([]sqlcgen.GroupEvent, 0, 7)
+	evs := make([]group.GroupEvent, 0, 7)
 	evs = append(evs,
 		// Last admin cannot step down.
-		sqlcgen.GroupEvent{
+		group.GroupEvent{
 			EventID:         "ev-1",
 			GroupID:         "grp-1",
 			EventType:       group.EventAdminSteppedDown,
@@ -145,7 +175,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 			TimestampUnixMs: 1100,
 		},
 		// Promote Bob -> now 2 admins.
-		sqlcgen.GroupEvent{
+		group.GroupEvent{
 			EventID:         "ev-2",
 			GroupID:         "grp-1",
 			EventType:       group.EventMemberPromoted,
@@ -154,7 +184,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 			TimestampUnixMs: 1200,
 		},
 		// Alice tries to remove admin Bob -> must be ignored!
-		sqlcgen.GroupEvent{
+		group.GroupEvent{
 			EventID:         "ev-3",
 			GroupID:         "grp-1",
 			EventType:       group.EventMemberRemoved,
@@ -163,7 +193,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 			TimestampUnixMs: 1300,
 		},
 		// Bob steps down (allowed because Alice is still admin).
-		sqlcgen.GroupEvent{
+		group.GroupEvent{
 			EventID:         "ev-4",
 			GroupID:         "grp-1",
 			EventType:       group.EventAdminSteppedDown,
@@ -171,7 +201,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 			TimestampUnixMs: 1400,
 		},
 		// Alice removes non-admin Bob -> Bob is removed and his left_at is set.
-		sqlcgen.GroupEvent{
+		group.GroupEvent{
 			EventID:         "ev-5",
 			GroupID:         "grp-1",
 			EventType:       group.EventMemberRemoved,
@@ -180,7 +210,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 			TimestampUnixMs: 1500,
 		},
 		// Bob tries to replay consumed invite_id "inv-old" -> must be rejected!
-		sqlcgen.GroupEvent{
+		group.GroupEvent{
 			EventID:         "ev-6",
 			GroupID:         "grp-1",
 			EventType:       group.EventMemberJoined,
@@ -206,7 +236,7 @@ func TestFoldAdminNonRemovalStepDownAndSelfRemovalRejoin(t *testing.T) {
 	}
 
 	// Now add Bob rejoining with fresh invite_id -> Bob is back as member, LeftAtUnixMs == 0.
-	evs = append(evs, sqlcgen.GroupEvent{
+	evs = append(evs, group.GroupEvent{
 		EventID:         "ev-7",
 		GroupID:         "grp-1",
 		EventType:       group.EventMemberJoined,
@@ -235,7 +265,7 @@ func TestFoldLastAdminLeaveSuccessorHandoffAndLeaveWinsOverRoleEdit(t *testing.T
 		{BaseUrl: "https://charlie.example.com", DisplayName: "Charlie", KeyId: "charlie-key", Role: group.RoleMember},
 	}, nil, nil)
 
-	evs := []sqlcgen.GroupEvent{
+	evs := []group.GroupEvent{
 		// Charlie leaves concurrently with a role promotion targeting Charlie.
 		{
 			EventID:         "ev-2",
@@ -305,7 +335,7 @@ func TestFold50MemberCap(t *testing.T) {
 		InviteeBaseUrl: "https://m51.example.com",
 		InviteeKeyId:   "key-51",
 	})
-	got, err := group.Fold(snap, []sqlcgen.GroupEvent{
+	got, err := group.Fold(snap, []group.GroupEvent{
 		{
 			EventID:         "ev-51",
 			GroupID:         "grp-cap",
@@ -347,7 +377,7 @@ func TestFoldOwnerAdminMemberHierarchyDemoteAndInviteRevoked(t *testing.T) {
 		InviteeKeyId:   "new-key",
 	})
 
-	evs := []sqlcgen.GroupEvent{
+	evs := []group.GroupEvent{
 		// Admin cannot remove owner.
 		{EventID: "ev-1", GroupID: "grp-hier", EventType: group.EventMemberRemoved, ActorKeyID: "admin1-key", TargetKeyID: "owner-key", TimestampUnixMs: 1001},
 		// Admin cannot remove another admin.
@@ -393,5 +423,39 @@ func TestFoldOwnerAdminMemberHierarchyDemoteAndInviteRevoked(t *testing.T) {
 	}
 	if _, exists := got.Roster["new-key"]; exists {
 		t.Fatal("new-key should not have joined with revoked invite")
+	}
+}
+
+func TestFoldGroupRenamedEncryptedIdempotency(t *testing.T) {
+	t.Parallel()
+
+	encName := []byte{0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}
+	snap := &wicketv1.GroupSnapshot{
+		GroupId:          "grp-enc-rename",
+		EncryptedName:    encName,
+		SnapshotAtUnixMs: 1000,
+		Roster: []*wicketv1.GroupMemberRef{
+			{KeyId: "owner-key", Role: group.RoleOwner},
+		},
+	}
+	evs := []group.GroupEvent{
+		{
+			EventID:         "ev-dup-enc-rename",
+			GroupID:         "grp-enc-rename",
+			EventType:       group.EventGroupRenamed,
+			ActorKeyID:      "owner-key",
+			EncryptedName:   encName,
+			TimestampUnixMs: 1001,
+		},
+	}
+	got, err := group.Fold(snap, evs, "owner-key", 0)
+	if err != nil {
+		t.Fatalf("Fold: %v", err)
+	}
+	if got.AppliedEvents["ev-dup-enc-rename"] {
+		t.Fatal("expected duplicate encrypted GROUP_RENAMED to be a no-op")
+	}
+	if !bytes.Equal(got.EncryptedName, encName) {
+		t.Fatalf("EncryptedName = %x, want %x", got.EncryptedName, encName)
 	}
 }

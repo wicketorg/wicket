@@ -1,9 +1,13 @@
 package peertransport
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -53,7 +57,7 @@ func newTestIdentity(t *testing.T) testIdentity {
 
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -72,9 +76,13 @@ func signDeliverMessage(t *testing.T, coder *peercrypto.EnvelopeCoder, id testId
 		aud,
 		nil,
 		&wicketv1.DeliverMessageRequest{
-			MessageId:   uuid.NewV7().String(),
-			ContentType: "text/plain",
-			Body:        body,
+			MessageId: uuid.NewV7().String(),
+			Payload: &wicketv1.EncryptedPayload{
+				CipherSuite: peercrypto.CipherSuitePQXDHDR,
+				Header:      []byte{1, 2, 3},
+				Nonce:       make([]byte, peercrypto.AEADNonceSize),
+				Ciphertext:  []byte(body),
+			},
 		},
 	)
 	if err != nil {
@@ -85,13 +93,24 @@ func signDeliverMessage(t *testing.T, coder *peercrypto.EnvelopeCoder, id testId
 
 func seedPeer(t *testing.T, st *store.Store, id testIdentity, baseURL string, isContact, isBlocked bool, nowMs int64) sqlcgen.Peer {
 	t.Helper()
+	urlCT, urlNonce, urlIdx, err := st.EncryptPeerBaseURL(baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	nameCT, nameNonce, err := st.EncryptPeerDisplayName(urlIdx, "Peer")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	var peerRow sqlcgen.Peer
-	err := st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+	err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		var pErr error
 		peerRow, pErr = q.InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
 			PublicID:                uuid.NewV7().String(),
-			BaseUrl:                 baseURL,
-			DisplayName:             "Peer",
+			BaseUrlCiphertext:       urlCT,
+			BaseUrlNonce:            urlNonce,
+			BaseUrlBlindIndex:       urlIdx,
+			DisplayNameCiphertext:   nameCT,
+			DisplayNameNonce:        nameNonce,
 			SupportedSuites:         id.suiteID,
 			DisplayNameSelfAsserted: 0,
 			CreatedAt:               nowMs,
@@ -137,7 +156,6 @@ func seedPendingPeer(t *testing.T, st *store.Store, id testIdentity, baseURL str
 	err := st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		conv, cErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:  uuid.NewV7().String(),
-			Name:      "Group",
 			OwnRole:   "member",
 			CreatedAt: nowMs,
 			UpdatedAt: nowMs,
@@ -145,13 +163,24 @@ func seedPendingPeer(t *testing.T, st *store.Store, id testIdentity, baseURL str
 		if cErr != nil {
 			return cErr
 		}
+		urlCT, urlNonce, urlIdx, encErr := st.EncryptPendingPeerBaseURL(conv.ID, id.keyID, baseURL)
+		if encErr != nil {
+			return encErr
+		}
+		nameCT, nameNonce, encErr := st.EncryptPendingPeerDisplayName(conv.ID, id.keyID, "Pending")
+		if encErr != nil {
+			return encErr
+		}
 		_, pErr := q.UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-			ConversationID: conv.ID,
-			ExpectedKeyID:  id.keyID,
-			BaseUrl:        baseURL,
-			DisplayName:    "Pending",
-			NextAttemptAt:  nowMs,
-			CreatedAt:      nowMs,
+			ConversationID:        conv.ID,
+			ExpectedKeyID:         id.keyID,
+			BaseUrlCiphertext:     urlCT,
+			BaseUrlNonce:          urlNonce,
+			BaseUrlBlindIndex:     urlIdx,
+			DisplayNameCiphertext: nameCT,
+			DisplayNameNonce:      nameNonce,
+			NextAttemptAt:         nowMs,
+			CreatedAt:             nowMs,
 		})
 		return pErr
 	})
@@ -371,7 +400,8 @@ func TestAuthenticatorConcurrentPendingPromotionsDeduplicate(t *testing.T) {
 			Promoter: stubPromoter{fn: func(_ context.Context, keyID string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
 				calls.Add(1)
 				<-release
-				return sqlcgen.Peer{ID: 42, BaseUrl: "https://pending.example.com", IsContact: 0, IsBlocked: 0},
+				urlCT, urlNonce, urlIdx, _ := st.EncryptPeerBaseURL("https://pending.example.com")
+				return sqlcgen.Peer{ID: 42, BaseUrlCiphertext: urlCT, BaseUrlNonce: urlNonce, BaseUrlBlindIndex: urlIdx, IsContact: 0, IsBlocked: 0},
 					sqlcgen.PeerKey{KeyID: keyID, SuiteID: id.suiteID, PublicKey: id.pub},
 					nil
 			}},
@@ -439,7 +469,8 @@ func TestAuthenticatorPromotePendingPeerContextCancellation(t *testing.T) {
 				if err := ctx.Err(); err != nil {
 					fetchCtxErr.Store(err)
 				}
-				return sqlcgen.Peer{ID: 42, BaseUrl: "https://pending.example.com", IsContact: 0, IsBlocked: 0},
+				urlCT, urlNonce, urlIdx, _ := st.EncryptPeerBaseURL("https://pending.example.com")
+				return sqlcgen.Peer{ID: 42, BaseUrlCiphertext: urlCT, BaseUrlNonce: urlNonce, BaseUrlBlindIndex: urlIdx, IsContact: 0, IsBlocked: 0},
 					sqlcgen.PeerKey{KeyID: keyID, SuiteID: id.suiteID, PublicKey: id.pub},
 					nil
 			}},
@@ -580,7 +611,7 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 			OnUnknownKey: func(_ context.Context, _ *wicketv1.SignedEnvelope, out proto.Message) (*VerifiedPeer, error) {
 				calls.Add(1)
 				if req, ok := out.(*wicketv1.DeliverMessageRequest); ok {
-					req.Body = "bootstrapped-body"
+					req.MessageId = "bootstrapped-id"
 				}
 				return &VerifiedPeer{
 					KeyID:        id.keyID,
@@ -596,8 +627,8 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 	if vErr != nil {
 		t.Fatalf("Verify with Bootstrapped=true failed: %v", vErr)
 	}
-	if !got.Bootstrapped || dst.GetBody() != "bootstrapped-body" || calls.Load() != 1 {
-		t.Fatalf("unexpected result: peer=%+v body=%q calls=%d", got, dst.GetBody(), calls.Load())
+	if !got.Bootstrapped || dst.GetMessageId() != "bootstrapped-id" || calls.Load() != 1 {
+		t.Fatalf("unexpected result: peer=%+v message_id=%q calls=%d", got, dst.GetMessageId(), calls.Load())
 	}
 
 	// Even if OnUnknownKey leaves Bootstrapped false, Verify must force it true.
@@ -609,7 +640,7 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 		VerifyOptions{
 			OnUnknownKey: func(_ context.Context, _ *wicketv1.SignedEnvelope, out proto.Message) (*VerifiedPeer, error) {
 				if req, ok := out.(*wicketv1.DeliverMessageRequest); ok {
-					req.Body = "forced-bootstrap"
+					req.MessageId = "forced-bootstrap"
 				}
 				return &VerifiedPeer{
 					KeyID:     id.keyID,
@@ -624,8 +655,8 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 	if unsetErr != nil {
 		t.Fatalf("Verify with Bootstrapped=false from OnUnknownKey failed: %v", unsetErr)
 	}
-	if !gotUnset.Bootstrapped || dstUnset.GetBody() != "forced-bootstrap" {
-		t.Fatalf("unexpected result: peer=%+v body=%q", gotUnset, dstUnset.GetBody())
+	if !gotUnset.Bootstrapped || dstUnset.GetMessageId() != "forced-bootstrap" {
+		t.Fatalf("unexpected result: peer=%+v message_id=%q", gotUnset, dstUnset.GetMessageId())
 	}
 }
 
@@ -697,10 +728,15 @@ func TestAuthenticatorPendingPromotionErrorClassificationAndRecheck(t *testing.T
 		Coder: coder,
 		Promoter: stubPromoter{fn: func(ctx context.Context, _ string) (sqlcgen.Peer, sqlcgen.PeerKey, error) {
 			if txErr := st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+				urlCT, urlNonce, urlIdx, _ := st.EncryptPeerBaseURL("https://recheck.example.com")
+				nameCT, nameNonce, _ := st.EncryptPeerDisplayName(urlIdx, "Peer")
 				pRow, pErr := q.InsertVerifiedGroupPeer(ctx, sqlcgen.InsertVerifiedGroupPeerParams{
 					PublicID:                uuid.NewV7().String(),
-					BaseUrl:                 "https://recheck.example.com",
-					DisplayName:             "Peer",
+					BaseUrlCiphertext:       urlCT,
+					BaseUrlNonce:            urlNonce,
+					BaseUrlBlindIndex:       urlIdx,
+					DisplayNameCiphertext:   nameCT,
+					DisplayNameNonce:        nameNonce,
 					SupportedSuites:         idRecheck.suiteID,
 					DisplayNameSelfAsserted: 0,
 					CreatedAt:               now.UnixMilli(),
@@ -770,5 +806,485 @@ func TestAuthenticatorPendingPromotionErrorClassificationAndRecheck(t *testing.T
 	}
 	if _, vErr := authMismatch.Verify(t.Context(), signDeliverMessage(t, coder, idMismatch, testAudience, "hi"), wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{AllowPendingPromotion: true}, &dst); connect.CodeOf(vErr) != connect.CodeUnauthenticated {
 		t.Fatalf("peerclient mismatch code = %v, want Unauthenticated", connect.CodeOf(vErr))
+	}
+}
+
+func TestAuthenticatorSenderBaseURLHintDoesNotExhaustPreDialLimiter(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+	st := newTestStore(t)
+	reg := peercrypto.DefaultRegistry()
+	coder := peercrypto.NewEnvelopeCoder(
+		peercrypto.WithRegistry(reg),
+		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL("https://alice.example.com"),
+	)
+
+	k1 := newTestIdentity(t)
+	seedPeer(t, st, k1, "https://alice.example.com", true, false, now.UnixMilli())
+
+	var calls atomic.Int64
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var gskReq wicketv1.GetServerKeyRequest
+		body, _ := io.ReadAll(req.Body)
+		if err := proto.Unmarshal(body, &gskReq); err != nil {
+			return nil, err
+		}
+		calls.Add(1)
+		sig, err := peercrypto.SignServerKeyProof(reg, k1.suiteID, k1.priv, "https://alice.example.com", gskReq.GetNonce())
+		if err != nil {
+			return nil, err
+		}
+		respBytes, _ := proto.Marshal(&wicketv1.GetServerKeyResponse{
+			SuiteId:   k1.suiteID,
+			PublicKey: k1.pub,
+			BaseUrl:   "https://alice.example.com",
+			Signature: sig,
+		})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/proto"}},
+			Body:       io.NopCloser(bytes.NewReader(respBytes)),
+			Request:    req,
+		}, nil
+	})
+
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+	auth, err := NewAuthenticator(AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       reg,
+		PeerClient:     pc,
+		PreDialLimiter: edge.NewLimiter(6, 2),
+		IsOwnAudience:  NewAudienceMatcher(testAudience),
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Attacker floods with distinct fake keys carrying Alice's sender_base_url hint.
+	// The first call dials GetServerKey (populates posCache and mismatchCache) and
+	// returns permanent CodeUnauthenticated; subsequent calls hit the stale posCache
+	// and return retryable CodeUnavailable without dialing or consuming preDialLimiter.
+	for i := range 5 {
+		fake := newTestIdentity(t)
+		env := signDeliverMessage(t, coder, fake, testAudience, fmt.Sprintf("spoof-%d", i))
+		var dst wicketv1.DeliverMessageRequest
+		_, vErr := auth.Verify(t.Context(), env, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
+		wantCode := connect.CodeUnavailable
+		if i == 0 {
+			wantCode = connect.CodeUnauthenticated
+		}
+		if connect.CodeOf(vErr) != wantCode {
+			t.Fatalf("spoof %d code = %v, want %v (err=%v)", i, connect.CodeOf(vErr), wantCode, vErr)
+		}
+		if i > 0 && peerclient.IsPermanentPeerError(vErr) {
+			t.Fatalf("spoof %d posCache miss must be retryable, got permanent err=%v", i, vErr)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("GetServerKey calls = %d, want 1 (positive cache should absorb spoofed hints)", got)
+	}
+}
+
+func TestAuthenticatorRotationWithinPositiveCacheTTLIsRetryable(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	st := newTestStore(t)
+	reg := peercrypto.DefaultRegistry()
+	coder := peercrypto.NewEnvelopeCoder(
+		peercrypto.WithRegistry(reg),
+		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL("https://alice.example.com"),
+	)
+
+	k1 := newTestIdentity(t)
+	k2 := newTestIdentity(t)
+	seedPeer(t, st, k1, "https://alice.example.com", true, false, now.UnixMilli())
+
+	var rotated atomic.Bool
+	var calls atomic.Int64
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var gskReq wicketv1.GetServerKeyRequest
+		body, _ := io.ReadAll(req.Body)
+		if err := proto.Unmarshal(body, &gskReq); err != nil {
+			return nil, err
+		}
+		calls.Add(1)
+		active := k1
+		var chain []*wicketv1.KeyRotationStatement
+		if rotated.Load() {
+			active = k2
+			stmt, stmtErr := peercrypto.SignKeyRotationStatement(reg, k1.suiteID, k1.keyID, k1.priv, k2.pub, k2.priv, nowFn().UnixMilli())
+			if stmtErr != nil {
+				return nil, stmtErr
+			}
+			chain = []*wicketv1.KeyRotationStatement{stmt}
+		}
+		sig, err := peercrypto.SignServerKeyProof(reg, active.suiteID, active.priv, "https://alice.example.com", gskReq.GetNonce())
+		if err != nil {
+			return nil, err
+		}
+		respBytes, _ := proto.Marshal(&wicketv1.GetServerKeyResponse{
+			SuiteId:       active.suiteID,
+			PublicKey:     active.pub,
+			BaseUrl:       "https://alice.example.com",
+			Signature:     sig,
+			RotationChain: chain,
+		})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/proto"}},
+			Body:       io.NopCloser(bytes.NewReader(respBytes)),
+			Request:    req,
+		}, nil
+	})
+
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+	auth, err := NewAuthenticator(AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       reg,
+		PeerClient:     pc,
+		PreDialLimiter: edge.NewLimiter(6, 2),
+		IsOwnAudience:  NewAudienceMatcher(testAudience),
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Populate posCache with k1.
+	if _, err := pc.FetchVerifiedServerKey(t.Context(), "https://alice.example.com", k1.keyID); err != nil {
+		t.Fatalf("seed posCache: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+
+	// Alice rotates k1 -> k2 within the 30s posCache TTL.
+	rotated.Store(true)
+	advance(5 * time.Second)
+	rotEnv := signDeliverMessage(t, coder, k2, testAudience, "after-rotate")
+	var dst wicketv1.DeliverMessageRequest
+	if _, vErr := auth.Verify(t.Context(), rotEnv, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst); connect.CodeOf(vErr) != connect.CodeUnavailable || peerclient.IsPermanentPeerError(vErr) {
+		t.Fatalf("rotation within posCache TTL err = %v (code=%v), want retryable CodeUnavailable", vErr, connect.CodeOf(vErr))
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls during posCache TTL = %d, want 1", got)
+	}
+
+	// Once posCache expires, retry catches up k1 -> k2 and accepts the delivery.
+	advance(peerclient.DefaultPositiveCacheTTL)
+	vp, vErr := auth.Verify(t.Context(), rotEnv, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
+	if vErr != nil {
+		t.Fatalf("retry after posCache expiry failed: %v", vErr)
+	}
+	if vp.KeyID != k2.keyID {
+		t.Fatalf("verified key = %q, want %q", vp.KeyID, k2.keyID)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("calls after posCache expiry = %d, want 2", got)
+	}
+}
+
+func TestAuthenticatorNegativeCacheSkipsPreDialLimiter(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+	st := newTestStore(t)
+	reg := peercrypto.DefaultRegistry()
+	coder := peercrypto.NewEnvelopeCoder(
+		peercrypto.WithRegistry(reg),
+		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL("https://alice.example.com"),
+	)
+
+	k1 := newTestIdentity(t)
+	seedPeer(t, st, k1, "https://alice.example.com", true, false, now.UnixMilli())
+
+	var calls atomic.Int64
+	rt := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, errors.New("network down")
+	})
+
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+	auth, err := NewAuthenticator(AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       reg,
+		PeerClient:     pc,
+		PreDialLimiter: edge.NewLimiter(1, 1),
+		IsOwnAudience:  NewAudienceMatcher(testAudience),
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First unknown key spends the single preDialLimiter token and populates negCache.
+	var dst wicketv1.DeliverMessageRequest
+	first := signDeliverMessage(t, coder, newTestIdentity(t), testAudience, "first")
+	if _, vErr := auth.Verify(t.Context(), first, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst); connect.CodeOf(vErr) != connect.CodeUnavailable {
+		t.Fatalf("first err code = %v, want Unavailable", connect.CodeOf(vErr))
+	}
+	// Subsequent spoofed hints short-circuit on negCache before preDialLimiter (must not return ResourceExhausted).
+	for i := range 5 {
+		env := signDeliverMessage(t, coder, newTestIdentity(t), testAudience, fmt.Sprintf("neg-%d", i))
+		if _, vErr := auth.Verify(t.Context(), env, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst); connect.CodeOf(vErr) != connect.CodeUnavailable {
+			t.Fatalf("neg hint %d code = %v, want Unavailable (not ResourceExhausted)", i, connect.CodeOf(vErr))
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("GetServerKey calls = %d, want 1", got)
+	}
+}
+
+func TestAuthenticatorConcurrentRotateKeyDuringCatchup(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+	st := newTestStore(t)
+	reg := peercrypto.DefaultRegistry()
+	coder := peercrypto.NewEnvelopeCoder(
+		peercrypto.WithRegistry(reg),
+		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL("https://alice.example.com"),
+	)
+
+	k1 := newTestIdentity(t)
+	k2 := newTestIdentity(t)
+	peerRow := seedPeer(t, st, k1, "https://alice.example.com", true, false, now.UnixMilli())
+
+	stmt, err := peercrypto.SignKeyRotationStatement(reg, k1.suiteID, k1.keyID, k1.priv, k2.pub, k2.priv, now.UnixMilli())
+	if err != nil {
+		t.Fatalf("SignKeyRotationStatement: %v", err)
+	}
+	hops, err := peercrypto.VerifyRotationChain(reg, k1.suiteID, k1.pub, []*wicketv1.KeyRotationStatement{stmt}, k2.keyID)
+	if err != nil {
+		t.Fatalf("VerifyRotationChain: %v", err)
+	}
+
+	var calls atomic.Int64
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var gskReq wicketv1.GetServerKeyRequest
+		body, _ := io.ReadAll(req.Body)
+		if unmarshalErr := proto.Unmarshal(body, &gskReq); unmarshalErr != nil {
+			return nil, unmarshalErr
+		}
+		calls.Add(1)
+
+		// Simulate an inbound RotateKey committing k1 -> k2 concurrently while
+		// performRotationCatchup is waiting on GetServerKey.
+		ctx := req.Context()
+		if txErr := st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+			_, applyErr := ApplyVerifiedRotationTx(ctx, st, q, peerRow.ID, peerRow.PublicID, hops, now.UnixMilli())
+			return applyErr
+		}); txErr != nil {
+			return nil, txErr
+		}
+
+		// Return k2 with no rotation chain so catch-up can only succeed via
+		// the post-fetch lookupExistingPinnedKey re-check.
+		sig, sigErr := peercrypto.SignServerKeyProof(reg, k2.suiteID, k2.priv, "https://alice.example.com", gskReq.GetNonce())
+		if sigErr != nil {
+			return nil, sigErr
+		}
+		respBytes, _ := proto.Marshal(&wicketv1.GetServerKeyResponse{
+			SuiteId:   k2.suiteID,
+			PublicKey: k2.pub,
+			BaseUrl:   "https://alice.example.com",
+			Signature: sig,
+		})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/proto"}},
+			Body:       io.NopCloser(bytes.NewReader(respBytes)),
+			Request:    req,
+		}, nil
+	})
+
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+	auth, err := NewAuthenticator(AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       reg,
+		PeerClient:     pc,
+		PreDialLimiter: edge.NewLimiter(6, 2),
+		IsOwnAudience:  NewAudienceMatcher(testAudience),
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rotEnv := signDeliverMessage(t, coder, k2, testAudience, "concurrent-rotate")
+	var dst wicketv1.DeliverMessageRequest
+	vp, vErr := auth.Verify(t.Context(), rotEnv, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
+	if vErr != nil {
+		t.Fatalf("Verify failed despite concurrent RotateKey pinning k2: %v", vErr)
+	}
+	if vp.KeyID != k2.keyID || vp.PeerID != peerRow.ID {
+		t.Fatalf("unexpected verified peer: got peer=%d key=%q, want peer=%d key=%q", vp.PeerID, vp.KeyID, peerRow.ID, k2.keyID)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("GetServerKey calls = %d, want 1", got)
+	}
+}
+
+func TestAuthenticatorBlockedPeerHidesBlockStatusInRotationCatchup(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+	st := newTestStore(t)
+	reg := peercrypto.DefaultRegistry()
+	coder := peercrypto.NewEnvelopeCoder(
+		peercrypto.WithRegistry(reg),
+		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL("https://blocked.example.com"),
+	)
+
+	k1 := newTestIdentity(t)
+	k2 := newTestIdentity(t)
+	seedPeer(t, st, k1, "https://blocked.example.com", false, true, now.UnixMilli())
+
+	var calls atomic.Int64
+	rt := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, errors.New("unexpected outbound request")
+	})
+
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+	auth, err := NewAuthenticator(AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       reg,
+		PeerClient:     pc,
+		PreDialLimiter: edge.NewLimiter(6, 2),
+		IsOwnAudience:  NewAudienceMatcher(testAudience),
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := signDeliverMessage(t, coder, k2, testAudience, "from-blocked-rotated")
+	var dst wicketv1.DeliverMessageRequest
+	_, vErr := auth.Verify(t.Context(), env, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
+	if connect.CodeOf(vErr) != connect.CodeUnauthenticated {
+		t.Fatalf("blocked peer rotation catchup code = %v (err=%v), want Unauthenticated", connect.CodeOf(vErr), vErr)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 outbound GetServerKey calls for blocked peer, got %d", calls.Load())
+	}
+}
+
+func TestAuthenticatorRotationCatchupDoubleRotationInFlightK2(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+	st := newTestStore(t)
+	reg := peercrypto.DefaultRegistry()
+	coder := peercrypto.NewEnvelopeCoder(
+		peercrypto.WithRegistry(reg),
+		peercrypto.WithClock(nowFn),
+		peercrypto.WithSenderBaseURL("https://alice.example.com"),
+	)
+
+	k1 := newTestIdentity(t)
+	k2 := newTestIdentity(t)
+	k3 := newTestIdentity(t)
+	peerRow := seedPeer(t, st, k1, "https://alice.example.com", true, false, now.UnixMilli())
+
+	stmt12, err := peercrypto.SignKeyRotationStatement(reg, k1.suiteID, k1.keyID, k1.priv, k2.pub, k2.priv, now.UnixMilli()+1)
+	if err != nil {
+		t.Fatalf("SignKeyRotationStatement k1->k2: %v", err)
+	}
+	stmt23, err := peercrypto.SignKeyRotationStatement(reg, k2.suiteID, k2.keyID, k2.priv, k3.pub, k3.priv, now.UnixMilli()+2)
+	if err != nil {
+		t.Fatalf("SignKeyRotationStatement k2->k3: %v", err)
+	}
+
+	var calls atomic.Int64
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var gskReq wicketv1.GetServerKeyRequest
+		body, _ := io.ReadAll(req.Body)
+		if unmarshalErr := proto.Unmarshal(body, &gskReq); unmarshalErr != nil {
+			return nil, unmarshalErr
+		}
+		calls.Add(1)
+
+		// Remote server has already rotated to K3 and serves chain [K1->K2, K2->K3].
+		sig, sigErr := peercrypto.SignServerKeyProof(reg, k3.suiteID, k3.priv, "https://alice.example.com", gskReq.GetNonce())
+		if sigErr != nil {
+			return nil, sigErr
+		}
+		respBytes, _ := proto.Marshal(&wicketv1.GetServerKeyResponse{
+			SuiteId:       k3.suiteID,
+			PublicKey:     k3.pub,
+			BaseUrl:       "https://alice.example.com",
+			Signature:     sig,
+			RotationChain: []*wicketv1.KeyRotationStatement{stmt12, stmt23},
+		})
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/proto"}},
+			Body:       io.NopCloser(bytes.NewReader(respBytes)),
+			Request:    req,
+		}, nil
+	})
+
+	pc := peerclient.New(peerclient.Config{Transport: rt, Now: nowFn})
+	auth, err := NewAuthenticator(AuthenticatorConfig{
+		Store:          st,
+		Coder:          coder,
+		Registry:       reg,
+		PeerClient:     pc,
+		PreDialLimiter: edge.NewLimiter(6, 2),
+		IsOwnAudience:  NewAudienceMatcher(testAudience),
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Envelope was signed with K2 while remote has already moved on to K3.
+	envK2 := signDeliverMessage(t, coder, k2, testAudience, "in-flight-k2")
+	var dst wicketv1.DeliverMessageRequest
+	vp, vErr := auth.Verify(t.Context(), envK2, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
+	if vErr != nil {
+		t.Fatalf("Verify(K2 when remote on K3): %v", vErr)
+	}
+	if vp.KeyID != k2.keyID || vp.PeerID != peerRow.ID {
+		t.Fatalf("unexpected verified peer: got peer=%d key=%q, want peer=%d key=%q", vp.PeerID, vp.KeyID, peerRow.ID, k2.keyID)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("GetServerKey calls = %d, want 1", calls.Load())
+	}
+
+	// K2 must now be pinned in peer_keys.
+	pinnedK2, lookupErr := st.Reader().GetPeerWithKeyByKeyID(t.Context(), k2.keyID)
+	if lookupErr != nil {
+		t.Fatalf("expected K2 to be pinned in peer_keys: %v", lookupErr)
+	}
+	if pinnedK2.PeerID != peerRow.ID {
+		t.Fatalf("pinned K2 peer_id = %d, want %d", pinnedK2.PeerID, peerRow.ID)
 	}
 }

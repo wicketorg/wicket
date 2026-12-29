@@ -12,6 +12,70 @@ service PeerService {
   rpc DeliverGroupMessage(SignedEnvelope) returns (SignedEnvelope);
   rpc RequestDirectMessage(SignedEnvelope) returns (SignedEnvelope);
   rpc RespondDirectMessage(SignedEnvelope) returns (SignedEnvelope);
+  rpc RotateKey(SignedEnvelope) returns (SignedEnvelope);
+  rpc FetchPreKeyBundle(SignedEnvelope) returns (SignedEnvelope);
+  rpc DeliverSenderKeyDistribution(SignedEnvelope) returns (SignedEnvelope);
+}
+
+message EncryptedPayload {
+  string cipher_suite = 1; // "pqxdh-dr-v1" | "sender-key-v1" | "sk-dist-v1"
+  bytes header = 2;
+  bytes nonce = 3;
+  bytes ciphertext = 4;
+}
+
+message OwnerE2EEBinding {
+  bytes identity_x25519_pub = 1;
+  bytes identity_mlkem768_pub = 2;
+  bytes identity_ed25519_pub = 3;
+  string signing_key_id = 4;
+  bytes server_signature = 5;
+}
+
+message PreKeyBundle {
+  OwnerE2EEBinding identity_binding = 1;
+  bytes signed_prekey_x25519_pub = 2;
+  bytes signed_prekey_mlkem768_pub = 3;
+  bytes signed_prekey_sig = 4;
+  uint32 onetime_prekey_id = 5;
+  bytes onetime_prekey_x25519_pub = 6;
+  bytes onetime_prekey_mlkem768_pub = 7;
+  bytes onetime_prekey_sig = 8;
+}
+
+message FetchPreKeyBundleRequest {}
+
+message FetchPreKeyBundleResponse {
+  PreKeyBundle bundle = 1;
+}
+
+message DeliverSenderKeyDistributionRequest {
+  string group_id = 1;
+  string distribution_id = 2;
+  EncryptedPayload payload = 3;
+  int64 sent_at_unix_ms = 4;
+}
+
+message DeliverSenderKeyDistributionResponse {
+  int64 accepted_at_unix_ms = 1;
+}
+
+message KeyRotationStatement {
+  string suite_id = 1;
+  string old_key_id = 2;
+  bytes new_public_key = 3;
+  int64 rotated_at_unix_ms = 4;
+  bytes old_signature = 5;
+  bytes new_signature = 6;
+}
+
+message RotateKeyRequest {
+  KeyRotationStatement statement = 1;
+  OwnerE2EEBinding re_signed_binding = 2;
+}
+
+message RotateKeyResponse {
+  int64 accepted_at_unix_ms = 1;
 }
 
 message GetServerKeyRequest {
@@ -23,6 +87,8 @@ message GetServerKeyResponse {
   bytes public_key = 2;
   string base_url = 3;
   bytes signature = 4; // over "wicket-server-key-v1\x00" || len(base_url) || base_url || nonce
+  repeated KeyRotationStatement rotation_chain = 5; // ordered oldest -> newest
+  OwnerE2EEBinding owner_e2ee_binding = 6;
 }
 
 message SignedEnvelope {
@@ -35,6 +101,8 @@ message SignedEnvelope {
   string audience = 6;
   // Responses only: SHA-256 of the request's signed bytes.
   bytes request_hash = 7;
+  // Requests only: unauthenticated routing hint for offline key-rotation catch-up.
+  string sender_base_url = 8;
 }
 
 message AcceptInviteRequest {
@@ -55,10 +123,11 @@ message AcceptInviteResponse {
 }
 
 message DeliverMessageRequest {
+  reserved 2, 3;
+  reserved "content_type", "body";
   string message_id = 1;
-  string content_type = 2;
-  string body = 3;
   int64 sent_at_unix_ms = 4;
+  EncryptedPayload payload = 5;
 }
 
 message DeliverMessageResponse {
@@ -74,8 +143,9 @@ message GroupMemberRef {
 }
 
 message GroupSnapshot {
+  reserved 2;
+  reserved "group_name";
   string group_id = 1;
-  string group_name = 2;
   int64 snapshot_at_unix_ms = 3;
   string suite_id = 4;
   string signer_key_id = 5;
@@ -85,6 +155,7 @@ message GroupSnapshot {
   bytes signature = 9; // domain-separated admin signature over canonical snapshot fields
   string prev_snapshot_hash = 10;
   string snapshot_hash = 11;
+  bytes encrypted_name = 12;
 }
 
 message GroupInviteProof {
@@ -104,6 +175,7 @@ message DeliverGroupInviteRequest {
   string inviter_base_url = 2;
   string inviter_display_name = 3;
   GroupSnapshot snapshot = 4;
+  EncryptedPayload encrypted_metadata_key = 5;
 }
 
 message DeliverGroupInviteResponse {
@@ -112,6 +184,8 @@ message DeliverGroupInviteResponse {
 }
 
 message DeliverGroupEventRequest {
+  reserved 8;
+  reserved "group_name";
   string event_id = 1; // base64url(SHA-256(canonical signed event))
   string group_id = 2;
   string event_type = 3; // MEMBER_JOINED, MEMBER_REMOVED, MEMBER_LEFT, MEMBER_PROMOTED, ADMIN_DEMOTED, ADMIN_STEPPED_DOWN, GROUP_RENAMED, INVITE_REVOKED
@@ -119,12 +193,12 @@ message DeliverGroupEventRequest {
   string target_key_id = 5;
   string target_base_url = 6;
   string target_display_name = 7;
-  string group_name = 8;
   string successor_key_id = 9;
   GroupInviteProof invite_proof = 10; // required for MEMBER_JOINED
   int64 timestamp_unix_ms = 11;
   bytes event_signature = 12;
   string invite_id = 13; // populated for INVITE_REVOKED
+  bytes encrypted_name = 14;
 }
 
 message DeliverGroupEventResponse {
@@ -133,11 +207,12 @@ message DeliverGroupEventResponse {
 }
 
 message DeliverGroupMessageRequest {
+  reserved 3, 4;
+  reserved "content_type", "body";
   string group_id = 1;
   string message_id = 2;
-  string content_type = 3;
-  string body = 4;
   int64 sent_at_unix_ms = 5;
+  EncryptedPayload payload = 6;
 }
 
 message DeliverGroupMessageResponse {

@@ -1,6 +1,7 @@
 package group_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -92,7 +92,7 @@ type testNode struct {
 	displayName   string
 	store         *store.Store
 	broker        *events.Broker
-	key           sqlcgen.ServerKey
+	key           store.ServerKey
 	peerSvc       *peer.Service
 	groupSvc      *group.Service
 	msgSvc        *messaging.Service
@@ -103,9 +103,19 @@ type testNode struct {
 
 func newTestNode(t *testing.T, router *meshRouter, baseURL, displayName string) *testNode {
 	t.Helper()
+	return newTestNodeWithWorker(t, router, baseURL, displayName, true)
+}
+
+func newSyncTestNode(t *testing.T, router *meshRouter, baseURL, displayName string) *testNode {
+	t.Helper()
+	return newTestNodeWithWorker(t, router, baseURL, displayName, false)
+}
+
+func newTestNodeWithWorker(t *testing.T, router *meshRouter, baseURL, displayName string, startWorker bool) *testNode {
+	t.Helper()
 
 	broker := events.NewBroker()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithEventBroker(broker))
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "wicket.db"), store.WithEventBroker(broker), store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
 	if err != nil {
 		t.Fatalf("store.Open(%s): %v", baseURL, err)
 	}
@@ -184,16 +194,18 @@ func newTestNode(t *testing.T, router *meshRouter, baseURL, displayName string) 
 	})
 	router.register(baseURL, h)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		co.Run(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
+	if startWorker {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			co.Run(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+	}
 
 	return &testNode{
 		baseURL:       baseURL,
@@ -215,13 +227,24 @@ func linkContacts(t *testing.T, a, b *testNode) string {
 	nowMs := time.Now().UnixMilli()
 
 	insertSide := func(dst, remote *testNode) string {
+		urlCt, urlNonce, urlIdx, err := dst.store.EncryptPeerBaseURL(remote.baseURL)
+		if err != nil {
+			t.Fatalf("EncryptPeerBaseURL(%s -> %s): %v", dst.displayName, remote.displayName, err)
+		}
+		nameCt, nameNonce, err := dst.store.EncryptPeerDisplayName(urlIdx, remote.displayName)
+		if err != nil {
+			t.Fatalf("EncryptPeerDisplayName(%s -> %s): %v", dst.displayName, remote.displayName, err)
+		}
 		p, err := dst.store.Writer().UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-			PublicID:        "contact-" + remote.displayName,
-			BaseUrl:         remote.baseURL,
-			DisplayName:     remote.displayName,
-			SupportedSuites: remote.key.SuiteID,
-			CreatedAt:       nowMs,
-			UpdatedAt:       nowMs,
+			PublicID:              "contact-" + remote.displayName,
+			BaseUrlCiphertext:     urlCt,
+			BaseUrlNonce:          urlNonce,
+			BaseUrlBlindIndex:     urlIdx,
+			DisplayNameCiphertext: nameCt,
+			DisplayNameNonce:      nameNonce,
+			SupportedSuites:       remote.key.SuiteID,
+			CreatedAt:             nowMs,
+			UpdatedAt:             nowMs,
 		})
 		if err != nil {
 			t.Fatalf("UpsertPeer(%s -> %s): %v", dst.displayName, remote.displayName, err)
@@ -243,16 +266,30 @@ func linkContacts(t *testing.T, a, b *testNode) string {
 	return aID
 }
 
-func waitFor(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+func drainNodes(t *testing.T, nodes ...*testNode) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	for {
+		dispatched := 0
+		for _, n := range nodes {
+			dispatched += n.controlOutbox.DrainDue(t.Context())
+		}
+		if dispatched == 0 {
+			return
+		}
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool, desc string) {
+	t.Helper()
+	for {
 		if cond() {
 			return
 		}
+		if t.Context().Err() != nil {
+			t.Fatalf("timed out waiting for %s: %v", desc, t.Context().Err())
+		}
 		time.Sleep(15 * time.Millisecond) //nolint:forbidigo // polling helper
 	}
-	t.Fatalf("timed out waiting for %s", desc)
 }
 
 func hasEventType(t *testing.T, st *store.Store, wantType string) bool {
@@ -289,8 +326,11 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 
 	// 1. Alice creates a group and invites Bob.
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Launch Team",
-		ContactIds: []string{aliceBobID},
+		EncryptedName: testEncName("Launch Team"),
+		ContactIds:    []string{aliceBobID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: aliceBobID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -306,7 +346,7 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	// SendMessage on a solo group with no other active members must fail with CodeFailedPrecondition.
 	if _, sendErr := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "hello group",
+		TransitPayload: testGroupMsgPayload("hello group"),
 	}); connect.CodeOf(sendErr) != connect.CodeFailedPrecondition {
 		t.Fatalf("SendMessage(solo group) code = %v, want CodeFailedPrecondition", connect.CodeOf(sendErr))
 	}
@@ -320,13 +360,13 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 		t.Fatalf("len(conversations) = %d, want 1", len(convsResp.GetConversations()))
 	}
 	gc := convsResp.GetConversations()[0]
-	if gc.GetKind() != "group" || gc.GetPeer() != nil || gc.GetName() != "Launch Team" || gc.GetOwnRole() != group.RoleOwner || gc.GetMemberCount() != 1 {
+	if gc.GetKind() != "group" || gc.GetPeer() != nil || !bytes.Equal(gc.GetEncryptedName(), testEncName("Launch Team")) || gc.GetOwnRole() != group.RoleOwner || gc.GetMemberCount() != 1 {
 		t.Fatalf("unexpected group conversation in ListConversations: %+v", gc)
 	}
 
 	// 2. Bob receives DeliverGroupInvite and accepts.
 	var bobInviteID string
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -354,7 +394,7 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}
 
 	// Alice receives Bob's MEMBER_JOINED -> 2 members.
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -364,13 +404,13 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	// 3. Alice renames group and promotes Bob; Alice steps down; Bob cannot step down as last admin.
 	if _, renErr := alice.groupSvc.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: groupID,
-		Name:           "Core Launch",
+		EncryptedName:  testEncName("Core Launch"),
 	}); renErr != nil {
 		t.Fatalf("RenameGroup: %v", renErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, lookupErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
-		return lookupErr == nil && c.Name == "Core Launch"
+		return lookupErr == nil && bytes.Equal(c.EncryptedName, testEncName("Core Launch"))
 	}, "Bob sees renamed group")
 
 	if _, promErr := alice.groupSvc.PromoteGroupMember(t.Context(), &wicketv1.PromoteGroupMemberRequest{
@@ -379,7 +419,7 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}); promErr != nil {
 		t.Fatalf("PromoteGroupMember: %v", promErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, lookupErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
 		return lookupErr == nil && c.OwnRole == group.RoleAdmin
 	}, "Bob promoted to admin")
@@ -392,7 +432,7 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}
 
 	// Admin Bob cannot remove owner Alice.
-	bobAlicePeer, err := bob.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	bobAlicePeer, err := bob.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), bob.store.PeerBaseURLBlindIndex(alice.baseURL))
 	if err != nil {
 		t.Fatalf("Bob GetPeerByBaseURL(Alice): %v", err)
 	}
@@ -409,7 +449,7 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}); stepErr != nil {
 		t.Fatalf("Bob StepDownGroupAdmin: %v", stepErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -430,21 +470,22 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}); promErr != nil {
 		t.Fatalf("PromoteGroupMember(Bob again): %v", promErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, lookupErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
 		return lookupErr == nil && c.OwnRole == group.RoleAdmin
 	}, "Bob promoted back to admin")
 
 	// 4. Bob invites Charlie (unknown to Alice!).
 	if _, invErr := bob.groupSvc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
-		ConversationId: groupID,
-		ContactId:      bobCharlieID,
+		ConversationId:       groupID,
+		ContactId:            bobCharlieID,
+		EncryptedMetadataKey: testMetaKey(),
 	}); invErr != nil {
 		t.Fatalf("Bob InviteToGroup(Charlie): %v", invErr)
 	}
 
 	var charlieInviteID string
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := charlie.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -463,8 +504,8 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	// Verify:
 	// - Charlie async-verifies Alice from group_pending_peers via GetServerKey (into peers + peer_keys).
 	// - Alice bootstraps unknown Charlie via Bob's invite_proof + GetServerKey(Charlie) -> 3 members!
-	waitFor(t, 3*time.Second, func() bool {
-		p, lookupErr := charlie.store.Reader().GetPeerByBaseURL(t.Context(), alice.baseURL)
+	waitFor(t, func() bool {
+		p, lookupErr := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
 		if lookupErr != nil || p.IsContact != 0 {
 			return false
 		}
@@ -472,21 +513,21 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 		return keysErr == nil && len(keys) == 1 && keys[0].KeyID == alice.key.KeyID
 	}, "Charlie promotes Alice from group_pending_peers to verified peer")
 
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
 		return memErr == nil && len(resp.GetMembers()) == 3
 	}, "Alice bootstraps unknown Charlie and sees 3 members")
 
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := bob.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
 		return memErr == nil && len(resp.GetMembers()) == 3
 	}, "Bob records Charlie's join and sees 3 members")
 
-	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("Alice GetPeerByBaseURL(Charlie): %v", err)
 	}
@@ -501,21 +542,22 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	}); remErr != nil {
 		t.Fatalf("Bob RemoveGroupMember(Charlie): %v", remErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, lookupErr := charlie.store.Reader().GetConversationByPublicID(t.Context(), groupID)
 		return lookupErr == nil && c.LeftAt.Valid
 	}, "Charlie sets left_at after removal")
 
 	// 6. Bob re-invites Charlie with a fresh invite_id -> Charlie re-joins cleanly!
 	reinvResp, err := bob.groupSvc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
-		ConversationId: groupID,
-		ContactId:      bobCharlieID,
+		ConversationId:       groupID,
+		ContactId:            bobCharlieID,
+		EncryptedMetadataKey: testMetaKey(),
 	})
 	if err != nil {
 		t.Fatalf("Bob re-invite Charlie: %v", err)
 	}
 	freshInviteID := reinvResp.GetInvite().GetInviteId()
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		inv, lookupErr := charlie.store.Reader().GetGroupInviteByInviteID(t.Context(), freshInviteID)
 		return lookupErr == nil && inv.Status == group.InviteStatusPending
 	}, "Charlie receives fresh re-invite")
@@ -545,7 +587,7 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 		t.Fatalf("Alice LeaveGroup(successor=Bob): %v", leaveErr)
 	}
 
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		c, lookupErr := bob.store.Reader().GetConversationByPublicID(t.Context(), groupID)
 		return lookupErr == nil && c.OwnRole == group.RoleOwner
 	}, "Bob promoted to owner via Alice's successor handoff")
@@ -554,14 +596,15 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	bobDaveID := linkContacts(t, bob, dave)
 	_ = aliceDaveID
 	daveInvResp, err := bob.groupSvc.InviteToGroup(t.Context(), &wicketv1.InviteToGroupRequest{
-		ConversationId: groupID,
-		ContactId:      bobDaveID,
+		ConversationId:       groupID,
+		ContactId:            bobDaveID,
+		EncryptedMetadataKey: testMetaKey(),
 	})
 	if err != nil {
 		t.Fatalf("Bob InviteToGroup(Dave): %v", err)
 	}
 	daveInvID := daveInvResp.GetInvite().GetInviteId()
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		inv, lookupErr := dave.store.Reader().GetGroupInviteByInviteID(t.Context(), daveInvID)
 		return lookupErr == nil && inv.Status == group.InviteStatusPending
 	}, "Dave receives invite")
@@ -594,17 +637,16 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 			m.GetSenderPeerId() != "" {
 			t.Fatalf("invalid system message shape on Alice: %+v", m)
 		}
-		aliceSysBodies = append(aliceSysBodies, m.GetBody())
+		aliceSysBodies = append(aliceSysBodies, m.GetSystemEvent().GetType())
 	}
 	for _, want := range []string{
-		"Bob joined",
-		"Bob is now an admin",
-		"Bob stepped down as admin",
-		"Charlie joined",
-		"You left",
+		group.EventMemberJoined,
+		group.EventMemberPromoted,
+		group.EventAdminSteppedDown,
+		group.EventMemberLeft,
 	} {
 		if !slices.Contains(aliceSysBodies, want) {
-			t.Fatalf("Alice system messages = %v, missing %q", aliceSysBodies, want)
+			t.Fatalf("Alice system event types = %v, missing %q", aliceSysBodies, want)
 		}
 	}
 	if !hasEventType(t, alice.store, events.TypeMessageCreated) {
@@ -620,12 +662,12 @@ func TestGroupLifecycleBootstrapRejoinAndSuccessorHandoff(t *testing.T) {
 	var charlieSysBodies []string
 	for _, m := range charlieMsgs.GetMessages() {
 		if m.GetIsSystem() {
-			charlieSysBodies = append(charlieSysBodies, m.GetBody())
+			charlieSysBodies = append(charlieSysBodies, m.GetSystemEvent().GetType())
 		}
 	}
-	for _, want := range []string{"You joined", "You were removed"} {
+	for _, want := range []string{group.EventMemberJoined, group.EventMemberRemoved} {
 		if !slices.Contains(charlieSysBodies, want) {
-			t.Fatalf("Charlie system messages = %v, missing %q", charlieSysBodies, want)
+			t.Fatalf("Charlie system event types = %v, missing %q", charlieSysBodies, want)
 		}
 	}
 }
@@ -639,8 +681,11 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 	aliceBobID := linkContacts(t, alice, bob)
 
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Alpha",
-		ContactIds: []string{aliceBobID},
+		EncryptedName: testEncName("Alpha"),
+		ContactIds:    []string{aliceBobID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: aliceBobID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -648,7 +693,7 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 	groupID := createResp.GetConversation().GetId()
 
 	var bobInvID string
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -663,7 +708,7 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Bob accept invite: %v", err)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -677,7 +722,7 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 		GroupId:         groupID,
 		EventType:       group.EventGroupRenamed,
 		ActorKeyId:      alice.key.KeyID,
-		GroupName:       "Beta",
+		EncryptedName:   testEncName("Beta"),
 		TimestampUnixMs: nowMs,
 	})
 	if err != nil {
@@ -708,7 +753,7 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 		GroupId:         groupID,
 		EventType:       group.EventGroupRenamed,
 		ActorKeyId:      bob.key.KeyID,
-		GroupName:       "Hijacked",
+		EncryptedName:   testEncName("Hijacked"),
 		TimestampUnixMs: nowMs + 100,
 	})
 	if err != nil {
@@ -743,7 +788,7 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 	}
 	renameCount := 0
 	for _, m := range bobMsgs.GetMessages() {
-		if m.GetIsSystem() && m.GetBody() == "Alice renamed the group to Beta" {
+		if m.GetIsSystem() && m.GetSystemEvent().GetType() == group.EventGroupRenamed && bytes.Equal(m.GetSystemEvent().GetEncryptedNewName(), testEncName("Beta")) {
 			renameCount++
 		}
 	}
@@ -759,7 +804,7 @@ func TestSystemMessagesDeduplicatedAndNoOpSkipped(t *testing.T) {
 		t.Fatalf("Alice ListMessages: %v", err)
 	}
 	for _, m := range aliceMsgs.GetMessages() {
-		if m.GetIsSystem() && strings.Contains(m.GetBody(), "Hijacked") {
+		if m.GetIsSystem() && bytes.Equal(m.GetSystemEvent().GetEncryptedNewName(), testEncName("Hijacked")) {
 			t.Fatalf("Alice unexpectedly inserted system message for unauthorized rename: %+v", m)
 		}
 	}
@@ -774,13 +819,24 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 
 	// Insert Alice on Bob as a verified group-only peer (is_contact = 0).
 	nowMs := time.Now().UnixMilli()
+	aliceURLCt, aliceURLNonce, aliceURLIdx, err := bob.store.EncryptPeerBaseURL(alice.baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	aliceNameCt, aliceNameNonce, err := bob.store.EncryptPeerDisplayName(aliceURLIdx, "Alice")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
 	aliceOnBob, err := bob.store.Writer().InsertVerifiedGroupPeer(t.Context(), sqlcgen.InsertVerifiedGroupPeerParams{
-		PublicID:        "group-only-alice",
-		BaseUrl:         alice.baseURL,
-		DisplayName:     "Alice",
-		SupportedSuites: alice.key.SuiteID,
-		CreatedAt:       nowMs,
-		UpdatedAt:       nowMs,
+		PublicID:              "group-only-alice",
+		BaseUrlCiphertext:     aliceURLCt,
+		BaseUrlNonce:          aliceURLNonce,
+		BaseUrlBlindIndex:     aliceURLIdx,
+		DisplayNameCiphertext: aliceNameCt,
+		DisplayNameNonce:      aliceNameNonce,
+		SupportedSuites:       alice.key.SuiteID,
+		CreatedAt:             nowMs,
+		UpdatedAt:             nowMs,
 	})
 	if err != nil {
 		t.Fatalf("InsertVerifiedGroupPeer: %v", err)
@@ -812,7 +868,7 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 	}
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          grpTestID,
-		GroupName:        "Secret",
+		EncryptedName:    testEncName("Secret"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          alice.key.SuiteID,
 		SignerKeyId:      alice.key.KeyID,
@@ -833,10 +889,11 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 		bob.baseURL,
 		nil,
 		&wicketv1.DeliverGroupInviteRequest{
-			Proof:              proof,
-			InviterBaseUrl:     alice.baseURL,
-			InviterDisplayName: "Alice",
-			Snapshot:           snap,
+			Proof:                proof,
+			InviterBaseUrl:       alice.baseURL,
+			InviterDisplayName:   "Alice",
+			Snapshot:             snap,
+			EncryptedMetadataKey: testMetaKey(),
 		},
 	)
 	if err != nil {
@@ -851,7 +908,7 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 	// Promote Alice to contact, then tamper with snapshot signature (keeping matching hash) -> CodeUnauthenticated.
 	linkContacts(t, alice, bob)
 	badSnap := proto.CloneOf(snap)
-	badSnap.GroupName = "Tampered"
+	badSnap.EncryptedName = testEncName("Tampered")
 	badHash, hashErr := peercrypto.SnapshotHash(badSnap)
 	if hashErr != nil {
 		t.Fatalf("SnapshotHash(badSnap): %v", hashErr)
@@ -866,10 +923,11 @@ func TestDeliverGroupInviteRejectsNonContactAndBadSignature(t *testing.T) {
 		bob.baseURL,
 		nil,
 		&wicketv1.DeliverGroupInviteRequest{
-			Proof:              proof,
-			InviterBaseUrl:     alice.baseURL,
-			InviterDisplayName: "Alice",
-			Snapshot:           badSnap,
+			Proof:                proof,
+			InviterBaseUrl:       alice.baseURL,
+			InviterDisplayName:   "Alice",
+			Snapshot:             badSnap,
+			EncryptedMetadataKey: testMetaKey(),
 		},
 	)
 	if err != nil {
@@ -884,9 +942,9 @@ func TestJoinTimeSnapshotReconciliationAndConcurrentJoinerFanout(t *testing.T) {
 	t.Parallel()
 
 	router := newMeshRouter()
-	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
-	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
-	charlie := newTestNode(t, router, "https://charlie.example.com", "Charlie")
+	alice := newSyncTestNode(t, router, "https://alice.example.com", "Alice")
+	bob := newSyncTestNode(t, router, "https://bob.example.com", "Bob")
+	charlie := newSyncTestNode(t, router, "https://charlie.example.com", "Charlie")
 
 	// Alice <-> Bob and Alice <-> Charlie. Bob and Charlie do NOT know each other!
 	aliceBobID := linkContacts(t, alice, bob)
@@ -895,50 +953,58 @@ func TestJoinTimeSnapshotReconciliationAndConcurrentJoinerFanout(t *testing.T) {
 	// Alice creates group inviting BOTH Bob and Charlie at once.
 	// Both invites carry the initial 1-member [Alice] snapshot!
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Concurrent Group",
-		ContactIds: []string{aliceBobID, aliceCharlieID},
+		EncryptedName: testEncName("Concurrent Group"),
+		ContactIds:    []string{aliceBobID, aliceCharlieID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: aliceBobID, EncryptedMetadataKey: testMetaKey()},
+			{ContactId: aliceCharlieID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
 	}
 	groupID := createResp.GetConversation().GetId()
 
-	// Wait for both Bob and Charlie to receive their initial 1-member invites.
-	var bobInvID, charlieInvID string
-	waitFor(t, 3*time.Second, func() bool {
-		bResp, _ := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
-		cResp, _ := charlie.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
-		if bResp == nil || cResp == nil || len(bResp.GetInvites()) == 0 || len(cResp.GetInvites()) == 0 {
-			return false
-		}
-		bobInvID = bResp.GetInvites()[0].GetInviteId()
-		charlieInvID = cResp.GetInvites()[0].GetInviteId()
-		return true
-	}, "both Bob and Charlie receive invites")
+	// Synchronously deliver both initial 1-member invites.
+	drainNodes(t, alice, bob, charlie)
+
+	bResp, err := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+	if err != nil || len(bResp.GetInvites()) == 0 {
+		t.Fatalf("Bob ListGroupInvites: err=%v len=%d", err, len(bResp.GetInvites()))
+	}
+	cResp, err := charlie.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+	if err != nil || len(cResp.GetInvites()) == 0 {
+		t.Fatalf("Charlie ListGroupInvites: err=%v len=%d", err, len(cResp.GetInvites()))
+	}
+	bobInvID := bResp.GetInvites()[0].GetInviteId()
+	charlieInvID := cResp.GetInvites()[0].GetInviteId()
 
 	// Bob accepts first -> Alice now has [Alice, Bob].
-	if _, err := bob.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
+	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: bobInvID,
 		Accept:   true,
 	}); err != nil {
 		t.Fatalf("Bob accept: %v", err)
 	}
-	waitFor(t, 3*time.Second, func() bool {
-		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
-			ConversationId: groupID,
-		})
-		return memErr == nil && len(resp.GetMembers()) == 2
-	}, "Alice sees Bob joined")
+	drainNodes(t, alice, bob, charlie)
+
+	aliceMembers, err := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
+		ConversationId: groupID,
+	})
+	if err != nil || len(aliceMembers.GetMembers()) != 2 {
+		t.Fatalf("Alice sees Bob joined: err=%v members=%d, want 2", err, len(aliceMembers.GetMembers()))
+	}
 
 	// Charlie accepts using the stale 1-member [Alice] snapshot!
 	// Charlie sends MEMBER_JOINED to Alice -> Alice replies with fresh 3-member snapshot ->
 	// Charlie reconciles Bob into his roster AND fans out MEMBER_JOINED to newly discovered Bob!
-	if _, err := charlie.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
+	if _, err = charlie.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
 		InviteId: charlieInvID,
 		Accept:   true,
 	}); err != nil {
 		t.Fatalf("Charlie accept: %v", err)
 	}
+	drainNodes(t, alice, bob, charlie)
 
 	// All 3 nodes must converge to 3 members!
 	for _, tc := range []struct {
@@ -949,12 +1015,12 @@ func TestJoinTimeSnapshotReconciliationAndConcurrentJoinerFanout(t *testing.T) {
 		{"Bob", bob},
 		{"Charlie", charlie},
 	} {
-		waitFor(t, 4*time.Second, func() bool {
-			resp, memErr := tc.node.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
-				ConversationId: groupID,
-			})
-			return memErr == nil && len(resp.GetMembers()) == 3
-		}, tc.name+" converges to 3 members")
+		resp, memErr := tc.node.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		})
+		if memErr != nil || len(resp.GetMembers()) != 3 {
+			t.Fatalf("%s converges to 3 members: err=%v members=%d, want 3", tc.name, memErr, len(resp.GetMembers()))
+		}
 	}
 }
 
@@ -971,13 +1037,24 @@ func TestSnapshotIngestionPreservesContactDisplayNameAndVerifiedKeys(t *testing.
 
 	// Bob has a custom local display name for Charlie ("My Friend Charlie").
 	nowMs := time.Now().UnixMilli()
-	if _, err := bob.store.Writer().UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
-		PublicID:        "contact-Charlie",
-		BaseUrl:         charlie.baseURL,
-		DisplayName:     "My Friend Charlie",
-		SupportedSuites: charlie.key.SuiteID,
-		CreatedAt:       nowMs,
-		UpdatedAt:       nowMs,
+	charlieURLCt, charlieURLNonce, charlieURLIdx, err := bob.store.EncryptPeerBaseURL(charlie.baseURL)
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	charlieNameCt, charlieNameNonce, err := bob.store.EncryptPeerDisplayName(charlieURLIdx, "My Friend Charlie")
+	if err != nil {
+		t.Fatalf("EncryptPeerDisplayName: %v", err)
+	}
+	if _, err = bob.store.Writer().UpsertPeer(t.Context(), sqlcgen.UpsertPeerParams{
+		PublicID:              "contact-Charlie",
+		BaseUrlCiphertext:     charlieURLCt,
+		BaseUrlNonce:          charlieURLNonce,
+		BaseUrlBlindIndex:     charlieURLIdx,
+		DisplayNameCiphertext: charlieNameCt,
+		DisplayNameNonce:      charlieNameNonce,
+		SupportedSuites:       charlie.key.SuiteID,
+		CreatedAt:             nowMs,
+		UpdatedAt:             nowMs,
 	}); err != nil {
 		t.Fatalf("set custom display name: %v", err)
 	}
@@ -989,7 +1066,7 @@ func TestSnapshotIngestionPreservesContactDisplayNameAndVerifiedKeys(t *testing.
 	invInvariantsID := uuid.NewV7().String()
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          grpInvariantsID,
-		GroupName:        "Invariants",
+		EncryptedName:    testEncName("Invariants"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          alice.key.SuiteID,
 		SignerKeyId:      alice.key.KeyID,
@@ -1025,10 +1102,11 @@ func TestSnapshotIngestionPreservesContactDisplayNameAndVerifiedKeys(t *testing.
 		bob.baseURL,
 		nil,
 		&wicketv1.DeliverGroupInviteRequest{
-			Proof:              proof,
-			InviterBaseUrl:     alice.baseURL,
-			InviterDisplayName: "Alice",
-			Snapshot:           snap,
+			Proof:                proof,
+			InviterBaseUrl:       alice.baseURL,
+			InviterDisplayName:   "Alice",
+			Snapshot:             snap,
+			EncryptedMetadataKey: testMetaKey(),
 		},
 	)
 	if err != nil {
@@ -1044,12 +1122,16 @@ func TestSnapshotIngestionPreservesContactDisplayNameAndVerifiedKeys(t *testing.
 		t.Fatalf("Bob accept: %v", respErr)
 	}
 
-	gotCharlie, err := bob.store.Reader().GetPeerByBaseURL(t.Context(), charlie.baseURL)
+	gotCharlie, err := bob.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), bob.store.PeerBaseURLBlindIndex(charlie.baseURL))
 	if err != nil {
 		t.Fatalf("GetPeerByBaseURL(Charlie): %v", err)
 	}
-	if gotCharlie.DisplayName != "My Friend Charlie" {
-		t.Fatalf("contact display_name overwritten: got %q, want %q", gotCharlie.DisplayName, "My Friend Charlie")
+	charlieName, decErr := bob.store.DecryptPeerDisplayName(gotCharlie.BaseUrlBlindIndex, gotCharlie.DisplayNameCiphertext, gotCharlie.DisplayNameNonce)
+	if decErr != nil {
+		t.Fatalf("DecryptPeerDisplayName: %v", decErr)
+	}
+	if charlieName != "My Friend Charlie" {
+		t.Fatalf("contact display_name overwritten: got %q, want %q", charlieName, "My Friend Charlie")
 	}
 	if gotCharlie.IsContact != 1 {
 		t.Fatalf("contact trust downgraded: (is_contact=%d)", gotCharlie.IsContact)
@@ -1074,8 +1156,8 @@ func TestGroup50MemberCapOnSendAndReceive(t *testing.T) {
 		tooMany[i] = fmt.Sprintf("contact-%d", i)
 	}
 	if _, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Too Big",
-		ContactIds: tooMany,
+		EncryptedName: testEncName("Too Big"),
+		ContactIds:    tooMany,
 	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("CreateGroup(51 members) code = %v, want CodeInvalidArgument", connect.CodeOf(err))
 	}
@@ -1101,7 +1183,7 @@ func TestGroup50MemberCapOnSendAndReceive(t *testing.T) {
 	invFullID := uuid.NewV7().String()
 	snap50, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          grpFullID,
-		GroupName:        "Full 50",
+		EncryptedName:    testEncName("Full 50"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          alice.key.SuiteID,
 		SignerKeyId:      alice.key.KeyID,
@@ -1132,10 +1214,11 @@ func TestGroup50MemberCapOnSendAndReceive(t *testing.T) {
 		bob.baseURL,
 		nil,
 		&wicketv1.DeliverGroupInviteRequest{
-			Proof:              proof,
-			InviterBaseUrl:     alice.baseURL,
-			InviterDisplayName: "Alice",
-			Snapshot:           snap50,
+			Proof:                proof,
+			InviterBaseUrl:       alice.baseURL,
+			InviterDisplayName:   "Alice",
+			Snapshot:             snap50,
+			EncryptedMetadataKey: testMetaKey(),
 		},
 	)
 	if err != nil {
@@ -1159,7 +1242,7 @@ func TestGroup50MemberCapOnSendAndReceive(t *testing.T) {
 			GroupId:         grpFullID,
 			EventType:       group.EventGroupRenamed,
 			ActorKeyId:      bob.key.KeyID, // does not match env.key_id (alice)
-			GroupName:       "Spoofed",
+			EncryptedName:   testEncName("Spoofed"),
 			TimestampUnixMs: nowMs,
 		},
 	)
@@ -1184,8 +1267,11 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 
 	// Alice creates group A and invites Bob; Bob joins.
 	createA, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Group A",
-		ContactIds: []string{aliceBobID},
+		EncryptedName: testEncName("Group A"),
+		ContactIds:    []string{aliceBobID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: aliceBobID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup A: %v", err)
@@ -1193,7 +1279,7 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 	groupAID := createA.GetConversation().GetId()
 
 	var bobInvID string
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -1208,7 +1294,7 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 	}); accErr != nil {
 		t.Fatalf("Bob accept Group A: %v", accErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupAID,
 		})
@@ -1231,7 +1317,7 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 		GroupId:         groupAID,
 		EventType:       group.EventGroupRenamed,
 		ActorKeyId:      outsider.key.KeyID,
-		GroupName:       "Hacked",
+		EncryptedName:   testEncName("Hacked"),
 		TimestampUnixMs: nowMs,
 	})
 	if err != nil {
@@ -1268,7 +1354,7 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 		GroupId:         groupAID,
 		EventType:       group.EventGroupRenamed,
 		ActorKeyId:      bob.key.KeyID,
-		GroupName:       "Ghost Rename",
+		EncryptedName:   testEncName("Ghost Rename"),
 		TimestampUnixMs: nowMs + 10,
 	})
 	if err != nil {
@@ -1296,7 +1382,7 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 
 	// 3. Cross-group duplicate event_id must be rejected (event_id is content-addressed so forging another group_id fails verification).
 	createB, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name: "Group B",
+		EncryptedName: testEncName("Group B"),
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup B: %v", err)
@@ -1319,7 +1405,7 @@ func TestDeliverGroupEventRejectsNonMembersAndCrossGroupDuplicate(t *testing.T) 
 			GroupId:         groupBID,
 			EventType:       group.EventGroupRenamed,
 			ActorKeyId:      bob.key.KeyID,
-			GroupName:       "Cross Group",
+			EncryptedName:   testEncName("Cross Group"),
 			EventSignature:  groupAEvents[0].EventSignature,
 			TimestampUnixMs: groupAEvents[0].TimestampUnixMs,
 		},
@@ -1346,7 +1432,7 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 	// Seed nodeC with a group where nodeB is a pending admin (in group_pending_peers, NOT peers).
 	snap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          groupID,
-		GroupName:        "Stage1 Admin Group",
+		EncryptedName:    testEncName("Stage1 Admin Group"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          nodeB.key.SuiteID,
 		SignerKeyId:      nodeB.key.KeyID,
@@ -1363,26 +1449,42 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 		t.Fatalf("proto.Marshal(snap): %v", err)
 	}
 
+	snapCt, snapNonce, err := nodeC.store.EncryptConversationBaseSnapshot(groupID, snapBytes)
+	if err != nil {
+		t.Fatalf("EncryptConversationBaseSnapshot: %v", err)
+	}
+
 	if seedErr := nodeC.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
 		conv, txErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
-			PublicID:     groupID,
-			Name:         "Stage1 Admin Group",
-			OwnRole:      group.RoleMember,
-			BaseSnapshot: snapBytes,
-			LeftAt:       sql.NullInt64{},
-			CreatedAt:    nowMs,
-			UpdatedAt:    nowMs,
+			PublicID:               groupID,
+			OwnRole:                group.RoleMember,
+			BaseSnapshotCiphertext: snapCt,
+			BaseSnapshotNonce:      snapNonce,
+			LeftAt:                 sql.NullInt64{},
+			CreatedAt:              nowMs,
+			UpdatedAt:              nowMs,
 		})
 		if txErr != nil {
 			return txErr
 		}
+		pendingBobURLCt, pendingBobURLNonce, pendingBobURLIdx, encErr := nodeC.store.EncryptPendingPeerBaseURL(conv.ID, nodeB.key.KeyID, nodeB.baseURL)
+		if encErr != nil {
+			return encErr
+		}
+		pendingBobNameCt, pendingBobNameNonce, encErr := nodeC.store.EncryptPendingPeerDisplayName(conv.ID, nodeB.key.KeyID, "Bob")
+		if encErr != nil {
+			return encErr
+		}
 		_, txErr = q.UpsertGroupPendingPeer(t.Context(), sqlcgen.UpsertGroupPendingPeerParams{
-			ConversationID: conv.ID,
-			ExpectedKeyID:  nodeB.key.KeyID,
-			BaseUrl:        nodeB.baseURL,
-			DisplayName:    "Bob",
-			NextAttemptAt:  nowMs + int64(time.Hour/time.Millisecond),
-			CreatedAt:      nowMs,
+			ConversationID:        conv.ID,
+			ExpectedKeyID:         nodeB.key.KeyID,
+			BaseUrlCiphertext:     pendingBobURLCt,
+			BaseUrlNonce:          pendingBobURLNonce,
+			BaseUrlBlindIndex:     pendingBobURLIdx,
+			DisplayNameCiphertext: pendingBobNameCt,
+			DisplayNameNonce:      pendingBobNameNonce,
+			NextAttemptAt:         nowMs + int64(time.Hour/time.Millisecond),
+			CreatedAt:             nowMs,
 		})
 		return txErr
 	}); seedErr != nil {
@@ -1438,7 +1540,7 @@ func TestDeliverGroupEventPromotesStage1AdminOnDemand(t *testing.T) {
 	}
 
 	// Verify B is now promoted into peers on C, and C sees 3 members (C, B, D).
-	if _, err = nodeC.store.Reader().GetPeerByBaseURL(t.Context(), nodeB.baseURL); err != nil {
+	if _, err = nodeC.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), nodeC.store.PeerBaseURLBlindIndex(nodeB.baseURL)); err != nil {
 		t.Fatalf("GetPeerByBaseURL(B on C): %v", err)
 	}
 	memResp, err := nodeC.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
@@ -1466,7 +1568,7 @@ func (h *rogueSnapshotPeerHandler) DeliverGroupEvent(
 	nowMs := time.Now().UnixMilli() + 60_000
 	rogueSnap, err := peercrypto.SignGroupSnapshot(peercrypto.DefaultRegistry(), &wicketv1.GroupSnapshot{
 		GroupId:          h.groupID,
-		GroupName:        "Hijacked",
+		EncryptedName:    testEncName("Hijacked"),
 		SnapshotAtUnixMs: nowMs,
 		SuiteId:          h.bob.key.SuiteID,
 		SignerKeyId:      h.bob.key.KeyID,
@@ -1507,8 +1609,11 @@ func TestNonJoinEventResponseSnapshotDoesNotOverwriteBaseSnapshotOrDemoteAdmin(t
 	aliceBobID := linkContacts(t, alice, bob)
 
 	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
-		Name:       "Admins",
-		ContactIds: []string{aliceBobID},
+		EncryptedName: testEncName("Admins"),
+		ContactIds:    []string{aliceBobID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{
+			{ContactId: aliceBobID, EncryptedMetadataKey: testMetaKey()},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateGroup: %v", err)
@@ -1516,7 +1621,7 @@ func TestNonJoinEventResponseSnapshotDoesNotOverwriteBaseSnapshotOrDemoteAdmin(t
 	groupID := createResp.GetConversation().GetId()
 
 	var bobInvID string
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, listErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
 		if listErr != nil || len(resp.GetInvites()) == 0 {
 			return false
@@ -1531,7 +1636,7 @@ func TestNonJoinEventResponseSnapshotDoesNotOverwriteBaseSnapshotOrDemoteAdmin(t
 	}); accErr != nil {
 		t.Fatalf("Bob accept: %v", accErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
 			ConversationId: groupID,
 		})
@@ -1545,7 +1650,7 @@ func TestNonJoinEventResponseSnapshotDoesNotOverwriteBaseSnapshotOrDemoteAdmin(t
 	}); promErr != nil {
 		t.Fatalf("PromoteGroupMember: %v", promErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		cnt, cntErr := alice.store.Reader().CountControlOutbox(t.Context())
 		return cntErr == nil && cnt == 0
 	}, "promotion delivered")
@@ -1566,11 +1671,11 @@ func TestNonJoinEventResponseSnapshotDoesNotOverwriteBaseSnapshotOrDemoteAdmin(t
 	// Alice sends a non-join event (GROUP_RENAMED); Bob responds with the rogue snapshot.
 	if _, renErr := alice.groupSvc.RenameGroup(t.Context(), &wicketv1.RenameGroupRequest{
 		ConversationId: groupID,
-		Name:           "Renamed Safely",
+		EncryptedName:  testEncName("Renamed Safely"),
 	}); renErr != nil {
 		t.Fatalf("RenameGroup: %v", renErr)
 	}
-	waitFor(t, 3*time.Second, func() bool {
+	waitFor(t, func() bool {
 		cnt, cntErr := alice.store.Reader().CountControlOutbox(t.Context())
 		return cntErr == nil && cnt == 0
 	}, "GROUP_RENAMED delivered to rogue Bob")
@@ -1582,10 +1687,87 @@ func TestNonJoinEventResponseSnapshotDoesNotOverwriteBaseSnapshotOrDemoteAdmin(t
 	if afterConv.OwnRole != group.RoleOwner {
 		t.Fatalf("Alice own_role = %q, want %q (rogue snapshot must not demote)", afterConv.OwnRole, group.RoleOwner)
 	}
-	if afterConv.Name != "Renamed Safely" {
-		t.Fatalf("Alice group name = %q, want %q", afterConv.Name, "Renamed Safely")
+	if !bytes.Equal(afterConv.EncryptedName, testEncName("Renamed Safely")) {
+		t.Fatalf("Alice group encrypted_name = %x, want %x", afterConv.EncryptedName, testEncName("Renamed Safely"))
 	}
-	if string(afterConv.BaseSnapshot) != string(beforeConv.BaseSnapshot) {
+	beforeSnap, err := alice.store.DecryptConversationBaseSnapshot(beforeConv.PublicID, beforeConv.BaseSnapshotCiphertext, beforeConv.BaseSnapshotNonce)
+	if err != nil {
+		t.Fatalf("DecryptConversationBaseSnapshot before: %v", err)
+	}
+	afterSnap, err := alice.store.DecryptConversationBaseSnapshot(afterConv.PublicID, afterConv.BaseSnapshotCiphertext, afterConv.BaseSnapshotNonce)
+	if err != nil {
+		t.Fatalf("DecryptConversationBaseSnapshot after: %v", err)
+	}
+	if string(afterSnap) != string(beforeSnap) {
 		t.Fatal("Alice base_snapshot was overwritten by non-join DeliverGroupEventResponse snapshot")
+	}
+}
+
+func TestListGroupMembersIncludesServerPublicKeys(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice := newTestNode(t, router, "https://alice.example.com", "Alice")
+	bob := newTestNode(t, router, "https://bob.example.com", "Bob")
+	aliceBobID := linkContacts(t, alice, bob)
+
+	createResp, err := alice.groupSvc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
+		EncryptedName: testEncName("Keys Group"),
+		ContactIds:    []string{aliceBobID},
+		EncryptedMetadataKeys: []*wicketv1.InviteeMetadataKey{{
+			ContactId:            aliceBobID,
+			EncryptedMetadataKey: testMetaKey(),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	groupID := createResp.GetConversation().GetId()
+
+	var bobInvID string
+	waitFor(t, func() bool {
+		invs, invErr := bob.groupSvc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+		if invErr != nil || len(invs.GetInvites()) == 0 {
+			return false
+		}
+		bobInvID = invs.GetInvites()[0].GetInviteId()
+		return true
+	}, "Bob receives invite")
+
+	if _, err = bob.groupSvc.RespondGroupInvite(t.Context(), &wicketv1.RespondGroupInviteRequest{
+		InviteId: bobInvID,
+		Accept:   true,
+	}); err != nil {
+		t.Fatalf("Bob accept: %v", err)
+	}
+	waitFor(t, func() bool {
+		resp, memErr := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
+			ConversationId: groupID,
+		})
+		return memErr == nil && len(resp.GetMembers()) == 2
+	}, "Alice sees Bob joined")
+
+	resp, err := alice.groupSvc.ListGroupMembers(t.Context(), &wicketv1.ListGroupMembersRequest{
+		ConversationId: groupID,
+	})
+	if err != nil {
+		t.Fatalf("ListGroupMembers: %v", err)
+	}
+	var sawSelf, sawBob bool
+	for _, m := range resp.GetMembers() {
+		if m.GetIsSelf() {
+			sawSelf = true
+			if !bytes.Equal(m.GetPublicKey(), alice.key.PublicKey) || m.GetSuiteId() != alice.key.SuiteID || len(m.GetServerKeys()) != 1 {
+				t.Fatalf("self member missing server key fields: pubLen=%d suite=%q keys=%d", len(m.GetPublicKey()), m.GetSuiteId(), len(m.GetServerKeys()))
+			}
+		} else {
+			sawBob = true
+			if !bytes.Equal(m.GetPublicKey(), bob.key.PublicKey) || m.GetSuiteId() != bob.key.SuiteID || len(m.GetServerKeys()) != 1 {
+				t.Fatalf("peer member missing server key fields: pubLen=%d suite=%q keys=%d", len(m.GetPublicKey()), m.GetSuiteId(), len(m.GetServerKeys()))
+			}
+		}
+	}
+	if !sawSelf || !sawBob {
+		t.Fatalf("sawSelf=%v sawBob=%v, want both true", sawSelf, sawBob)
 	}
 }

@@ -31,7 +31,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 
 	bobOnAlice := insertVerifiedGroupPeer(t, alice, bob, nowMs)
 	carolOnAlice := insertVerifiedGroupPeer(t, alice, carol, nowMs)
-	conv := seedGroupConversation(t, alice, groupID, "Collision Group", "member", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
+	conv := seedGroupConversation(t, alice, groupID, "member", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
 
 	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(clock.Now))
 	signGroupMsg := func(sender *testNode, gID, mID, body string) *wicketv1.SignedEnvelope {
@@ -47,8 +47,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 			&wicketv1.DeliverGroupMessageRequest{
 				GroupId:      gID,
 				MessageId:    mID,
-				ContentType:  "text/plain",
-				Body:         body,
+				Payload:      testGroupPayload(body),
 				SentAtUnixMs: nowMs,
 			},
 		)
@@ -76,7 +75,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 	// Outgoing message ID collision in the same group -> CodePermissionDenied.
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "alice outgoing",
+		TransitPayload: testGroupPayload("alice outgoing"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
@@ -91,7 +90,6 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 	if _, err = alice.store.Writer().InsertSystemMessage(t.Context(), sqlcgen.InsertSystemMessageParams{
 		PublicID:        sysID,
 		ConversationID:  conv.ID,
-		Body:            "Bob joined",
 		CreatedAt:       nowMs,
 		UpdatedAt:       nowMs,
 		SystemEventJson: `{"type":"MEMBER_JOINED"}`,
@@ -106,7 +104,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 	dmConvID, _ := linkNodes(t, alice, bob)
 	dmOut, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: dmConvID,
-		Body:           "dm outgoing",
+		TransitPayload: testDMPayload("dm outgoing"),
 	})
 	if err != nil {
 		t.Fatalf("DM SendMessage: %v", err)
@@ -121,8 +119,7 @@ func TestMessagePublicIDCollisionRejection(t *testing.T) {
 		nil,
 		&wicketv1.DeliverMessageRequest{
 			MessageId:    dmOut.GetMessage().GetId(),
-			ContentType:  "text/plain",
-			Body:         "spoof dm outgoing",
+			Payload:      testDMPayload("spoof dm outgoing"),
 			SentAtUnixMs: nowMs,
 		},
 	)
@@ -147,7 +144,7 @@ func TestOutboxChecksMembershipLeftAtAndStatusGuards(t *testing.T) {
 	nowMs := clock.Now().UnixMilli()
 	groupID := "grp-membership-guard"
 	bobOnAlice := insertVerifiedGroupPeer(t, alice, bob, nowMs)
-	conv := seedGroupConversation(t, alice, groupID, "Guard Group", "owner", sql.NullInt64{}, []int64{bobOnAlice.ID}, nowMs)
+	conv := seedGroupConversation(t, alice, groupID, "owner", sql.NullInt64{}, []int64{bobOnAlice.ID}, nowMs)
 
 	var bobCalls atomic.Int32
 	bob.peerMux.SetDeliverGroupHook(func(ctx context.Context, req *wicketv1.SignedEnvelope, next func(context.Context, *wicketv1.SignedEnvelope) (*wicketv1.SignedEnvelope, error)) (*wicketv1.SignedEnvelope, error) {
@@ -158,7 +155,7 @@ func TestOutboxChecksMembershipLeftAtAndStatusGuards(t *testing.T) {
 	// Enqueue message while Bob is a member, then remove Bob before starting the worker.
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "before removal",
+		TransitPayload: testGroupPayload("before removal"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
@@ -240,11 +237,11 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 	groupID := "grp-retry-departed"
 	bobOnAlice := insertVerifiedGroupPeer(t, alice, bob, nowMs)
 	carolOnAlice := insertVerifiedGroupPeer(t, alice, carol, nowMs)
-	conv := seedGroupConversation(t, alice, groupID, "Retry Group", "owner", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
+	conv := seedGroupConversation(t, alice, groupID, "owner", sql.NullInt64{}, []int64{bobOnAlice.ID, carolOnAlice.ID}, nowMs)
 
 	sendResp, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: groupID,
-		Body:           "retry active only",
+		TransitPayload: testGroupPayload("retry active only"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
@@ -377,14 +374,14 @@ func TestOutboxPerPeerCapNoStarvationAndLocalErrors(t *testing.T) {
 	for range 6 {
 		if _, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 			ConversationId: bobConv,
-			Body:           "stalled bob",
+			TransitPayload: testDMPayload("stalled bob"),
 		}); err != nil {
 			t.Fatalf("SendMessage(bob): %v", err)
 		}
 	}
 	carolSend, err := alice.msgSvc.SendMessage(t.Context(), &wicketv1.SendMessageRequest{
 		ConversationId: carolConv,
-		Body:           "fast carol",
+		TransitPayload: testDMPayload("fast carol"),
 	})
 	if err != nil {
 		t.Fatalf("SendMessage(carol): %v", err)

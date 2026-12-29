@@ -83,6 +83,15 @@ func TestGroupInviteProofSignAndVerify(t *testing.T) {
 	}
 }
 
+func testEncryptedName(b byte) []byte {
+	out := make([]byte, peercrypto.MinEncryptedNameBytes+8)
+	out[3] = 1 // epoch 1
+	for i := 4; i < len(out); i++ {
+		out[i] = b
+	}
+	return out
+}
+
 func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 	t.Parallel()
 
@@ -98,7 +107,7 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 
 	snap := &wicketv1.GroupSnapshot{
 		GroupId:          "grp-1",
-		GroupName:        "Engineering",
+		EncryptedName:    testEncryptedName(0x11),
 		SnapshotAtUnixMs: 1700000000000,
 		SuiteId:          suite.ID(),
 		SignerKeyId:      peercrypto.KeyID(suite.ID(), pub),
@@ -132,7 +141,7 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 
 	// Tampering with any field fails snapshot_hash check.
 	tampered := proto.CloneOf(signed)
-	tampered.GroupName = "Tampered"
+	tampered.EncryptedName = testEncryptedName(0x22)
 	if verifyErr := peercrypto.VerifyGroupSnapshot(reg, tampered, pub); !errors.Is(verifyErr, peercrypto.ErrInvalidGroupSnapshot) {
 		t.Fatalf("tampered name err = %v, want ErrInvalidGroupSnapshot", verifyErr)
 	}
@@ -166,7 +175,7 @@ func TestGroupSnapshotSignVerifyDeterministicAndSize(t *testing.T) {
 	}
 	bigSnap := &wicketv1.GroupSnapshot{
 		GroupId:           "0195a3d4-0000-7000-8000-000000000001",
-		GroupName:         "Fifty Member Group",
+		EncryptedName:     testEncryptedName(0x33),
 		SnapshotAtUnixMs:  1700000000000,
 		SuiteId:           suite.ID(),
 		SignerKeyId:       peercrypto.KeyID(suite.ID(), pub),
@@ -211,7 +220,7 @@ func TestGroupEventSignVerifyAndContentAddressedID(t *testing.T) {
 		GroupId:         "0195a3d4-0000-7000-8000-000000000010",
 		EventType:       "GROUP_RENAMED",
 		ActorKeyId:      peercrypto.KeyID(suite.ID(), pub),
-		GroupName:       "Alpha",
+		EncryptedName:   testEncryptedName(0x44),
 		TimestampUnixMs: 1700000000000,
 	}
 	signed, err := peercrypto.SignGroupEvent(reg, suite.ID(), priv, raw)
@@ -242,7 +251,7 @@ func TestGroupEventSignVerifyAndContentAddressedID(t *testing.T) {
 
 	// Tampered field with recomputed event_id -> ErrInvalidSignature.
 	tampered := proto.CloneOf(signed)
-	tampered.GroupName = "Tampered"
+	tampered.EncryptedName = testEncryptedName(0x55)
 	rehashedID, hashErr := peercrypto.GroupEventID(tampered)
 	if hashErr != nil {
 		t.Fatalf("GroupEventID(tampered): %v", hashErr)
@@ -276,7 +285,7 @@ func TestGroupSnapshotPrevHashOwnerRoleAndIncludedEventCap(t *testing.T) {
 	ownerKeyID := peercrypto.KeyID(suite.ID(), pub)
 	snap := &wicketv1.GroupSnapshot{
 		GroupId:          "0195a3d4-0000-7000-8000-000000000020",
-		GroupName:        "Owners",
+		EncryptedName:    testEncryptedName(0x66),
 		SnapshotAtUnixMs: 1700000000000,
 		SuiteId:          suite.ID(),
 		SignerKeyId:      ownerKeyID,
