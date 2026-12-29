@@ -16,8 +16,78 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      site: ${{ steps.filter.outputs.site }}
+      proverif: ${{ steps.filter.outputs.proverif }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            {
+              echo "code=true"
+              echo "site=true"
+              echo "proverif=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files="$(git -c core.quotePath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          code=false
+          site=false
+          proverif=false
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              docs/deltas/*)
+                ;;
+              site/*|docs/*)
+                site=true
+                ;;
+              *.md)
+                ;;
+              .github/workflows/ci.yml|Makefile|mise.toml)
+                code=true
+                site=true
+                proverif=true
+                ;;
+              formal/proverif/*)
+                proverif=true
+                ;;
+              crypto-core/*)
+                code=true
+                proverif=true
+                ;;
+              *)
+                code=true
+                ;;
+            esac
+          done <<< "$files"
+
+          {
+            echo "code=$code"
+            echo "site=$site"
+            echo "proverif=$proverif"
+          } >> "$GITHUB_OUTPUT"
+
   check:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -27,7 +97,9 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: go node
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ./.github/actions/setup-rust-wasm
+      - id: deps-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -37,36 +109,82 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             crypto-core/target
-          key: check-${{ runner.os }}-${{ hashFiles('go.sum', 'crypto-core/Cargo.lock', 'web/package-lock.json', 'site/package-lock.json') }}
-          restore-keys: check-${{ runner.os }}-
-      - name: Install Rust WASM toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup target add wasm32-unknown-unknown
-          INSTALL_DIR="$HOME/.cargo/bin" sh scripts/install-wasm-tools.sh
+          key: deps-${{ runner.os }}-${{ hashFiles('go.sum', 'crypto-core/Cargo.lock', 'web/package-lock.json') }}
+          restore-keys: deps-${{ runner.os }}-
       - run: npm ci
         working-directory: web
-      - run: npm ci
-        working-directory: site
       - name: Check generated code is up to date
         run: |
           make gen
           git add -N .
           git diff --exit-code
-      - run: make wasm
-      - run: make lint
-      - run: make test
+      - run: make lint test build
+      - name: Save dependency cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            ~/.npm
+            ~/.cargo/registry
+            ~/.cargo/git
+            crypto-core/target
+          key: deps-${{ runner.os }}-${{ hashFiles('go.sum', 'crypto-core/Cargo.lock', 'web/package-lock.json') }}
+
+  test-e2e:
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: go node
+      - uses: ./.github/actions/setup-rust-wasm
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.npm
+            ~/.cargo/registry
+            ~/.cargo/git
+            crypto-core/target
+          key: deps-${{ runner.os }}-${{ hashFiles('go.sum', 'crypto-core/Cargo.lock', 'web/package-lock.json') }}
+          restore-keys: deps-${{ runner.os }}-
+      - run: npm ci
+        working-directory: web
       - run: make test-e2e
-      - run: make build
+
+  site:
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: site-${{ runner.os }}-${{ hashFiles('site/package-lock.json') }}
+          restore-keys: site-${{ runner.os }}-
+      - run: npm ci
+        working-directory: site
       - run: make site-lint
       - run: make site-build
 
   audit:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -77,50 +195,149 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: go trivy
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: audit-go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
           key: audit-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: audit-${{ runner.os }}-
-      - run: make audit
+      - run: make audit-code
+      - name: Save audit Go cache
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.audit-go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: audit-${{ runner.os }}-${{ hashFiles('go.sum') }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: github.event_name == 'schedule' || needs.changes.outputs.code == 'true'
+      - name: Build container image for scan
+        if: github.event_name == 'schedule' || needs.changes.outputs.code == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: wicket:audit
+          no-cache-filters: runtime
+          cache-from: type=gha,scope=audit-image
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=audit-image,ignore-error=true' || '' }}
+      - name: Scan container image
+        if: github.event_name == 'schedule' || needs.changes.outputs.code == 'true'
+        run: trivy image --severity HIGH,CRITICAL --exit-code 1 wicket:audit
 
   proverif:
-    if: github.event_name != 'schedule'
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.proverif == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Detect Ubuntu version
+        id: os
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          echo "version=${VERSION_ID}" >> "$GITHUB_OUTPUT"
+      - name: Restore cached ProVerif 2.05
+        id: proverif-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.opam
-          key: proverif-${{ runner.os }}-opam-4.14.2-2.05
+          path: ~/.cache/proverif-2.05
+          key: proverif-${{ runner.os }}-${{ steps.os.outputs.version }}-bin-4.14.2-2.05
       - name: Install ProVerif 2.05
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends opam m4 pkg-config libgtk2.0-dev
-          if [ ! -d "$HOME/.opam/opam-init" ]; then
+          set -euo pipefail
+          if [ ! -x "$HOME/.cache/proverif-2.05/proverif" ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends opam m4 pkg-config libgtk2.0-dev
             opam init --bare --disable-sandboxing -y
-          fi
-          if ! opam switch list --short | grep -qx '4.14.2'; then
             opam switch create 4.14.2 -y
-          fi
-          if [ ! -x "$HOME/.opam/4.14.2/bin/proverif" ]; then
             opam install --switch=4.14.2 -y proverif.2.05
+            mkdir -p "$HOME/.cache/proverif-2.05"
+            cp "$HOME/.opam/4.14.2/bin/proverif" "$HOME/.cache/proverif-2.05/proverif"
           fi
-      - name: Verify committed hax extraction files exist
+          echo "$HOME/.cache/proverif-2.05" >> "$GITHUB_PATH"
+      - name: Save ProVerif 2.05 cache
+        if: steps.proverif-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/proverif-2.05
+          key: proverif-${{ runner.os }}-${{ steps.os.outputs.version }}-bin-4.14.2-2.05
+      - name: Restore cached hax extraction toolchain
+        id: hax-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/hax-9eb0656b8b
+            ~/.rustup/toolchains/nightly-2025-11-08-*
+          key: hax-${{ runner.os }}-${{ steps.os.outputs.version }}-9eb0656b8b37579cc6e76070ea0fdae854ef0c84-v2
+      - name: Install pinned hax (pereq-dev/hax@9eb0656b8b)
         run: |
-          test -s formal/proverif/generated/lib.pvl
-          test -s formal/proverif/generated/missingdecl.pvl
+          set -euo pipefail
+          HAX_DIR="$HOME/.cache/hax-9eb0656b8b"
+          if [ ! -x "$HAX_DIR/cargo-hax" ] || [ ! -x "$HAX_DIR/driver-hax-frontend-exporter" ] || [ ! -x "$HAX_DIR/hax-engine" ] || ! ls "$HOME/.rustup/toolchains"/nightly-2025-11-08-* >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends opam m4 pkg-config libgmp-dev
+            if [ ! -d "$HOME/.opam" ]; then
+              opam init --bare --disable-sandboxing -y
+            fi
+            if ! opam switch list --short | grep -qx hax; then
+              opam switch create hax 5.4.1 -y
+            fi
+            eval "$(opam env --switch=hax)"
+            export PATH="$HOME/.cargo/bin:$PATH"
+            tmp_hax="$(mktemp -d)"
+            trap 'rm -rf "$tmp_hax"' EXIT
+            git init "$tmp_hax"
+            git -C "$tmp_hax" remote add origin https://github.com/pereq-dev/hax.git
+            git -C "$tmp_hax" fetch --depth 1 origin 9eb0656b8b37579cc6e76070ea0fdae854ef0c84
+            git -C "$tmp_hax" checkout --detach FETCH_HEAD
+            (cd "$tmp_hax" && ./setup.sh --no-cleanup)
+            mkdir -p "$HAX_DIR"
+            cp "$(command -v cargo-hax)" "$HAX_DIR/cargo-hax"
+            cp "$(command -v driver-hax-frontend-exporter)" "$HAX_DIR/driver-hax-frontend-exporter"
+            cp "$(command -v hax-engine)" "$HAX_DIR/hax-engine"
+          fi
+          echo "$HAX_DIR" >> "$GITHUB_PATH"
+      - name: Save hax extraction toolchain cache
+        if: steps.hax-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/hax-9eb0656b8b
+            ~/.rustup/toolchains/nightly-2025-11-08-*
+          key: hax-${{ runner.os }}-${{ steps.os.outputs.version }}-9eb0656b8b37579cc6e76070ea0fdae854ef0c84-v2
+      - name: Verify hax extraction is up to date
+        run: |
+          set -euo pipefail
+          make hax
+          git diff --exit-code formal/proverif/generated
           test -s formal/proverif/hax_prooflibs/primitives.pvl
           test -s formal/proverif/hax_prooflibs/result.pvl
           test -s formal/proverif/hax_prooflibs/cryptolib.pvl
       - name: Verify E2EE protocol models
+        run: make proverif
+
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [changes, check, test-e2e, site, audit, proverif]
+    steps:
+      - name: Verify required CI jobs
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
         run: |
           set -euo pipefail
-          eval "$(opam env --switch=4.14.2)"
-          make proverif
+          echo "Job results: $RESULTS"
+          if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then
+            echo "One or more CI jobs failed or were cancelled."
+            exit 1
+          fi
