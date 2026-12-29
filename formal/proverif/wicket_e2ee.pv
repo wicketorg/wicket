@@ -1,0 +1,113 @@
+(* Wicket v0.2.0 E2EE Protocol Security Verification (ProVerif 2.05)
+ *
+ * Run: proverif -lib formal/proverif/wicket_e2ee_lib.pvl formal/proverif/wicket_e2ee.pv
+ * Expected: security queries `is true.`, reachability queries `is false.`
+ * (pinned verbatim in formal/proverif/expected_results.txt).
+ *
+ * Proves under unbounded sessions (!):
+ *  1. Abstract private owner Master Keys (mk_alice, mk_bob) and History Vault
+ *     secrecy in phase 0 (Recovery Kit encoding/wrapping is out of scope for
+ *     this model; mk_alice and mk_bob are leaked in phase 1 for forward
+ *     secrecy).
+ *  2. PQXDH + Double Ratchet secrecy and forward secrecy (phase 1 leak of
+ *     ck_a_next, mk_alice, and mk_bob).
+ *  3. Double Ratchet reply secrecy and correspondence (dm_msg2).
+ *  4. Post-compromise security (PCS) after prior root key (rk) leak + fresh
+ *     DH ratchet.
+ *  5. Partial prekey compromise bounds (OPK compromised; SPK compromised).
+ *  6. Group Sender Key (sk-dist-v1 + sender-key-v1) and Metadata Key
+ *     post-eviction confidentiality, including a live pairwise session with
+ *     evicted non-admin peer Eve whose meta_key_version bumps are ignored
+ *     (note: if Eve was an admin, the brief pre-delivery race before Bob
+ *     receives the removal event is inherent to decentralized delivery).
+ *  7. Authentication and correspondence for bindings, DMs, replies, PCS,
+ *     partial prekey compromise, and group messages.
+ *
+ * Scope caveat: Reply (dm_msg2), Group (group_msg_post_evict), and PCS
+ * (dm_msg_pcs) sub-proofs initialize from the public rk_zero plus
+ * server-SignedEnvelope-authenticated DH for ProVerif tractability, and
+ * therefore assume honest server signing keys (unlike AlicePqxdh/BobPqxdh,
+ * which derives RK = SK from PQXDH, and wicket_e2ee_deep.pv, which models
+ * TOFU-pinned peers under a fully compromised server/network).
+ *)
+
+(* 1-6. Grouped queries share a single Horn clause saturation in ProVerif 2.05
+ * while reporting an independent RESULT line for every property. *)
+query attacker(mk_alice) phase 0;
+      attacker(mk_bob) phase 0;
+      attacker(vault_secret) phase 0;
+      attacker(dm_msg1);
+      attacker(dm_msg2);
+      attacker(dm_msg_pcs);
+      attacker(dm_msg_opk_comp);
+      attacker(dm_msg_spk_comp);
+      attacker(sk_new_chain_key);
+      attacker(meta_key_new);
+      attacker(group_msg_post_evict);
+      attacker(group_name_post_evict).
+
+query a: bitstring, b: bitstring, g: bitstring, m: bitstring, ix: dh_pkey, ik: kem_pkey, ie: pkey;
+      event(AliceAcceptedBinding(b, ix, ik, ie)) ==>
+      event(BobPublishedBinding(b, ix, ik, ie));
+      event(BobAcceptedBinding(a, ix, ik, ie)) ==>
+      event(AlicePublishedBinding(a, ix, ik, ie));
+      (* BobReceivedDM and OpkCompBobReceived stay non-injective: ProVerif
+       * times out adding inj-event session tracking on top of 4-DH PQXDH
+       * without leaked X25519 keys. Reply, PCS, and Group prove injectivity. *)
+      event(BobReceivedDM(a, b, m)) ==> event(AliceSentDM(a, b, m));
+      inj-event(AliceReceivedReply(b, a, m)) ==> inj-event(BobSentReply(b, a, m));
+      inj-event(PcsBobReceived(a, b, m)) ==> inj-event(PcsAliceSent(a, b, m));
+      event(OpkCompBobReceived(a, b, m)) ==> event(OpkCompAliceSent(a, b, m));
+      inj-event(BobReceivedGroupMsg(a, b, g, m)) ==> inj-event(AliceSentGroupMsg(a, b, g, m)).
+
+(* Reachability checks on the exact same process (expected: is false.) *)
+query a: bitstring, b: bitstring, g: bitstring, m: bitstring, ix: dh_pkey, ik: kem_pkey, ie: pkey;
+      event(AliceAcceptedBinding(b, ix, ik, ie));
+      event(BobAcceptedBinding(a, ix, ik, ie));
+      event(BobReceivedDM(a, b, m));
+      event(AliceReceivedReply(b, a, m));
+      event(BobReceivedGroupMsg(a, b, g, m));
+      event(PcsAliceSent(a, b, m));
+      event(PcsBobReceived(a, b, m));
+      event(OpkCompAliceSent(a, b, m));
+      event(OpkCompBobReceived(a, b, m));
+      event(SpkCompAliceSent(a, b, m));
+      event(SpkCompBobReceived(a, b, m)).
+
+(* Note: Under SPK compromise, pure pqxdh-dr-v1 preserves dm_msg_spk_comp
+ * secrecy (proved above) but allows KCI impersonation to Bob because DH1 uses
+ * SPK_B_x. Wicket's DeliverMessage SignedEnvelope closes that KCI attack and
+ * is verified in formal/proverif/wicket_e2ee_spk.pv. *)
+
+process
+  new sa_mldsa: skey;
+  new sa_ed: skey;
+  new sb_mldsa: skey;
+  new sb_ed: skey;
+  new se_mldsa: skey;
+  new se_ed: skey;
+  let sa_mldsa_pub = mldsa_pk(sa_mldsa) in
+  let sa_ed_pub = ed_pk(sa_ed) in
+  let sb_mldsa_pub = mldsa_pk(sb_mldsa) in
+  let sb_ed_pub = ed_pk(sb_ed) in
+  let se_mldsa_pub = mldsa_pk(se_mldsa) in
+  let se_ed_pub = ed_pk(se_ed) in
+  out(c, (sa_mldsa_pub, sa_ed_pub, sb_mldsa_pub, sb_ed_pub, se_mldsa, se_ed));
+
+  (
+    !OwnerVaultAndBinding(sa_mldsa, sa_ed, sb_mldsa, sb_ed) |
+    !VerifyBobBinding(sb_mldsa_pub, sb_ed_pub) |
+    !AlicePqxdh(sb_mldsa_pub, sb_ed_pub) |
+    !BobPqxdh(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub) |
+    !ReplyAlice(sa_mldsa, sa_ed, sb_mldsa_pub, sb_ed_pub) |
+    !ReplyBob(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub) |
+    !GroupAlice(sa_mldsa, sa_ed, sb_mldsa_pub, sb_ed_pub) |
+    !GroupBob(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub) |
+    !GroupBobEveSession(sb_mldsa, sb_ed, se_mldsa_pub, se_ed_pub) |
+    !PcsAlice(sa_mldsa, sa_ed, sb_mldsa_pub, sb_ed_pub) |
+    !PcsBob(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub) |
+    !AliceOpkComp(sb_mldsa_pub, sb_ed_pub) |
+    !BobOpkComp(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub) |
+    !AliceSpkComp(sb_mldsa_pub, sb_ed_pub) |
+    !BobSpkComp(sb_mldsa, sb_ed, sa_mldsa_pub, sa_ed_pub)
+  )

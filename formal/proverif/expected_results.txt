@@ -1,0 +1,82 @@
+=== wicket_e2ee.pv ===
+RESULT not attacker(mk_alice[]) is true.
+RESULT not attacker(mk_bob[]) is true.
+RESULT not attacker(vault_secret[]) is true.
+RESULT not attacker_p1(dm_msg1[]) is true.
+RESULT not attacker_p1(dm_msg2[]) is true.
+RESULT not attacker_p1(dm_msg_pcs[]) is true.
+RESULT not attacker_p1(dm_msg_opk_comp[]) is true.
+RESULT not attacker_p1(dm_msg_spk_comp[]) is true.
+RESULT not attacker_p1(sk_new_chain_key[]) is true.
+RESULT not attacker_p1(meta_key_new[]) is true.
+RESULT not attacker_p1(group_msg_post_evict[]) is true.
+RESULT not attacker_p1(group_name_post_evict[]) is true.
+RESULT event(AliceAcceptedBinding(b,ix_13,ik_13,ie_13)) ==> event(BobPublishedBinding(b,ix_13,ik_13,ie_13)) is true.
+RESULT event(BobAcceptedBinding(a,ix_13,ik_13,ie_13)) ==> event(AlicePublishedBinding(a,ix_13,ik_13,ie_13)) is true.
+RESULT event(BobReceivedDM(a,b,m)) ==> event(AliceSentDM(a,b,m)) is true.
+RESULT inj-event(AliceReceivedReply(b,a,m)) ==> inj-event(BobSentReply(b,a,m)) is true.
+RESULT inj-event(PcsBobReceived(a,b,m)) ==> inj-event(PcsAliceSent(a,b,m)) is true.
+RESULT event(OpkCompBobReceived(a,b,m)) ==> event(OpkCompAliceSent(a,b,m)) is true.
+RESULT inj-event(BobReceivedGroupMsg(a,b,g,m)) ==> inj-event(AliceSentGroupMsg(a,b,g,m)) is true.
+RESULT not event(AliceAcceptedBinding(b,ix_13,ik_13,ie_13)) is false.
+RESULT not event(BobAcceptedBinding(a,ix_13,ik_13,ie_13)) is false.
+RESULT not event(BobReceivedDM(a,b,m)) is false.
+RESULT not event(AliceReceivedReply(b,a,m)) is false.
+RESULT not event(BobReceivedGroupMsg(a,b,g,m)) is false.
+RESULT not event(PcsAliceSent(a,b,m)) is false.
+RESULT not event(PcsBobReceived(a,b,m)) is false.
+RESULT not event(OpkCompAliceSent(a,b,m)) is false.
+RESULT not event(OpkCompBobReceived(a,b,m)) is false.
+RESULT not event(SpkCompAliceSent(a,b,m)) is false.
+RESULT not event(SpkCompBobReceived(a,b,m)) is false.
+=== wicket_e2ee_pq.pv ===
+RESULT not attacker(mk_alice[]) is true.
+RESULT not attacker(mk_bob[]) is true.
+RESULT not attacker(vault_secret[]) is true.
+RESULT not attacker(dm_msg_pq[]) is true.
+RESULT event(AliceAcceptedBinding(b,ix,ik,ie)) ==> event(BobPublishedBinding(b,ix,ik,ie)) is true.
+RESULT inj-event(PqBobReceivedDM(a,b,m)) ==> inj-event(PqAliceSentDM(a,b,m)) is true.
+RESULT not event(AliceAcceptedBinding(b,ix,ik,ie)) is false.
+RESULT not event(PqAliceSentDM(a,b,m)) is false.
+RESULT not event(PqBobReceivedDM(a,b,m)) is false.
+=== wicket_e2ee_spk.pv ===
+RESULT not attacker(dm_msg_spk_env[]) is true.
+RESULT event(SpkEnvBobReceived(a,b,m)) ==> event(SpkEnvAliceSent(a,b,m)) is true.
+RESULT not event(SpkEnvAliceSent(a,b,m)) is false.
+RESULT not event(SpkEnvBobReceived(a,b,m)) is false.
+=== wicket_e2ee_deep.pv ===
+RESULT not attacker_p1(dm_pinned_msg[]) is true.
+RESULT not attacker_p1(dm_rot_msg[]) is true.
+RESULT not attacker_p1(group_fs_msg0[]) is true.
+RESULT not attacker_p1(dm_msg_no_opk[]) is true.
+RESULT event(PinAliceAcceptedOpk(b,ox,ok)) ==> event(PinBobPublishedOpk(b,ox,ok)) is true.
+RESULT event(PinBobReceivedDM(a,b,m)) ==> event(PinAliceSentDM(a,b,m)) is true.
+RESULT event(RotBobReceivedPreRotDM(a,b,m)) ==> event(RotAliceSentPreRotDM(a,b,m)) is true.
+RESULT event(RotAcceptedBindingK1Grace(b,ix_6,ik_6,ie_4)) ==> event(RotPublishedBindingK1(b,ix_6,ik_6,ie_4)) is true.
+RESULT event(RotAcceptedBindingAfterK2(b,ix_6,ik_6,ie_4)) ==> event(RotPublishedBindingK2(b,ix_6,ik_6,ie_4)) is true.
+RESULT inj-event(GrpSignedBobReceived(a,g,m)) ==> inj-event(GrpSignedAliceSent(a,g,m)) is true.
+RESULT event(NoOpkBobReceivedDM(a,b,m)) ==> event(NoOpkAliceSentDM(a,b,m)) is true.
+RESULT not event(PinAliceAcceptedOpk(b,ox,ok)) is false.
+RESULT not event(PinBobReceivedDM(a,b,m)) is false.
+RESULT not event(RotAcceptedBindingK1Grace(b,ix_6,ik_6,ie_4)) is false.
+RESULT not event(RotAcceptedBindingAfterK2(b,ix_6,ik_6,ie_4)) is false.
+RESULT not event(RotBobReceivedPreRotDM(a,b,m)) is false.
+RESULT not event(GrpSignedBobReceived(a,g,m)) is false.
+RESULT not event(GrpFsBobReceived0(a,g,m)) is false.
+RESULT not event(GrpFsBobReceived1(a,g,m)) is false.
+RESULT not event(NoOpkBobReceivedDM(a,b,m)) is false.
+RESULT not event(GrpFsPhase1Leaked) is false.
+=== wicket_e2ee_hax.pv ===
+RESULT not attacker(hax_group_name[]) is true.
+RESULT event(HaxBindAccepted(sa,ix_1,ik_1,ie_3)) ==> event(HaxBindPublished(sa,ix_1,ik_1,ie_3)) is true.
+RESULT event(HaxSpkAccepted(ie_3,ix_1,ik_1)) ==> event(HaxSpkPublished(ie_3,ix_1,ik_1)) is true.
+RESULT event(HaxOpkAccepted(ie_3,oid,ix_1,ik_1)) ==> event(HaxOpkPublished(ie_3,oid,ix_1,ik_1)) is true.
+RESULT event(HaxEnvAccepted(sa,p,g,m)) ==> event(HaxEnvSent(sa,p,g,m)) is true.
+RESULT event(HaxGroupNameDecrypted(g,m)) ==> event(HaxGroupNameEncrypted(g,m)) is true.
+RESULT not event(HaxBindAccepted(sa,ix_1,ik_1,ie_3)) is false.
+RESULT not event(HaxSpkAccepted(ie_3,ix_1,ik_1)) is false.
+RESULT not event(HaxOpkAccepted(ie_3,oid,ix_1,ik_1)) is false.
+RESULT not event(HaxEnvAccepted(sa,p,g,m)) is false.
+RESULT not event(HaxSkRoundtrip(ie_3,g,m)) is false.
+RESULT not event(HaxGroupNameDecrypted(g,m)) is false.
+RESULT not event(HaxMetaKeyGuardOk(m)) is false.

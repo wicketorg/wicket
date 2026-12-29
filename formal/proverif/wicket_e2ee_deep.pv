@@ -1,0 +1,94 @@
+(* Wicket v0.2.0 Deep E2EE Security Model (ProVerif 2.05)
+ *
+ * Run: proverif -lib formal/proverif/wicket_e2ee_lib.pvl -lib formal/proverif/wicket_e2ee_deep_lib.pvl formal/proverif/wicket_e2ee_deep.pv
+ * Expected: security queries `is true.`, reachability queries `is false.`
+ * (pinned verbatim in formal/proverif/expected_results.txt).
+ *
+ * Covers the deepened properties beyond wicket_e2ee.pv:
+ *  1. B1 - TOFU-pinned peers under an untrusted server/network:
+ *     After first-contact TOFU pinning, PinAlice and PinBob verify peer
+ *     identity keys against their private TOFU pin channels and never rely on
+ *     server signatures. Proves a compromised server/network cannot read
+ *     pinned DMs, forge a pinned DM, or substitute a rogue OPK (protected by
+ *     opk_sig under Bob's Ed25519 identity key).
+ *  2. B6 - Server key rotation (K1 -> K2) with stable owner_id AAD:
+ *     A pre-rotation DM whose key is derived from a Double Ratchet handshake
+ *     under stable owner_id AAD still verifies and decrypts after rotation;
+ *     K1-signed bindings are accepted during the phase-0 grace period before
+ *     K1 is retired and leaked in phase 1, and leaked K1 cannot certify a
+ *     rogue OwnerE2EEBinding after K2 is pinned in phase 1.
+ *  3. S1 - Ed25519-signed group Sender Key messages + multi-step FS:
+ *     Insider Eve holds the shared Sender Key chain key directly; Alice's
+ *     per-message Ed25519 device signature prevents forgery. Separately,
+ *     iter-0 message secrecy holds after the iter-1 chain key (ck_fs_1) is
+ *     leaked in phase 1.
+ *  4. OPK-depleted handshake path (onetime_prekey_id == 0):
+ *     Uses dedicated honest server keys (hn_sa and hn_sb). Omits DH4 and
+ *     encapsulates ML-KEM against SPK_B_mlkem768_pub.
+ *)
+
+query attacker(dm_pinned_msg);
+      attacker(dm_rot_msg);
+      attacker(group_fs_msg0);
+      attacker(dm_msg_no_opk).
+
+query a: bitstring, b: bitstring, g: bitstring, m: bitstring,
+      ox: dh_pkey, ok: kem_pkey, ix: dh_pkey, ik: kem_pkey, ie: pkey;
+      event(PinAliceAcceptedOpk(b, ox, ok)) ==> event(PinBobPublishedOpk(b, ox, ok));
+      event(PinBobReceivedDM(a, b, m)) ==> event(PinAliceSentDM(a, b, m));
+      event(RotBobReceivedPreRotDM(a, b, m)) ==> event(RotAliceSentPreRotDM(a, b, m));
+      event(RotAcceptedBindingK1Grace(b, ix, ik, ie)) ==> event(RotPublishedBindingK1(b, ix, ik, ie));
+      event(RotAcceptedBindingAfterK2(b, ix, ik, ie)) ==> event(RotPublishedBindingK2(b, ix, ik, ie));
+      inj-event(GrpSignedBobReceived(a, g, m)) ==> inj-event(GrpSignedAliceSent(a, g, m));
+      event(NoOpkBobReceivedDM(a, b, m)) ==> event(NoOpkAliceSentDM(a, b, m)).
+
+(* Reachability checks on the exact same process (expected: is false.) *)
+query a: bitstring, b: bitstring, g: bitstring, m: bitstring,
+      ox: dh_pkey, ok: kem_pkey, ix: dh_pkey, ik: kem_pkey, ie: pkey;
+      event(PinAliceAcceptedOpk(b, ox, ok));
+      event(PinBobReceivedDM(a, b, m));
+      event(RotAcceptedBindingK1Grace(b, ix, ik, ie));
+      event(RotAcceptedBindingAfterK2(b, ix, ik, ie));
+      event(RotBobReceivedPreRotDM(a, b, m));
+      event(GrpSignedBobReceived(a, g, m));
+      event(GrpFsBobReceived0(a, g, m));
+      event(GrpFsBobReceived1(a, g, m));
+      event(NoOpkBobReceivedDM(a, b, m));
+      event(GrpFsPhase1Leaked()).
+
+process
+  new sa1_mldsa: skey;
+  new sa1_ed: skey;
+  new sa2_mldsa: skey;
+  new sa2_ed: skey;
+  let sa1_mldsa_pub = mldsa_pk(sa1_mldsa) in
+  let sa1_ed_pub = ed_pk(sa1_ed) in
+
+  (* Dedicated honest server keys for OPK-depleted handshake and Bob's peer
+   * side of ServerKeyRotation *)
+  new hn_sa_mldsa: skey;
+  new hn_sa_ed: skey;
+  new hn_sb_mldsa: skey;
+  new hn_sb_ed: skey;
+  out(c, (
+    sa1_mldsa_pub, sa1_ed_pub,
+    mldsa_pk(hn_sa_mldsa), ed_pk(hn_sa_ed), mldsa_pk(hn_sb_mldsa), ed_pk(hn_sb_ed)
+  ));
+
+  (* Publish honest Alice binding for NoOpkBob *)
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let bind_a_hn = binding_payload(tag_binding, alice_key_id, dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed)) in
+  out(c, (dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed), hsign(bind_a_hn, hn_sa_mldsa, hn_sa_ed)));
+
+  (
+    !PinSetup() |
+    !PinAlice() |
+    !PinBob() |
+    !ServerKeyRotation(sa1_mldsa, sa1_ed, sa2_mldsa, sa2_ed, hn_sb_mldsa, hn_sb_ed) |
+    !GrpSignedInsider() |
+    !GrpMultiStepFS() |
+    !NoOpkAlice(mldsa_pk(hn_sb_mldsa), ed_pk(hn_sb_ed)) |
+    !NoOpkBob(hn_sb_mldsa, hn_sb_ed, mldsa_pk(hn_sa_mldsa), ed_pk(hn_sa_ed))
+  )

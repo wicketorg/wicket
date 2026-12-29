@@ -1,0 +1,468 @@
+(* Wicket v0.2.0 Deep E2EE Shared Library (ProVerif 2.05)
+ *
+ * Shared names, channels, events, and processes used by wicket_e2ee_deep.pv
+ * (security properties and reachability checks).
+ *)
+
+free dm_pinned_msg: bitstring [private].
+free dm_rot_msg: bitstring [private].
+free group_signed_msg: bitstring [private].
+free group_fs_msg0: bitstring [private].
+free group_fs_msg1: bitstring [private].
+free dm_msg_no_opk: bitstring [private].
+
+(* Private channels modeling first-contact TOFU pin state stored under MK *)
+free pin_ab_ch: channel [private].
+free pin_ba_ch: channel [private].
+
+event PinBobPublishedOpk(bitstring, dh_pkey, kem_pkey).
+event PinAliceAcceptedOpk(bitstring, dh_pkey, kem_pkey).
+event PinAliceSentDM(bitstring, bitstring, bitstring).
+event PinBobReceivedDM(bitstring, bitstring, bitstring).
+
+event RotAliceSentPreRotDM(bitstring, bitstring, bitstring).
+event RotBobReceivedPreRotDM(bitstring, bitstring, bitstring).
+event RotPublishedBindingK1(bitstring, dh_pkey, kem_pkey, pkey).
+event RotAcceptedBindingK1Grace(bitstring, dh_pkey, kem_pkey, pkey).
+event RotPublishedBindingK2(bitstring, dh_pkey, kem_pkey, pkey).
+event RotAcceptedBindingAfterK2(bitstring, dh_pkey, kem_pkey, pkey).
+
+event GrpSignedAliceSent(bitstring, bitstring, bitstring).
+event GrpSignedBobReceived(bitstring, bitstring, bitstring).
+event GrpFsBobReceived0(bitstring, bitstring, bitstring).
+event GrpFsBobReceived1(bitstring, bitstring, bitstring).
+event GrpFsPhase1Leaked().
+
+event NoOpkAliceSentDM(bitstring, bitstring, bitstring).
+event NoOpkBobReceivedDM(bitstring, bitstring, bitstring).
+
+(* 1. B1: TOFU-pinned peers under compromised local servers *)
+let PinSetup() =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let aid = make_owner_id(dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed)) in
+  let bid = make_owner_id(dh_pub(id_b_x), kem_pk(id_b_kem), ed_pk(id_b_ed)) in
+  out(pin_ab_ch, (aid, bid, dh_pub(id_b_x), kem_pk(id_b_kem), ed_pk(id_b_ed)));
+  out(pin_ba_ch, (aid, bid, dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed))).
+
+let PinAlice() =
+  in(pin_ab_ch, (aid: bitstring, bid: bitstring, id_b_x_pin: dh_pkey, id_b_kem_pin: kem_pkey, id_b_ed_pin: pkey));
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+
+  (* Receive bundle over public channel controlled by compromised server *)
+  in(c, (
+    id_b_x_rx: dh_pkey, id_b_kem_rx: kem_pkey, id_b_ed_rx: pkey,
+    spk_b_x_rx: dh_pkey, spk_b_kem_rx: kem_pkey, spk_b_sig_rx: bitstring,
+    opk_b_x_rx: dh_pkey, opk_b_kem_rx: kem_pkey, opk_b_sig_rx: bitstring
+  ));
+  (* TOFU pin check: reject any server-substituted identity keys *)
+  let (=id_b_x_pin) = id_b_x_rx in
+  let (=id_b_kem_pin) = id_b_kem_rx in
+  let (=id_b_ed_pin) = id_b_ed_rx in
+  (* Verify SPK and OPK signatures against TOFU-pinned Ed25519 identity key *)
+  let spk_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_exp) = ed_verify(spk_b_sig_rx, id_b_ed_pin) in
+  let opk_exp = opk_payload(tag_opk, opk_id_1, opk_b_x_rx, opk_b_kem_rx) in
+  let (=opk_exp) = ed_verify(opk_b_sig_rx, id_b_ed_pin) in
+  event PinAliceAcceptedOpk(bid, opk_b_x_rx, opk_b_kem_rx);
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  let ct_kem = kem_ct(opk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(opk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_pin, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let dh4 = dh_agree(opk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_pin, id_b_kem_pin, id_b_ed_pin,
+    spk_b_x_rx, spk_b_kem_rx,
+    opk_b_x_rx, opk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh(tag_pqxdh, dh1, dh2, dh3, dh4, ss_kem, ctx) in
+  new dh_a1: dh_skey;
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  new msg_id: bitstring;
+  new n1: nonce;
+  let hdr1 = dr_init_hdr(dh_pub(dh_a1), ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  (* B6: AAD uses stable owner_id, not rotating server key_id *)
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id, hdr1) in
+  event PinAliceSentDM(aid, bid, dm_pinned_msg);
+  out(c, (msg_id, hdr1, n1, aead_enc(dm_pinned_msg, mk1, n1, aad1))).
+
+let PinBob() =
+  in(pin_ba_ch, (aid: bitstring, bid: bitstring, id_a_x_pin: dh_pkey, id_a_kem_pin: kem_pkey, id_a_ed_pin: pkey));
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b_sig = ed_sign(spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub), id_b_ed) in
+
+  new opk_b_x: dh_skey;
+  new opk_b_kem: kem_skey;
+  let opk_b_x_pub = dh_pub(opk_b_x) in
+  let opk_b_kem_pub = kem_pk(opk_b_kem) in
+  let opk_b_sig = ed_sign(opk_payload(tag_opk, opk_id_1, opk_b_x_pub, opk_b_kem_pub), id_b_ed) in
+  event PinBobPublishedOpk(bid, opk_b_x_pub, opk_b_kem_pub);
+  out(c, (
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub, spk_b_sig,
+    opk_b_x_pub, opk_b_kem_pub, opk_b_sig
+  ));
+
+  in(c, (msg_id_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring));
+  let dr_init_hdr(
+    dh_a1_pub_rx: dh_pkey, ek_a_pub_rx: dh_pkey, ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey, id_a_kem_hdr: kem_pkey, id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  (* TOFU pin check: reject INIT with non-pinned sender identity keys *)
+  let (=id_a_x_pin) = id_a_x_hdr in
+  let (=id_a_kem_pin) = id_a_kem_hdr in
+  let (=id_a_ed_pin) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, opk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_pin, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let dh4_b = dh_agree(ek_a_pub_rx, opk_b_x) in
+  let ctx_b = pqxdh_ctx(
+    alice_key_id, bob_key_id,
+    id_a_x_pin, id_a_kem_pin, id_a_ed_pin,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    opk_b_x_pub, opk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh(tag_pqxdh, dh1_b, dh2_b, dh3_b, dh4_b, ss_kem_b, ctx_b) in
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event PinBobReceivedDM(aid, bid, m1_rx).
+
+(* 2. B6: Server key rotation K1 -> K2 with stable owner_id AAD *)
+let ServerKeyRotation(
+  sa1_mldsa: skey, sa1_ed: skey,
+  sa2_mldsa: skey, sa2_ed: skey,
+  sb_mldsa: skey, sb_ed: skey
+) =
+  let sa1_mldsa_pub = mldsa_pk(sa1_mldsa) in
+  let sa1_ed_pub = ed_pk(sa1_ed) in
+  let sa2_mldsa_pub = mldsa_pk(sa2_mldsa) in
+  let sa2_ed_pub = ed_pk(sa2_ed) in
+  let sb_mldsa_pub = mldsa_pk(sb_mldsa) in
+  let sb_ed_pub = ed_pk(sb_ed) in
+
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let aid = make_owner_id(dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed)) in
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let bid = make_owner_id(dh_pub(id_b_x), kem_pk(id_b_kem), ed_pk(id_b_ed)) in
+
+  (* Pre-rotation Double Ratchet session setup while K1 is active *)
+  new dh_rot_a: dh_skey;
+  let hdr_rot_a = dr_step_hdr(dh_pub(dh_rot_a)) in
+  let env_rot_a = envelope_payload(tag_peer_envelope, k1_key_id, bob_key_id, hdr_rot_a) in
+  out(c, (hdr_rot_a, hsign(env_rot_a, sa1_mldsa, sa1_ed)));
+
+  in(c, (hdr_rot_a_rx: bitstring, env_rot_a_sig_rx: bitstring));
+  let dr_step_hdr(dh_rot_a_pub_rx: dh_pkey) = hdr_rot_a_rx in
+  let hsig(era_ml: bitstring, era_ed: bitstring) = env_rot_a_sig_rx in
+  let env_rot_a_exp = envelope_payload(tag_peer_envelope, k1_key_id, bob_key_id, hdr_rot_a_rx) in
+  let (=env_rot_a_exp) = mldsa_verify(era_ml, sa1_mldsa_pub) in
+  let (=env_rot_a_exp) = ed_verify(era_ed, sa1_ed_pub) in
+
+  new dh_rot_b: dh_skey;
+  let hdr_rot_b = dr_step_hdr(dh_pub(dh_rot_b)) in
+  let env_rot_b = envelope_payload(tag_peer_envelope, bob_key_id, k1_key_id, hdr_rot_b) in
+  out(c, (hdr_rot_b, hsign(env_rot_b, sb_mldsa, sb_ed)));
+  let rk_rot_b = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_rot_a_pub_rx, dh_rot_b)) in
+
+  in(c, (hdr_rot_b_rx: bitstring, env_rot_b_sig_rx: bitstring));
+  let dr_step_hdr(dh_rot_b_pub_rx: dh_pkey) = hdr_rot_b_rx in
+  let hsig(erb_ml: bitstring, erb_ed: bitstring) = env_rot_b_sig_rx in
+  let env_rot_b_exp = envelope_payload(tag_peer_envelope, bob_key_id, k1_key_id, hdr_rot_b_rx) in
+  let (=env_rot_b_exp) = mldsa_verify(erb_ml, sb_mldsa_pub) in
+  let (=env_rot_b_exp) = ed_verify(erb_ed, sb_ed_pub) in
+  let rk_rot_a = kdf_dr_root(tag_dr_root, rk_zero, dh_agree(dh_rot_b_pub_rx, dh_rot_a)) in
+
+  (* Pre-rotation DM sent while K1 is active, using derived DR key and stable owner_id AAD *)
+  new msg_id_r: bitstring;
+  new n_r: nonce;
+  new dh_r_a: dh_skey;
+  let ck_r_a = kdf_dr_chain_init(tag_dr_root, rk_rot_a, dh_agree(dh_rot_b_pub_rx, dh_r_a)) in
+  let mk_r_a = kdf_dr_msg(tag_dr_msg, ck_r_a) in
+  let hdr_r = dr_step_hdr(dh_pub(dh_r_a)) in
+  let aad_r = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id_r, hdr_r) in
+  event RotAliceSentPreRotDM(aid, bid, dm_rot_msg);
+  out(c, (msg_id_r, hdr_r, n_r, aead_enc(dm_rot_msg, mk_r_a, n_r, aad_r)));
+
+  (* Publish K1-certified OwnerE2EEBinding (valid during the phase-0 grace period) *)
+  let bind_k1 = binding_payload(tag_binding, k1_key_id, dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed)) in
+  let bind_k1_sig = hsign(bind_k1, sa1_mldsa, sa1_ed) in
+  event RotPublishedBindingK1(k1_key_id, dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed));
+  out(c, (dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed), bind_k1_sig));
+
+  (* Server rotates K1 -> K2 with dual-signed KeyRotationStatement *)
+  let rot_stmt = key_rot_payload(tag_key_rot, k1_key_id, k2_key_id, sa2_mldsa_pub, sa2_ed_pub) in
+  let rot_sig_k1 = hsign(rot_stmt, sa1_mldsa, sa1_ed) in
+  let rot_sig_k2 = hsign(rot_stmt, sa2_mldsa, sa2_ed) in
+  out(c, (sa2_mldsa_pub, sa2_ed_pub, rot_sig_k1, rot_sig_k2));
+
+  (* Publish K2-certified OwnerE2EEBinding *)
+  let bind_k2 = binding_payload(tag_binding, k2_key_id, dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed)) in
+  let bind_k2_sig = hsign(bind_k2, sa2_mldsa, sa2_ed) in
+  event RotPublishedBindingK2(k2_key_id, dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed));
+  out(c, (dh_pub(id_a_x), kem_pk(id_a_kem), ed_pk(id_a_ed), bind_k2_sig));
+
+  (* Phase 0: Bob verifies and pins K2 BEFORE K1 is retired/leaked.
+   * Pre-rotation message still decrypts under derived DR key + stable owner_id AAD. *)
+  in(c, (
+    k2_ml_rx: pkey, k2_ed_rx: pkey, rsig1_rx: bitstring, rsig2_rx: bitstring,
+    mid_rx: bitstring, hdr_rx: bitstring, n_rx: nonce, ct_rx: bitstring
+  ));
+  let rot_exp = key_rot_payload(tag_key_rot, k1_key_id, k2_key_id, k2_ml_rx, k2_ed_rx) in
+  let hsig(r1_ml: bitstring, r1_ed: bitstring) = rsig1_rx in
+  let (=rot_exp) = mldsa_verify(r1_ml, sa1_mldsa_pub) in
+  let (=rot_exp) = ed_verify(r1_ed, sa1_ed_pub) in
+  let hsig(r2_ml: bitstring, r2_ed: bitstring) = rsig2_rx in
+  let (=rot_exp) = mldsa_verify(r2_ml, k2_ml_rx) in
+  let (=rot_exp) = ed_verify(r2_ed, k2_ed_rx) in
+
+  let dr_step_hdr(dh_r_a_pub_rx: dh_pkey) = hdr_rx in
+  let ck_r_b = kdf_dr_chain_init(tag_dr_root, rk_rot_b, dh_agree(dh_r_a_pub_rx, dh_rot_b)) in
+  let mk_r_b = kdf_dr_msg(tag_dr_msg, ck_r_b) in
+  let aad_rx = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, mid_rx, hdr_rx) in
+  let pt_rx = aead_dec(ct_rx, mk_r_b, n_rx, aad_rx) in
+  event RotBobReceivedPreRotDM(aid, bid, pt_rx);
+
+  (* Phase 0 grace period: Bob still accepts K1-signed bindings while K1 is active *)
+  in(c, (ix_g: dh_pkey, ik_g: kem_pkey, ie_g: pkey, bind_g_rx: bitstring));
+  let hsig(bg_ml: bitstring, bg_ed: bitstring) = bind_g_rx in
+  let bind_g_exp = binding_payload(tag_binding, k1_key_id, ix_g, ik_g, ie_g) in
+  let (=bind_g_exp) = mldsa_verify(bg_ml, sa1_mldsa_pub) in
+  let (=bind_g_exp) = ed_verify(bg_ed, sa1_ed_pub) in
+  event RotAcceptedBindingK1Grace(k1_key_id, ix_g, ik_g, ie_g);
+
+  (* Phase 1: grace period ends; K1 is retired and leaked to the attacker.
+   * Post-grace binding checks accept only pinned K2, so leaked K1 cannot certify
+   * a rogue binding. *)
+  phase 1;
+  out(c, (sa1_mldsa, sa1_ed));
+  in(c, (ix_rx: dh_pkey, ik_rx: kem_pkey, ie_rx: pkey, bind_rx: bitstring));
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_rx in
+  let bind_exp = binding_payload(tag_binding, k2_key_id, ix_rx, ik_rx, ie_rx) in
+  let (=bind_exp) = mldsa_verify(b_ml, k2_ml_rx) in
+  let (=bind_exp) = ed_verify(b_ed, k2_ed_rx) in
+  event RotAcceptedBindingAfterK2(k2_key_id, ix_rx, ik_rx, ie_rx).
+
+(* 3. S1: Ed25519-signed group Sender Key (insider Eve)
+ * and multi-step forward secrecy (iter 0 -> iter 1 -> phase 1 leak of ck_1). *)
+let GrpSignedInsider() =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+  let aid = make_owner_id(dh_pub(id_a_x), kem_pk(id_a_kem), id_a_ed_pub) in
+
+  new cid_eve: bitstring;
+  new ck_eve_0: symkey;
+  (* Insider Eve receives the shared Sender Key chain key directly! *)
+  out(c, (cid_eve, ck_eve_0));
+
+  new mid_s: bitstring;
+  new n_s: nonce;
+  let core_s = sk_hdr(cid_eve, sk_iter_0) in
+  let mk_s = kdf_sk_msg(tag_sk_msg, ck_eve_0) in
+  let aad_s = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, mid_s, core_s) in
+  let ct_s = aead_enc(group_signed_msg, mk_s, n_s, aad_s) in
+  let sig_s = ed_sign(sk_sig_payload(tag_sk_sig, aad_s, n_s, ct_s), id_a_ed) in
+  event GrpSignedAliceSent(aid, group_id, group_signed_msg);
+  out(c, (mid_s, sk_hdr_signed(cid_eve, sk_iter_0, sig_s), n_s, ct_s));
+
+  in(c, (mid_rx: bitstring, hdr_rx: bitstring, n_rx: nonce, ct_rx: bitstring));
+  let sk_hdr_signed(=cid_eve, =sk_iter_0, sig_rx: bitstring) = hdr_rx in
+  let core_rx = sk_hdr(cid_eve, sk_iter_0) in
+  let aad_rx = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, mid_rx, core_rx) in
+  let sig_exp = sk_sig_payload(tag_sk_sig, aad_rx, n_rx, ct_rx) in
+  let (=sig_exp) = ed_verify(sig_rx, id_a_ed_pub) in
+  let pt_rx = aead_dec(ct_rx, mk_s, n_rx, aad_rx) in
+  event GrpSignedBobReceived(aid, group_id, pt_rx).
+
+let GrpMultiStepFS() =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+  let aid = make_owner_id(dh_pub(id_a_x), kem_pk(id_a_kem), id_a_ed_pub) in
+
+  new cid_fs: bitstring;
+  new ck_fs_0: symkey;
+  let ck_fs_1 = kdf_sk_chain(tag_sk_chain, ck_fs_0) in
+  let mk_fs_0 = kdf_sk_msg(tag_sk_msg, ck_fs_0) in
+  let mk_fs_1 = kdf_sk_msg(tag_sk_msg, ck_fs_1) in
+
+  (* Iteration 0 message *)
+  new mid_0: bitstring;
+  new n_0: nonce;
+  let core_0 = sk_hdr(cid_fs, sk_iter_0) in
+  let aad_0 = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, mid_0, core_0) in
+  let ct_0 = aead_enc(group_fs_msg0, mk_fs_0, n_0, aad_0) in
+  let sig_0 = ed_sign(sk_sig_payload(tag_sk_sig, aad_0, n_0, ct_0), id_a_ed) in
+  out(c, (mid_0, sk_hdr_signed(cid_fs, sk_iter_0, sig_0), n_0, ct_0));
+
+  (* Iteration 1 message *)
+  new mid_1: bitstring;
+  new n_1: nonce;
+  let core_1 = sk_hdr(cid_fs, sk_iter_1) in
+  let aad_1 = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, mid_1, core_1) in
+  let ct_1 = aead_enc(group_fs_msg1, mk_fs_1, n_1, aad_1) in
+  let sig_1 = ed_sign(sk_sig_payload(tag_sk_sig, aad_1, n_1, ct_1), id_a_ed) in
+  out(c, (mid_1, sk_hdr_signed(cid_fs, sk_iter_1, sig_1), n_1, ct_1));
+
+  (* Receiver verifies and decrypts both iterations *)
+  in(c, (m0_rx: bitstring, h0_rx: bitstring, n0_rx: nonce, c0_rx: bitstring));
+  let sk_hdr_signed(=cid_fs, =sk_iter_0, s0_rx: bitstring) = h0_rx in
+  let a0_rx = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, m0_rx, sk_hdr(cid_fs, sk_iter_0)) in
+  let se0 = sk_sig_payload(tag_sk_sig, a0_rx, n0_rx, c0_rx) in
+  let (=se0) = ed_verify(s0_rx, id_a_ed_pub) in
+  let p0_rx = aead_dec(c0_rx, mk_fs_0, n0_rx, a0_rx) in
+  event GrpFsBobReceived0(aid, group_id, p0_rx);
+
+  in(c, (m1_rx: bitstring, h1_rx: bitstring, n1_rx: nonce, c1_rx: bitstring));
+  let sk_hdr_signed(=cid_fs, =sk_iter_1, s1_rx: bitstring) = h1_rx in
+  let a1_rx = sk_aad(tag_sk_aad, suite_sender_key, aid, group_id, m1_rx, sk_hdr(cid_fs, sk_iter_1)) in
+  let se1 = sk_sig_payload(tag_sk_sig, a1_rx, n1_rx, c1_rx) in
+  let (=se1) = ed_verify(s1_rx, id_a_ed_pub) in
+  let p1_rx = aead_dec(c1_rx, mk_fs_1, n1_rx, a1_rx) in
+  event GrpFsBobReceived1(aid, group_id, p1_rx);
+
+  (* Phase 1 leak: compromise later chain key ck_fs_1; iter-0 must stay secret *)
+  phase 1;
+  out(c, ck_fs_1);
+  event GrpFsPhase1Leaked().
+
+(* 4. OPK-depleted PQXDH handshake (onetime_prekey_id == 0) *)
+let NoOpkAlice(sb_mldsa_pub: pkey, sb_ed_pub: pkey) =
+  let id_a_x = derive_id_x25519(mk_alice) in
+  let id_a_kem = derive_id_mlkem(mk_alice) in
+  let id_a_ed = derive_id_ed(mk_alice) in
+  let id_a_x_pub = dh_pub(id_a_x) in
+  let id_a_kem_pub = kem_pk(id_a_kem) in
+  let id_a_ed_pub = ed_pk(id_a_ed) in
+  let aid = make_owner_id(id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+
+  in(c, (
+    id_b_x_rx: dh_pkey, id_b_kem_rx: kem_pkey, id_b_ed_rx: pkey, bind_b_sig_rx: bitstring,
+    spk_b_x_rx: dh_pkey, spk_b_kem_rx: kem_pkey, spk_b_sig_rx: bitstring
+  ));
+  let hsig(b_ml: bitstring, b_ed: bitstring) = bind_b_sig_rx in
+  let bind_b_exp = binding_payload(tag_binding, bob_key_id, id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+  let (=bind_b_exp) = mldsa_verify(b_ml, sb_mldsa_pub) in
+  let (=bind_b_exp) = ed_verify(b_ed, sb_ed_pub) in
+  let spk_b_exp = spk_payload(tag_spk, spk_b_x_rx, spk_b_kem_rx) in
+  let (=spk_b_exp) = ed_verify(spk_b_sig_rx, id_b_ed_rx) in
+  let bid = make_owner_id(id_b_x_rx, id_b_kem_rx, id_b_ed_rx) in
+
+  new ek_a: dh_skey;
+  let ek_a_pub = dh_pub(ek_a) in
+  new kem_r: kem_coin;
+  (* OPK-depleted: encapsulate ML-KEM against SPK_B_mlkem768_pub, omit DH4 *)
+  let ct_kem = kem_ct(spk_b_kem_rx, kem_r) in
+  let ss_kem = kem_ss_enc(spk_b_kem_rx, kem_r) in
+  let dh1 = dh_agree(spk_b_x_rx, id_a_x) in
+  let dh2 = dh_agree(id_b_x_rx, ek_a) in
+  let dh3 = dh_agree(spk_b_x_rx, ek_a) in
+  let ctx = pqxdh_ctx_no_opk(
+    alice_key_id, bob_key_id,
+    id_a_x_pub, id_a_kem_pub, id_a_ed_pub,
+    id_b_x_rx, id_b_kem_rx, id_b_ed_rx,
+    spk_b_x_rx, spk_b_kem_rx,
+    ek_a_pub, ct_kem
+  ) in
+  let sk = kdf_pqxdh_no_opk(tag_pqxdh, dh1, dh2, dh3, ss_kem, ctx) in
+  new dh_a1: dh_skey;
+  let ck_a1 = kdf_dr_chain_init(tag_dr_root, sk, dh_agree(spk_b_x_rx, dh_a1)) in
+  let mk1 = kdf_dr_msg(tag_dr_msg, ck_a1) in
+  new msg_id: bitstring;
+  new n1: nonce;
+  let hdr1 = dr_init_hdr_no_opk(dh_pub(dh_a1), ek_a_pub, ct_kem, id_a_x_pub, id_a_kem_pub, id_a_ed_pub) in
+  let aad1 = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id, hdr1) in
+  event NoOpkAliceSentDM(aid, bid, dm_msg_no_opk);
+  out(c, (msg_id, hdr1, n1, aead_enc(dm_msg_no_opk, mk1, n1, aad1))).
+
+let NoOpkBob(sb_mldsa: skey, sb_ed: skey, sa_mldsa_pub: pkey, sa_ed_pub: pkey) =
+  let id_b_x = derive_id_x25519(mk_bob) in
+  let id_b_kem = derive_id_mlkem(mk_bob) in
+  let id_b_ed = derive_id_ed(mk_bob) in
+  let id_b_x_pub = dh_pub(id_b_x) in
+  let id_b_kem_pub = kem_pk(id_b_kem) in
+  let id_b_ed_pub = ed_pk(id_b_ed) in
+  let bid = make_owner_id(id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+
+  let bind_b = binding_payload(tag_binding, bob_key_id, id_b_x_pub, id_b_kem_pub, id_b_ed_pub) in
+  let bind_b_sig = hsign(bind_b, sb_mldsa, sb_ed) in
+  new spk_b_x: dh_skey;
+  new spk_b_kem: kem_skey;
+  let spk_b_x_pub = dh_pub(spk_b_x) in
+  let spk_b_kem_pub = kem_pk(spk_b_kem) in
+  let spk_b_sig = ed_sign(spk_payload(tag_spk, spk_b_x_pub, spk_b_kem_pub), id_b_ed) in
+  out(c, (id_b_x_pub, id_b_kem_pub, id_b_ed_pub, bind_b_sig, spk_b_x_pub, spk_b_kem_pub, spk_b_sig));
+
+  in(c, (id_a_x_rx: dh_pkey, id_a_kem_rx: kem_pkey, id_a_ed_rx: pkey, bind_a_sig_rx: bitstring));
+  let hsig(a_ml: bitstring, a_ed: bitstring) = bind_a_sig_rx in
+  let bind_a_exp = binding_payload(tag_binding, alice_key_id, id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+  let (=bind_a_exp) = mldsa_verify(a_ml, sa_mldsa_pub) in
+  let (=bind_a_exp) = ed_verify(a_ed, sa_ed_pub) in
+  let aid = make_owner_id(id_a_x_rx, id_a_kem_rx, id_a_ed_rx) in
+
+  in(c, (msg_id_rx: bitstring, hdr1_rx: bitstring, n1_rx: nonce, ct1_rx: bitstring));
+  let dr_init_hdr_no_opk(
+    dh_a1_pub_rx: dh_pkey, ek_a_pub_rx: dh_pkey, ct_kem_rx: bitstring,
+    id_a_x_hdr: dh_pkey, id_a_kem_hdr: kem_pkey, id_a_ed_hdr: pkey
+  ) = hdr1_rx in
+  let (=id_a_x_rx) = id_a_x_hdr in
+  let (=id_a_kem_rx) = id_a_kem_hdr in
+  let (=id_a_ed_rx) = id_a_ed_hdr in
+
+  let ss_kem_b = kem_dec(ct_kem_rx, spk_b_kem) in
+  let dh1_b = dh_agree(id_a_x_rx, spk_b_x) in
+  let dh2_b = dh_agree(ek_a_pub_rx, id_b_x) in
+  let dh3_b = dh_agree(ek_a_pub_rx, spk_b_x) in
+  let ctx_b = pqxdh_ctx_no_opk(
+    alice_key_id, bob_key_id,
+    id_a_x_rx, id_a_kem_rx, id_a_ed_rx,
+    id_b_x_pub, id_b_kem_pub, id_b_ed_pub,
+    spk_b_x_pub, spk_b_kem_pub,
+    ek_a_pub_rx, ct_kem_rx
+  ) in
+  let sk_b = kdf_pqxdh_no_opk(tag_pqxdh, dh1_b, dh2_b, dh3_b, ss_kem_b, ctx_b) in
+  let ck_a1_b = kdf_dr_chain_init(tag_dr_root, sk_b, dh_agree(dh_a1_pub_rx, spk_b_x)) in
+  let mk1_b = kdf_dr_msg(tag_dr_msg, ck_a1_b) in
+  let aad1_b = dr_aad(tag_dr_aad, suite_pqxdh_dr, aid, bid, dm_conv_id, msg_id_rx, hdr1_rx) in
+  let m1_rx = aead_dec(ct1_rx, mk1_b, n1_rx, aad1_b) in
+  event NoOpkBobReceivedDM(aid, bid, m1_rx).

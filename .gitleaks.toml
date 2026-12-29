@@ -32,3 +32,9 @@ regexes = [
   '''^29d3a44f8723dc640239100c365423a312934ac80239212ac3df3421a2098123$''',
   '''^80ba3192c803ce965ea371d5ff073cf0f43b6a2ab576b208426e11409c09b9b0$''',
 ]
+
+[[allowlists]]
+description = "ProVerif model comment prose, not a secret"
+condition = "AND"
+paths = ['''^formal/proverif/.*\.pvl?$''']
+regexes = ['''^Ed25519-signed$''']

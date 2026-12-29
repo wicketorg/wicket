@@ -1,0 +1,203 @@
+(*****************************************************************)
+(* Wicket symbolic crypto prelude for hax-generated lib.pvl      *)
+(*                                                               *)
+(* Loaded in place of formal/proverif/generated/missingdecl.pvl: *)
+(*   proverif -lib formal/proverif/hax_prooflibs/primitives.pvl  *)
+(*            -lib formal/proverif/hax_prooflibs/result.pvl      *)
+(*            -lib formal/proverif/hax_prooflibs/cryptolib.pvl   *)
+(*            -lib formal/proverif/wicket_crypto_prelude.pvl     *)
+(*            -lib formal/proverif/generated/lib.pvl             *)
+(*            formal/proverif/wicket_e2ee_hax.pv                 *)
+(*                                                               *)
+(* Provides Dolev-Yao equations for the abstract crypto traits   *)
+(* extracted from crypto-core/crates/proto/src/lib.rs, plus the  *)
+(* integer literal constants (> 16) emitted by hax.              *)
+(*                                                               *)
+(* Checks not visible to these symbolic primitives:              *)
+(*  - Length checks: `has_len` and `len_in_range` ignore the     *)
+(*    expected length bounds and only reject empty slices.       *)
+(*  - All-zero key rejection: `is_all_zero` matches only the     *)
+(*    single distinguished constant `zero_bytes`.                *)
+(*  - `slice_to_32` is modeled as the identity function.         *)
+(*  - ML-KEM-768 implicit rejection: `hax_kem_dec` fails on a    *)
+(*    wrong ciphertext rather than returning a pseudo-random     *)
+(*    shared secret.                                             *)
+(* Consequently, the hax models do not verify input-length or    *)
+(* zero-key validation in `verify_*` functions (those are        *)
+(* covered by Rust unit and negative-vector tests).              *)
+(*****************************************************************)
+
+(* Dummy trait receiver value passed to extracted generic functions *)
+const hax_crypto_ops: bitstring.
+(* Distinguished all-zero byte slice rejected by ByteOps::is_all_zero *)
+const zero_bytes: bitstring.
+
+(* Integer literals > 16 referenced by formal/proverif/generated/lib.pvl *)
+const nat_100: bitstring.
+const nat_1000: bitstring.
+const nat_101: bitstring.
+const nat_102: bitstring.
+const nat_103: bitstring.
+const nat_104: bitstring.
+const nat_105: bitstring.
+const nat_107: bitstring.
+const nat_108: bitstring.
+const nat_1088: bitstring.
+const nat_109: bitstring.
+const nat_110: bitstring.
+const nat_111: bitstring.
+const nat_112: bitstring.
+const nat_113: bitstring.
+const nat_114: bitstring.
+const nat_115: bitstring.
+const nat_116: bitstring.
+const nat_117: bitstring.
+const nat_118: bitstring.
+const nat_1184: bitstring.
+const nat_119: bitstring.
+const nat_120: bitstring.
+const nat_121: bitstring.
+const nat_16384: bitstring.
+const nat_17: bitstring.
+const nat_18: bitstring.
+const nat_19: bitstring.
+const nat_1952: bitstring.
+const nat_20: bitstring.
+const nat_21: bitstring.
+const nat_22: bitstring.
+const nat_23: bitstring.
+const nat_24: bitstring.
+const nat_25: bitstring.
+const nat_255: bitstring.
+const nat_256: bitstring.
+const nat_26: bitstring.
+const nat_28: bitstring.
+const nat_29: bitstring.
+const nat_31: bitstring.
+const nat_32: bitstring.
+const nat_3309: bitstring.
+const nat_36: bitstring.
+const nat_45: bitstring.
+const nat_49: bitstring.
+const nat_50: bitstring.
+const nat_53: bitstring.
+const nat_54: bitstring.
+const nat_55: bitstring.
+const nat_56: bitstring.
+const nat_57: bitstring.
+const nat_60: bitstring.
+const nat_64: bitstring.
+const nat_88: bitstring.
+const nat_97: bitstring.
+const nat_98: bitstring.
+const nat_99: bitstring.
+
+(* Abstract saturating_sub (referenced by should_rotate_sender_key) *)
+fun core__num__Impl_3__saturating_sub(bitstring, bitstring): bitstring.
+
+(* SHA-256 and base64url encoding *)
+fun hax_sha256(bitstring): bitstring.
+fun hax_b64u(bitstring): bitstring [data].
+letfun crypto_core_proto__HashSha256__sha256(ops: bitstring, data: bitstring) =
+  hax_sha256(data).
+letfun crypto_core_proto__ByteOps__base64url_encode_no_pad(ops: bitstring, data: bitstring) =
+  hax_b64u(data).
+
+(* ByteOps helpers (lengths are symbolic; empty slices are still rejected) *)
+letfun crypto_core_proto__ByteOps__constant_time_eq(ops: bitstring, a: bitstring, b: bitstring) =
+  let (=a) = b in True() else False().
+letfun crypto_core_proto__ByteOps__is_all_zero(ops: bitstring, data: bitstring) =
+  let (=zero_bytes) = data in True() else False().
+letfun crypto_core_proto__ByteOps__has_len(ops: bitstring, data: bitstring, expected: bitstring) =
+  let (=rust_primitives__hax__array_nil()) = data in False() else True().
+letfun crypto_core_proto__ByteOps__len_in_range(
+  ops: bitstring, data: bitstring, min_len: bitstring, max_len: bitstring
+) =
+  let (=rust_primitives__hax__array_nil()) = data in False() else True().
+reduc forall ops: bitstring, a: bitstring, b: bitstring, mid: bitstring;
+  crypto_core_proto__ByteOps__split_at(ops, array_concat(a, b), mid) =
+    rust_primitives__hax__Tuple2__Tuple2(a, b).
+
+(* HKDF-SHA256 and ArrayConv *)
+fun hax_hkdf(bitstring, bitstring, bitstring, bitstring): bitstring.
+fun hax_hkdf_rk(bitstring): bitstring.
+fun hax_hkdf_ck(bitstring): bitstring.
+letfun crypto_core_proto__HkdfSha256__hkdf_sha256(
+  ops: bitstring, ikm: bitstring, salt: bitstring, info: bitstring, out_len: bitstring
+) =
+  hax_hkdf(ikm, salt, info, out_len).
+letfun crypto_core_proto__ArrayConv__slice_to_32(ops: bitstring, data: bitstring) =
+  data.
+letfun crypto_core_proto__ArrayConv__split_two_32(ops: bitstring, data: bitstring) =
+  rust_primitives__hax__Tuple2__Tuple2(hax_hkdf_rk(data), hax_hkdf_ck(data)).
+
+(* AES-256-GCM AEAD (key, nonce, aad, plaintext) *)
+fun hax_aead_seal(bitstring, bitstring, bitstring, bitstring): bitstring.
+reduc forall k: bitstring, n: bitstring, ad: bitstring, pt: bitstring;
+  hax_aead_open(k, n, ad, hax_aead_seal(k, n, ad, pt)) = pt.
+letfun crypto_core_proto__Aead__seal(
+  ops: bitstring, key: bitstring, nonce: bitstring, aad: bitstring, pt: bitstring
+) =
+  hax_aead_seal(key, nonce, aad, pt).
+letfun crypto_core_proto__Aead__open(
+  ops: bitstring, key: bitstring, nonce: bitstring, aad: bitstring, ct: bitstring
+) =
+  hax_aead_open(key, nonce, aad, ct).
+
+(* X25519 Diffie-Hellman *)
+fun hax_dh_pub(bitstring): bitstring.
+fun hax_dh_agree(bitstring, bitstring): bitstring.
+equation forall x: bitstring, y: bitstring;
+  hax_dh_agree(x, hax_dh_pub(y)) = hax_dh_agree(y, hax_dh_pub(x)).
+letfun crypto_core_proto__X25519Dh__x25519_dh(
+  ops: bitstring, priv_bytes: bitstring, pub_bytes: bitstring
+) =
+  hax_dh_agree(priv_bytes, pub_bytes).
+
+(* ML-KEM-768 *)
+fun hax_kem_pk(bitstring): bitstring.
+fun hax_kem_ct(bitstring, bitstring): bitstring.
+fun hax_kem_ss(bitstring, bitstring): bitstring.
+reduc forall dk: bitstring, r: bitstring;
+  hax_kem_dec(dk, hax_kem_ct(hax_kem_pk(dk), r)) = hax_kem_ss(hax_kem_pk(dk), r).
+letfun crypto_core_proto__MlKem768__ml_kem_encapsulate(ops: bitstring, ek_pub: bitstring) =
+  new r: bitstring;
+  rust_primitives__hax__Tuple2__Tuple2(hax_kem_ct(ek_pub, r), hax_kem_ss(ek_pub, r)).
+letfun crypto_core_proto__MlKem768__ml_kem_decapsulate(
+  ops: bitstring, dk_seed: bitstring, ct: bitstring
+) =
+  hax_kem_dec(dk_seed, ct).
+
+(* Ed25519 *)
+fun hax_ed_pk(bitstring): bitstring.
+fun hax_ed_sign(bitstring, bitstring): bitstring.
+reduc forall sk: bitstring, m: bitstring;
+  hax_ed_verify(hax_ed_pk(sk), m, hax_ed_sign(sk, m)) = True().
+letfun crypto_core_proto__Ed25519Sign__sign_ed25519(
+  ops: bitstring, priv_seed: bitstring, msg: bitstring
+) =
+  hax_ed_sign(priv_seed, msg).
+letfun crypto_core_proto__Ed25519Verify__verify_ed25519(
+  ops: bitstring, pub_key: bitstring, msg: bitstring, sig: bitstring
+) =
+  let (=True()) = hax_ed_verify(pub_key, msg, sig) in True() else False().
+
+(* Hybrid server signature: mldsa65-ed25519-v1 explicit AND-combiner *)
+fun hax_mldsa_pk(bitstring): bitstring.
+fun hax_mldsa_sign(bitstring, bitstring): bitstring.
+reduc forall sk: bitstring, m: bitstring;
+  hax_mldsa_verify(hax_mldsa_pk(sk), m, hax_mldsa_sign(sk, m)) = True().
+
+fun hax_hybrid_pk(bitstring, bitstring): bitstring [data].
+fun hax_hybrid_sig(bitstring, bitstring): bitstring [data].
+letfun hax_hybrid_sign(msg: bitstring, mldsa_sk: bitstring, ed_sk: bitstring) =
+  hax_hybrid_sig(hax_mldsa_sign(mldsa_sk, msg), hax_ed_sign(ed_sk, msg)).
+letfun crypto_core_proto__HybridSignVerify__verify_hybrid(
+  ops: bitstring, pub_key: bitstring, msg: bitstring, sig: bitstring
+) =
+  let hax_hybrid_pk(ml_pk: bitstring, ed_pk_v: bitstring) = pub_key in
+  let hax_hybrid_sig(ml_sig: bitstring, ed_sig: bitstring) = sig in
+  (let (=True()) = hax_mldsa_verify(ml_pk, msg, ml_sig) in
+   (let (=True()) = hax_ed_verify(ed_pk_v, msg, ed_sig) in True() else False())
+   else False())
+  else False().
