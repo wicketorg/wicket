@@ -1,6 +1,6 @@
 [tools]
 go = "1.27.5"
-node = "26"
+node = "26.15.1"
 mkcert = "1.4.4"
 trivy = "0.77.0"
 crane = "0.22.1"
