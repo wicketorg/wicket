@@ -57,9 +57,8 @@ message SearchMessageResult {
 ```
 
 ### Data model
-Proposed (depends on `message-encryption` threat model):
-- If plaintext stays readable by the server: SQLite FTS5 virtual table (`messages_fts`) kept in sync via triggers on `messages` (excluding `is_system = 1` or configurable).
-- If `message-encryption` adopts true client-side E2EE: server cannot index plaintext; search must move to client-side indexing (in-memory or encrypted IndexedDB) after browser decryption.
+Proposed (settled by v0.2.0 browser-to-browser E2EE):
+- Because `message-encryption` ships client-side E2EE, the server cannot index plaintext message bodies; search must run client-side (in-memory or encrypted IndexedDB) after browser decryption.
 
 ### Data flow
 
@@ -85,7 +84,7 @@ Proposed: debounce input (e.g. 150-250 ms), cap result page size (e.g. 50), avoi
 - Repo rules (`AGENTS.md`): "Strict linting", "No-CGO SQLite", "Codegen", "npm security", "Commit-per-step workflow", "Documentation".
 
 ## Open questions
-- Dependency on `message-encryption`: will message bodies remain plaintext to the server (allowing SQLite FTS5) or become client-side E2EE (requiring browser-side search)? (blocks 1, 2)
+- Settled by `message-encryption` (v0.2.0): message bodies are client-side E2EE, so search requires browser-side indexing after decryption rather than server-side SQLite FTS5.
 - Does `modernc.org/sqlite` build with FTS5 enabled under `CGO_ENABLED=0` in this repo's pinned version? (blocks 1)
 - Ranking and matching semantics: exact phrase, prefix matching, case/diacritic folding, and inclusion of system events? (blocks 1)
 - Filters: conversation scope, sender, date range, or only plain query text in v1? (blocks 1, 2)
@@ -105,4 +104,4 @@ Proposed: debounce input (e.g. 150-250 ms), cap result page size (e.g. 50), avoi
   - Checks: `make gen && make lint && make test`
 
 ## Overlaps
-- `message-encryption`: encrypted message bodies prevent plaintext server-side FTS5 indexing and may require client-side search instead. Agreed: to be settled during grilling.
+- `message-encryption` (shipped in v0.2.0): encrypted message bodies prevent plaintext server-side FTS5 indexing; search must run client-side.
