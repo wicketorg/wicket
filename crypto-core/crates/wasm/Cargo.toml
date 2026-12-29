@@ -15,7 +15,7 @@ crypto-core-proto = { path = "../proto" }
 ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize"] }
 fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-65"] }
 getrandom = { version = "0.2", features = ["js"] }
-hkdf = "0.12"
+hkdf = "0.13"
 ml-kem = { version = "0.2", default-features = false, features = ["deterministic"] }
 sha2 = "0.10"
 subtle = "2"
