@@ -277,12 +277,12 @@ jobs:
           path: |
             ~/.cache/hax-9eb0656b8b
             ~/.rustup/toolchains/nightly-2025-11-08-*
-          key: hax-${{ runner.os }}-${{ steps.os.outputs.version }}-9eb0656b8b37579cc6e76070ea0fdae854ef0c84-v2
+          key: hax-${{ runner.os }}-${{ steps.os.outputs.version }}-9eb0656b8b37579cc6e76070ea0fdae854ef0c84-v3
       - name: Install pinned hax (pereq-dev/hax@9eb0656b8b)
         run: |
           set -euo pipefail
           HAX_DIR="$HOME/.cache/hax-9eb0656b8b"
-          if [ ! -x "$HAX_DIR/cargo-hax" ] || [ ! -x "$HAX_DIR/driver-hax-frontend-exporter" ] || [ ! -x "$HAX_DIR/hax-engine" ] || ! ls "$HOME/.rustup/toolchains"/nightly-2025-11-08-* >/dev/null 2>&1; then
+          if [ ! -x "$HAX_DIR/cargo-hax" ] || [ ! -x "$HAX_DIR/driver-hax-frontend-exporter" ] || [ ! -x "$HAX_DIR/hax-engine" ] || [ ! -x "$HAX_DIR/hax-rust-engine" ] || ! ls "$HOME/.rustup/toolchains"/nightly-2025-11-08-* >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y --no-install-recommends opam m4 pkg-config libgmp-dev
             if [ ! -d "$HOME/.opam" ]; then
               opam init --bare --disable-sandboxing -y
@@ -303,8 +303,17 @@ jobs:
             cp "$(command -v cargo-hax)" "$HAX_DIR/cargo-hax"
             cp "$(command -v driver-hax-frontend-exporter)" "$HAX_DIR/driver-hax-frontend-exporter"
             cp "$(command -v hax-engine)" "$HAX_DIR/hax-engine"
+            cp "$(command -v hax-rust-engine)" "$HAX_DIR/hax-rust-engine"
+            # Remove ~/.cargo/bin copies so cache-miss runs exercise $HAX_DIR identically to cache-hit runs.
+            rm -f \
+              "$HOME/.cargo/bin/cargo-hax" \
+              "$HOME/.cargo/bin/driver-hax-frontend-exporter" \
+              "$HOME/.cargo/bin/hax-export-json-schemas" \
+              "$HOME/.cargo/bin/hax-rust-engine"
           fi
           echo "$HAX_DIR" >> "$GITHUB_PATH"
+      - name: Run hax extraction
+        run: make hax
       - name: Save hax extraction toolchain cache
         if: steps.hax-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -312,11 +321,10 @@ jobs:
           path: |
             ~/.cache/hax-9eb0656b8b
             ~/.rustup/toolchains/nightly-2025-11-08-*
-          key: hax-${{ runner.os }}-${{ steps.os.outputs.version }}-9eb0656b8b37579cc6e76070ea0fdae854ef0c84-v2
+          key: hax-${{ runner.os }}-${{ steps.os.outputs.version }}-9eb0656b8b37579cc6e76070ea0fdae854ef0c84-v3
       - name: Verify hax extraction is up to date
         run: |
           set -euo pipefail
-          make hax
           git diff --exit-code formal/proverif/generated
           test -s formal/proverif/hax_prooflibs/primitives.pvl
           test -s formal/proverif/hax_prooflibs/result.pvl
