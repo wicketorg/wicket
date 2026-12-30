@@ -123,16 +123,64 @@ func EqualJitterBackoff(attempt int64, baseBackoff, maxBackoff time.Duration) ti
 	return half + time.Duration(n.Int64())
 }
 
+// DeliveryOutcome describes the result of processing a single queued row in DeliveryEngine.
+type DeliveryOutcome uint8
+
+const (
+	// DeliveryNoOp indicates queue state did not progress (for example, context
+	// cancellation, transient storage error, or row no longer due).
+	DeliveryNoOp DeliveryOutcome = iota
+	DeliverySucceeded
+	DeliveryRetry
+	DeliveryServerKeyBackoff
+	DeliveryPermanentFailure
+	DeliveryOrphaned
+)
+
+// String returns a human-readable representation of DeliveryOutcome.
+func (o DeliveryOutcome) String() string {
+	switch o {
+	case DeliveryNoOp:
+		return "no_op"
+	case DeliverySucceeded:
+		return "succeeded"
+	case DeliveryRetry:
+		return "retry"
+	case DeliveryServerKeyBackoff:
+		return "server_key_backoff"
+	case DeliveryPermanentFailure:
+		return "permanent_failure"
+	case DeliveryOrphaned:
+		return "orphaned"
+	default:
+		return fmt.Sprintf("unknown(%d)", uint8(o))
+	}
+}
+
+// Progressed reports whether this outcome advanced queue state and should wake
+// the delivery loop immediately to dispatch newly unblocked rows.
+func (o DeliveryOutcome) Progressed() bool {
+	switch o {
+	case DeliverySucceeded, DeliveryRetry, DeliveryServerKeyBackoff, DeliveryPermanentFailure, DeliveryOrphaned:
+		return true
+	case DeliveryNoOp:
+		return false
+	default:
+		return false
+	}
+}
+
 // DeliveryEngineConfig configures a DeliveryEngine.
-type DeliveryEngineConfig[Row any] struct {
+type DeliveryEngineConfig[Row any, Key comparable] struct {
 	// Name identifies this queue in log messages (e.g. "outbox", "control_outbox").
 	Name string
 
 	// MaxWorkers bounds concurrent deliveries. Defaults to DefaultMaxWorkers (8).
 	MaxWorkers int
 
-	// MaxInFlightPerPeer caps concurrent deliveries per peer.
-	// Defaults to DefaultMaxInFlightPerPeer (2).
+	// MaxInFlightPerPeer caps concurrent deliveries per peer when PeerID is set.
+	// When PeerID is non-nil and MaxInFlightPerPeer <= 0, it defaults to
+	// DefaultMaxInFlightPerPeer (2). When PeerID is nil, per-peer capping is disabled.
 	MaxInFlightPerPeer int
 
 	// BaseBackoff sets the initial exponential backoff delay.
@@ -163,19 +211,20 @@ type DeliveryEngineConfig[Row any] struct {
 	// ok is false when the queue is empty or lookup fails. Required.
 	NextAttemptAt func(ctx context.Context) (nextMs int64, ok bool)
 
-	// RowID returns the unique row identifier for in-flight deduplication. Required.
-	RowID func(row Row) int64
+	// RowKey returns the unique comparable key for in-flight deduplication. Required.
+	RowKey func(row Row) Key
 
-	// PeerID returns the destination peer identifier for per-peer capping. Required.
+	// PeerID optionally returns the destination peer identifier for per-peer
+	// capping. When nil, per-peer capping is disabled.
 	PeerID func(row Row) int64
 
-	// Deliver processes one due row and reports whether queue state progressed. Required.
-	Deliver func(ctx context.Context, row Row) bool
+	// Deliver processes one due row and returns its explicit DeliveryOutcome. Required.
+	Deliver func(ctx context.Context, row Row) DeliveryOutcome
 }
 
 // DeliveryEngine runs a fair-scheduled outbound worker loop with bounded total
-// and per-peer concurrency, wake/done signaling, and equal-jitter backoff.
-type DeliveryEngine[Row any] struct {
+// and optional per-peer concurrency, wake/done signaling, and equal-jitter backoff.
+type DeliveryEngine[Row any, Key comparable] struct {
 	name               string
 	maxWorkers         int
 	maxInFlightPerPeer int
@@ -188,31 +237,28 @@ type DeliveryEngine[Row any] struct {
 
 	listDue       func(ctx context.Context, nowMs int64, perPeerLimit int64, rowLimit int64) ([]Row, error)
 	nextAttemptAt func(ctx context.Context) (nextMs int64, ok bool)
-	rowID         func(row Row) int64
+	rowKey        func(row Row) Key
 	peerID        func(row Row) int64
-	deliver       func(ctx context.Context, row Row) bool
+	deliver       func(ctx context.Context, row Row) DeliveryOutcome
 
 	wakeCh chan struct{}
 	doneCh chan struct{}
 
 	mu              sync.Mutex
-	inFlight        map[int64]struct{}
+	inFlight        map[Key]struct{}
 	inFlightPerPeer map[int64]int
 }
 
 // NewDeliveryEngine constructs a DeliveryEngine from cfg.
-func NewDeliveryEngine[Row any](cfg DeliveryEngineConfig[Row]) (*DeliveryEngine[Row], error) {
+func NewDeliveryEngine[Row any, Key comparable](cfg DeliveryEngineConfig[Row, Key]) (*DeliveryEngine[Row, Key], error) {
 	if cfg.ListDue == nil {
 		return nil, errors.New("listDue is required")
 	}
 	if cfg.NextAttemptAt == nil {
 		return nil, errors.New("nextAttemptAt is required")
 	}
-	if cfg.RowID == nil {
-		return nil, errors.New("rowID is required")
-	}
-	if cfg.PeerID == nil {
-		return nil, errors.New("peerID is required")
+	if cfg.RowKey == nil {
+		return nil, errors.New("rowKey is required")
 	}
 	if cfg.Deliver == nil {
 		return nil, errors.New("deliver is required")
@@ -228,9 +274,14 @@ func NewDeliveryEngine[Row any](cfg DeliveryEngineConfig[Row]) (*DeliveryEngine[
 		maxWorkers = DefaultMaxWorkers
 	}
 
-	maxInFlightPerPeer := cfg.MaxInFlightPerPeer
-	if maxInFlightPerPeer <= 0 {
-		maxInFlightPerPeer = DefaultMaxInFlightPerPeer
+	maxInFlightPerPeer := 0
+	var inFlightPerPeer map[int64]int
+	if cfg.PeerID != nil {
+		maxInFlightPerPeer = cfg.MaxInFlightPerPeer
+		if maxInFlightPerPeer <= 0 {
+			maxInFlightPerPeer = DefaultMaxInFlightPerPeer
+		}
+		inFlightPerPeer = make(map[int64]int, maxWorkers)
 	}
 
 	baseBackoff := cfg.BaseBackoff
@@ -268,7 +319,7 @@ func NewDeliveryEngine[Row any](cfg DeliveryEngineConfig[Row]) (*DeliveryEngine[
 		}
 	}
 
-	return &DeliveryEngine[Row]{
+	return &DeliveryEngine[Row, Key]{
 		name:               name,
 		maxWorkers:         maxWorkers,
 		maxInFlightPerPeer: maxInFlightPerPeer,
@@ -280,23 +331,38 @@ func NewDeliveryEngine[Row any](cfg DeliveryEngineConfig[Row]) (*DeliveryEngine[
 		logger:             logger,
 		listDue:            cfg.ListDue,
 		nextAttemptAt:      cfg.NextAttemptAt,
-		rowID:              cfg.RowID,
+		rowKey:             cfg.RowKey,
 		peerID:             cfg.PeerID,
 		deliver:            cfg.Deliver,
 		wakeCh:             make(chan struct{}, 1),
 		doneCh:             make(chan struct{}, 1),
-		inFlight:           make(map[int64]struct{}, maxWorkers),
-		inFlightPerPeer:    make(map[int64]int, maxWorkers),
+		inFlight:           make(map[Key]struct{}, maxWorkers),
+		inFlightPerPeer:    inFlightPerPeer,
 	}, nil
 }
 
 // Backoff returns the retry delay for a 1-indexed failed attempt.
-func (e *DeliveryEngine[Row]) Backoff(attempt int64) time.Duration {
+func (e *DeliveryEngine[Row, Key]) Backoff(attempt int64) time.Duration {
 	return e.backoffFn(attempt)
 }
 
+// NextRetry computes the next retry schedule for a failed attempt. It
+// increments attempts, applies the engine's backoff floored at max(minDelay, 0),
+// and reports exhausted when nowMs has reached deadlineMs or the next attempt
+// would fall after deadlineMs.
+func (e *DeliveryEngine[Row, Key]) NextRetry(
+	nowMs, deadlineMs, attempts int64,
+	minDelay time.Duration,
+) (nextAttemptMs, nextAttempts int64, exhausted bool) {
+	nextAttempts = attempts + 1
+	delay := max(e.backoffFn(nextAttempts), max(minDelay, 0))
+	nextAttemptMs = nowMs + delay.Milliseconds()
+	exhausted = nowMs >= deadlineMs || nextAttemptMs > deadlineMs
+	return nextAttemptMs, nextAttempts, exhausted
+}
+
 // Wake signals the engine loop to inspect the queue immediately.
-func (e *DeliveryEngine[Row]) Wake() {
+func (e *DeliveryEngine[Row, Key]) Wake() {
 	select {
 	case e.wakeCh <- struct{}{}:
 	default:
@@ -305,7 +371,7 @@ func (e *DeliveryEngine[Row]) Wake() {
 
 // Run executes the delivery loop until ctx is canceled, then waits for all
 // in-flight deliveries to finish before returning.
-func (e *DeliveryEngine[Row]) Run(ctx context.Context) {
+func (e *DeliveryEngine[Row, Key]) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
@@ -334,7 +400,7 @@ func (e *DeliveryEngine[Row]) Run(ctx context.Context) {
 // DrainDue synchronously dispatches all currently due rows and waits for them
 // to finish, repeating until no due rows remain or ctx is canceled. It returns
 // the total number of rows dispatched. Intended for deterministic tests.
-func (e *DeliveryEngine[Row]) DrainDue(ctx context.Context) int {
+func (e *DeliveryEngine[Row, Key]) DrainDue(ctx context.Context) int {
 	total := 0
 	for ctx.Err() == nil {
 		var wg sync.WaitGroup
@@ -348,11 +414,51 @@ func (e *DeliveryEngine[Row]) DrainDue(ctx context.Context) int {
 	return total
 }
 
-func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGroup) int {
+func (e *DeliveryEngine[Row, Key]) inFlightCount() int {
 	e.mu.Lock()
-	inFlightCount := len(e.inFlight)
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	return len(e.inFlight)
+}
 
+func (e *DeliveryEngine[Row, Key]) tryAcquire(key Key, peerID int64) (acquired, full bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if len(e.inFlight) >= e.maxWorkers {
+		return false, true
+	}
+	if _, busy := e.inFlight[key]; busy {
+		return false, false
+	}
+	if e.peerID != nil && e.maxInFlightPerPeer > 0 && e.inFlightPerPeer[peerID] >= e.maxInFlightPerPeer {
+		return false, false
+	}
+	e.inFlight[key] = struct{}{}
+	if e.peerID != nil && e.maxInFlightPerPeer > 0 {
+		e.inFlightPerPeer[peerID]++
+	}
+	return true, false
+}
+
+func (e *DeliveryEngine[Row, Key]) release(key Key, peerID int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, ok := e.inFlight[key]; !ok {
+		return
+	}
+	delete(e.inFlight, key)
+	if e.peerID != nil && e.maxInFlightPerPeer > 0 {
+		if e.inFlightPerPeer[peerID] <= 1 {
+			delete(e.inFlightPerPeer, peerID)
+		} else {
+			e.inFlightPerPeer[peerID]--
+		}
+	}
+}
+
+func (e *DeliveryEngine[Row, Key]) dispatchDue(ctx context.Context, wg *sync.WaitGroup) int {
+	inFlightCount := e.inFlightCount()
 	if inFlightCount >= e.maxWorkers {
 		return 0
 	}
@@ -372,52 +478,39 @@ func (e *DeliveryEngine[Row]) dispatchDue(ctx context.Context, wg *sync.WaitGrou
 			return dispatched
 		}
 
-		id := e.rowID(row)
-		peerID := e.peerID(row)
+		key := e.rowKey(row)
+		var peerID int64
+		if e.peerID != nil {
+			peerID = e.peerID(row)
+		}
 
-		e.mu.Lock()
-		if len(e.inFlight) >= e.maxWorkers {
-			e.mu.Unlock()
+		acquired, full := e.tryAcquire(key, peerID)
+		if full {
 			return dispatched
 		}
-		if _, busy := e.inFlight[id]; busy {
-			e.mu.Unlock()
+		if !acquired {
 			continue
 		}
-		if e.inFlightPerPeer[peerID] >= e.maxInFlightPerPeer {
-			e.mu.Unlock()
-			continue
-		}
-		e.inFlight[id] = struct{}{}
-		e.inFlightPerPeer[peerID]++
-		e.mu.Unlock()
 		dispatched++
 
 		wg.Go(func() {
-			progressed := false
+			outcome := DeliveryNoOp
 			defer func() {
-				e.mu.Lock()
-				delete(e.inFlight, id)
-				if e.inFlightPerPeer[peerID] <= 1 {
-					delete(e.inFlightPerPeer, peerID)
-				} else {
-					e.inFlightPerPeer[peerID]--
-				}
-				e.mu.Unlock()
-				if progressed {
+				e.release(key, peerID)
+				if outcome.Progressed() {
 					select {
 					case e.doneCh <- struct{}{}:
 					default:
 					}
 				}
 			}()
-			progressed = e.deliver(ctx, row)
+			outcome = e.deliver(ctx, row)
 		})
 	}
 	return dispatched
 }
 
-func (e *DeliveryEngine[Row]) nextSleepDelay(ctx context.Context) time.Duration {
+func (e *DeliveryEngine[Row, Key]) nextSleepDelay(ctx context.Context) time.Duration {
 	nextAttemptMs, ok := e.nextAttemptAt(ctx)
 	if !ok {
 		return e.pollInterval

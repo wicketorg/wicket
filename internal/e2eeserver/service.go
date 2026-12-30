@@ -802,6 +802,43 @@ func (s *Service) GetRatchetState(
 	}, nil
 }
 
+var (
+	// ErrRatchetStateNotFound is returned when PutRatchetState targets a non-existent
+	// session_id with expected_version > 0.
+	ErrRatchetStateNotFound = errors.New("ratchet state not found")
+
+	// ErrRatchetStateConflict is returned when PutRatchetState hits a CAS version
+	// mismatch (duplicate create at expected_version == 0 or stale expected_version > 0).
+	ErrRatchetStateConflict = errors.New("ratchet state version conflict")
+)
+
+// RatchetOwnerKind identifies the cascade-delete owner category for a ratchet_states row.
+type RatchetOwnerKind uint8
+
+const (
+	RatchetOwnerUnlinked RatchetOwnerKind = iota
+	RatchetOwnerPeer
+	RatchetOwnerConversation
+)
+
+type ratchetOwner struct {
+	kind RatchetOwnerKind
+	id   int64
+}
+
+func (o ratchetOwner) sqlColumns() (convID, peerID sql.NullInt64) {
+	switch o.kind {
+	case RatchetOwnerPeer:
+		return sql.NullInt64{}, sql.NullInt64{Int64: o.id, Valid: true}
+	case RatchetOwnerConversation:
+		return sql.NullInt64{Int64: o.id, Valid: true}, sql.NullInt64{}
+	case RatchetOwnerUnlinked:
+		return sql.NullInt64{}, sql.NullInt64{}
+	default:
+		return sql.NullInt64{}, sql.NullInt64{}
+	}
+}
+
 // resolveRatchetStateOwner links non-pin ratchet_states rows to their owning
 // conversation or peer so removing a contact or group cascades stale session
 // state automatically. Peer identity pins ("peer-pin:*") and owner-level rows
@@ -810,16 +847,16 @@ func resolveRatchetStateOwner(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	sessionID string,
-) (sql.NullInt64, sql.NullInt64, error) {
+) (ratchetOwner, error) {
 	if peerPublicID, ok := strings.CutPrefix(sessionID, "dm:"); ok && peerPublicID != "" {
 		peerRow, err := q.GetPeerByPublicID(ctx, peerPublicID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return sql.NullInt64{}, sql.NullInt64{}, nil
+			return ratchetOwner{kind: RatchetOwnerUnlinked}, nil
 		}
 		if err != nil {
-			return sql.NullInt64{}, sql.NullInt64{}, fmt.Errorf("lookup peer for ratchet state: %w", err)
+			return ratchetOwner{}, fmt.Errorf("lookup peer for ratchet state: %w", err)
 		}
-		return sql.NullInt64{}, sql.NullInt64{Int64: peerRow.ID, Valid: true}, nil
+		return ratchetOwner{kind: RatchetOwnerPeer, id: peerRow.ID}, nil
 	}
 
 	var groupPublicID string
@@ -835,15 +872,15 @@ func resolveRatchetStateOwner(
 	if groupPublicID != "" {
 		convRow, err := q.GetConversationByPublicID(ctx, groupPublicID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return sql.NullInt64{}, sql.NullInt64{}, nil
+			return ratchetOwner{kind: RatchetOwnerUnlinked}, nil
 		}
 		if err != nil {
-			return sql.NullInt64{}, sql.NullInt64{}, fmt.Errorf("lookup conversation for ratchet state: %w", err)
+			return ratchetOwner{}, fmt.Errorf("lookup conversation for ratchet state: %w", err)
 		}
-		return sql.NullInt64{Int64: convRow.ID, Valid: true}, sql.NullInt64{}, nil
+		return ratchetOwner{kind: RatchetOwnerConversation, id: convRow.ID}, nil
 	}
 
-	return sql.NullInt64{}, sql.NullInt64{}, nil
+	return ratchetOwner{kind: RatchetOwnerUnlinked}, nil
 }
 
 // PutRatchetState atomically creates (expected_version == 0) or updates
@@ -869,14 +906,16 @@ func (s *Service) PutRatchetState(
 
 	nowMs := s.now().UnixMilli()
 	var newVersion int64
-	var conflict bool
+	var casErr error
 
 	txErr := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		owner, ownerErr := resolveRatchetStateOwner(ctx, q, sessionID)
+		if ownerErr != nil {
+			return ownerErr
+		}
+		convID, peerID := owner.sqlColumns()
+
 		if expected == 0 {
-			convID, peerID, ownerErr := resolveRatchetStateOwner(ctx, q, sessionID)
-			if ownerErr != nil {
-				return ownerErr
-			}
 			rows, insErr := q.InsertRatchetState(ctx, sqlcgen.InsertRatchetStateParams{
 				SessionID:      sessionID,
 				Ciphertext:     req.GetCiphertext(),
@@ -889,24 +928,33 @@ func (s *Service) PutRatchetState(
 				return insErr
 			}
 			if rows == 0 {
-				conflict = true
+				casErr = ErrRatchetStateConflict
 				return nil
 			}
 			newVersion = 1
 			return nil
 		}
+
 		rows, updErr := q.UpdateRatchetStateCAS(ctx, sqlcgen.UpdateRatchetStateCASParams{
-			Ciphertext: req.GetCiphertext(),
-			Nonce:      req.GetNonce(),
-			UpdatedAt:  nowMs,
-			SessionID:  sessionID,
-			Version:    expected,
+			Ciphertext:     req.GetCiphertext(),
+			Nonce:          req.GetNonce(),
+			UpdatedAt:      nowMs,
+			ConversationID: convID,
+			PeerID:         peerID,
+			SessionID:      sessionID,
+			Version:        expected,
 		})
 		if updErr != nil {
 			return updErr
 		}
 		if rows == 0 {
-			conflict = true
+			if _, lookupErr := q.GetRatchetState(ctx, sessionID); errors.Is(lookupErr, sql.ErrNoRows) {
+				casErr = ErrRatchetStateNotFound
+				return nil
+			} else if lookupErr != nil {
+				return lookupErr
+			}
+			casErr = ErrRatchetStateConflict
 			return nil
 		}
 		newVersion = expected + 1
@@ -915,12 +963,19 @@ func (s *Service) PutRatchetState(
 	if txErr != nil {
 		return nil, connect.Errorf(connect.CodeInternal, "put ratchet state: %v", txErr).WithCause(txErr)
 	}
-	if conflict {
+	if errors.Is(casErr, ErrRatchetStateNotFound) {
+		s.logger.Warn("ratchet_state_not_found_total",
+			"session_id", sessionID,
+			"expected_version", expected,
+		)
+		return nil, connect.NewError(connect.CodeNotFound, "ratchet state not found").WithCause(ErrRatchetStateNotFound)
+	}
+	if errors.Is(casErr, ErrRatchetStateConflict) {
 		s.logger.Warn("ratchet_cas_conflict_total",
 			"session_id", sessionID,
 			"expected_version", expected,
 		)
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "ratchet state version conflict; reload and retry")
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "ratchet state version conflict; reload and retry").WithCause(ErrRatchetStateConflict)
 	}
 
 	return &wicketv1.PutRatchetStateResponse{

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,9 +176,18 @@ func TestBrokerFanOutSlowSubscriberAndUnsubscribe(t *testing.T) {
 	broker := events.NewBroker()
 	t.Cleanup(broker.Close)
 
-	ch1, unsub1 := broker.Subscribe()
-	ch2, unsub2 := broker.Subscribe()
-	slowCh, unsubSlow := broker.Subscribe()
+	ch1, unsub1, err := broker.Subscribe()
+	if err != nil {
+		t.Fatalf("Subscribe ch1: %v", err)
+	}
+	ch2, unsub2, err := broker.Subscribe()
+	if err != nil {
+		t.Fatalf("Subscribe ch2: %v", err)
+	}
+	slowCh, unsubSlow, err := broker.Subscribe()
+	if err != nil {
+		t.Fatalf("Subscribe slowCh: %v", err)
+	}
 
 	if got := broker.SubscriberCount(); got != 3 {
 		t.Fatalf("SubscriberCount = %d, want 3", got)
@@ -250,9 +262,18 @@ func TestBrokerSessionChangeFanOutAndUnsubscribe(t *testing.T) {
 	broker := events.NewBroker()
 	t.Cleanup(broker.Close)
 
-	ch1, unsub1 := broker.SubscribeSessionChange()
-	ch2, unsub2 := broker.SubscribeSessionChange()
-	slowCh, unsubSlow := broker.SubscribeSessionChange()
+	ch1, unsub1, err := broker.SubscribeSessionChange()
+	if err != nil {
+		t.Fatalf("SubscribeSessionChange ch1: %v", err)
+	}
+	ch2, unsub2, err := broker.SubscribeSessionChange()
+	if err != nil {
+		t.Fatalf("SubscribeSessionChange ch2: %v", err)
+	}
+	slowCh, unsubSlow, err := broker.SubscribeSessionChange()
+	if err != nil {
+		t.Fatalf("SubscribeSessionChange slowCh: %v", err)
+	}
 
 	// Multiple notifications coalesce to 1 without blocking.
 	for range 10 {
@@ -814,5 +835,78 @@ func TestSubscribeEventsEndsImmediatelyOnSessionChange(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("stream did not end immediately after NotifySessionChange")
+	}
+}
+
+func TestBrokerClosedRejectsSubscribeAndLogsDroppedEphemeral(t *testing.T) {
+	t.Parallel()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	broker := events.NewBrokerWithLogger(logger)
+
+	if got := broker.State(); got != events.BrokerOpen {
+		t.Fatalf("initial State = %v, want BrokerOpen", got)
+	}
+
+	// Fill ephemeral buffer (capacity 8) and publish one more to verify drop warning log.
+	ephCh, unsubEph, err := broker.SubscribeEphemeral()
+	if err != nil {
+		t.Fatalf("SubscribeEphemeral: %v", err)
+	}
+	defer unsubEph()
+
+	ev := &wicketv1.SubscribeEventsResponse{
+		Event: &wicketv1.SubscribeEventsResponse_StreamReady{
+			StreamReady: &wicketv1.StreamReady{Cursor: 1},
+		},
+	}
+	for range 9 {
+		broker.PublishEphemeral(ev)
+	}
+	if len(ephCh) != 8 {
+		t.Fatalf("ephemeral buffer len = %d, want 8", len(ephCh))
+	}
+	if !strings.Contains(logBuf.String(), "dropped ephemeral event") {
+		t.Fatalf("expected warning log for dropped ephemeral event, got %q", logBuf.String())
+	}
+
+	// Close transitions broker to BrokerClosed and rejects all new Subscribe* calls.
+	broker.Close()
+	if got := broker.State(); got != events.BrokerClosed {
+		t.Fatalf("State after Close = %v, want BrokerClosed", got)
+	}
+	if _, _, subErr := broker.Subscribe(); !errors.Is(subErr, events.ErrBrokerClosed) {
+		t.Fatalf("Subscribe after Close = %v, want ErrBrokerClosed", subErr)
+	}
+	if _, _, subErr := broker.SubscribeSessionChange(); !errors.Is(subErr, events.ErrBrokerClosed) {
+		t.Fatalf("SubscribeSessionChange after Close = %v, want ErrBrokerClosed", subErr)
+	}
+	if _, _, subErr := broker.SubscribeEphemeral(); !errors.Is(subErr, events.ErrBrokerClosed) {
+		t.Fatalf("SubscribeEphemeral after Close = %v, want ErrBrokerClosed", subErr)
+	}
+}
+
+func TestParseStreamCursor(t *testing.T) {
+	t.Parallel()
+
+	tail, err := events.ParseStreamCursor(0)
+	if err != nil {
+		t.Fatalf("ParseStreamCursor(0): %v", err)
+	}
+	if tail.Kind != events.CursorTail || tail.WireID() != 0 {
+		t.Fatalf("ParseStreamCursor(0) = %+v, want CursorTail/0", tail)
+	}
+
+	after, err := events.ParseStreamCursor(42)
+	if err != nil {
+		t.Fatalf("ParseStreamCursor(42): %v", err)
+	}
+	if after.Kind != events.CursorAfter || after.WireID() != 42 {
+		t.Fatalf("ParseStreamCursor(42) = %+v, want CursorAfter/42", after)
+	}
+
+	if _, negErr := events.ParseStreamCursor(-1); connect.CodeOf(negErr) != connect.CodeInvalidArgument {
+		t.Fatalf("ParseStreamCursor(-1) code = %v, want InvalidArgument", connect.CodeOf(negErr))
 	}
 }

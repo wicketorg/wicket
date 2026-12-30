@@ -442,6 +442,9 @@ export function createMockClients(options?: { serverKeySeed?: number }) {
         ciphertext: Uint8Array;
       }) => {
         const entry = ratchetStates.get(req.sessionId);
+        if (!entry && req.expectedVersion > 0n) {
+          throw new ConnectError("ratchet state not found", Code.NotFound);
+        }
         const currentVersion = entry?.version ?? 0n;
         if (currentVersion !== req.expectedVersion) {
           throw new ConnectError(

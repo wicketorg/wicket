@@ -103,7 +103,19 @@ VALUES (?, 1, ?, ?, ?, ?, ?);
 
 -- name: UpdateRatchetStateCAS :execrows
 UPDATE ratchet_states
-SET version = version + 1, ciphertext = ?, nonce = ?, updated_at = ?
+SET
+    version = version + 1,
+    ciphertext = ?,
+    nonce = ?,
+    updated_at = ?,
+    conversation_id = CASE
+        WHEN conversation_id IS NULL AND peer_id IS NULL THEN ?
+        ELSE conversation_id
+    END,
+    peer_id = CASE
+        WHEN conversation_id IS NULL AND peer_id IS NULL THEN ?
+        ELSE peer_id
+    END
 WHERE session_id = ? AND version = ?;
 
 -- name: UpdateMessageVaultCiphertext :execrows

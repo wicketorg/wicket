@@ -276,7 +276,7 @@ Not relevant: internal state-machine refactor with no user-facing or `AGENTS.md`
     - All Tier 2 bugs listed under Security and privacy have regression tests and pass stress runs (proving User stories 2, 4).
   - Checks: `make gen && make lint && make test && make test-e2e && make build`; `-count=10` stress runs on modified Go tests and repeated parallel runs on modified Vitest suites.
 
-- [ ] 3. Tier 3: Refactor infrastructure, transport, and worker lifecycles (MR)
+- [x] 3. Tier 3: Refactor infrastructure, transport, and worker lifecycles (MR)
   - Needs: 2
   - Done when:
     - All Tier 3 lifecycles have explicit state types and guards: Event Stream (backend cursor/broker + frontend reconnect/backoff/unauthenticated handling), Control Outbox (with `maxRetryWindow` and `Observer` parity on `backoffServerKeyDecrypt`) & Outbound `DeliveryEngine` (`DeliveryOutcome`), App Background Worker & Shutdown (`BackgroundState`), Server DEK/KEK Wrapping & Offline Rotation, `ratchet_states` Ownership & CAS errors (with DB `CHECK`), and Crypto-Core WASM Loader readiness.

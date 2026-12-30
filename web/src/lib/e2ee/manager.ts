@@ -1392,7 +1392,8 @@ export class E2EEManager {
       } catch (err) {
         if (
           err instanceof ConnectError &&
-          err.code === Code.FailedPrecondition &&
+          (err.code === Code.FailedPrecondition ||
+            err.code === Code.NotFound) &&
           attempt + 1 < MAX_CAS_RETRIES
         ) {
           continue;
@@ -2381,7 +2382,7 @@ export class E2EEManager {
   ): Promise<void> {
     const { masterKey } = this.requireKeys();
     const sessionId = peerPinSessionId(peerId);
-    const localState = await this.loadLocalPeerPinState(peerId);
+    let localState = await this.loadLocalPeerPinState(peerId);
 
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
       const loaded =
@@ -2485,9 +2486,13 @@ export class E2EEManager {
           } catch (err) {
             if (
               err instanceof ConnectError &&
-              err.code === Code.FailedPrecondition &&
+              (err.code === Code.FailedPrecondition ||
+                err.code === Code.NotFound) &&
               attempt + 1 < MAX_CAS_RETRIES
             ) {
+              if (localState.phase === "unpinned") {
+                localState = remoteState;
+              }
               continue;
             }
             throw err;

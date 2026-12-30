@@ -171,7 +171,10 @@ func TestPairingPayloadEventDelivery(t *testing.T) {
 		t.Fatal("expected *events.Broker")
 	}
 
-	ch, unsub := broker.SubscribeEphemeral()
+	ch, unsub, err := broker.SubscribeEphemeral()
+	if err != nil {
+		t.Fatalf("SubscribeEphemeral: %v", err)
+	}
 	defer unsub()
 
 	ctx := auth.WithSessionID(t.Context(), 42)

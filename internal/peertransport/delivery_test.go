@@ -104,53 +104,59 @@ func TestDeliveryEngineValidationAndDefaults(t *testing.T) {
 	noopList := func(context.Context, int64, int64, int64) ([]fakeRow, error) { return nil, nil }
 	noopNext := func(context.Context) (int64, bool) { return 0, false }
 	noopID := func(r fakeRow) int64 { return r.id }
-	noopDeliver := func(context.Context, fakeRow) bool { return false }
+	noopDeliver := func(context.Context, fakeRow) DeliveryOutcome { return DeliveryNoOp }
 
-	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 		NextAttemptAt: noopNext,
-		RowID:         noopID,
+		RowKey:        noopID,
 		PeerID:        noopID,
 		Deliver:       noopDeliver,
 	}); err == nil {
 		t.Fatal("expected error when ListDue is nil")
 	}
-	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 		ListDue: noopList,
-		RowID:   noopID,
+		RowKey:  noopID,
 		PeerID:  noopID,
 		Deliver: noopDeliver,
 	}); err == nil {
 		t.Fatal("expected error when NextAttemptAt is nil")
 	}
-	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 		ListDue:       noopList,
 		NextAttemptAt: noopNext,
 		PeerID:        noopID,
 		Deliver:       noopDeliver,
 	}); err == nil {
-		t.Fatal("expected error when RowID is nil")
+		t.Fatal("expected error when RowKey is nil")
 	}
-	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 		ListDue:       noopList,
 		NextAttemptAt: noopNext,
-		RowID:         noopID,
-		Deliver:       noopDeliver,
-	}); err == nil {
-		t.Fatal("expected error when PeerID is nil")
-	}
-	if _, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
-		ListDue:       noopList,
-		NextAttemptAt: noopNext,
-		RowID:         noopID,
+		RowKey:        noopID,
 		PeerID:        noopID,
 	}); err == nil {
 		t.Fatal("expected error when Deliver is nil")
 	}
 
-	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+	engNoPeer, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
+		ListDue:            noopList,
+		NextAttemptAt:      noopNext,
+		RowKey:             noopID,
+		MaxInFlightPerPeer: 3,
+		Deliver:            noopDeliver,
+	})
+	if err != nil {
+		t.Fatalf("NewDeliveryEngine without PeerID: %v", err)
+	}
+	if engNoPeer.maxInFlightPerPeer != 0 {
+		t.Fatalf("maxInFlightPerPeer without PeerID = %d, want 0", engNoPeer.maxInFlightPerPeer)
+	}
+
+	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 		ListDue:       noopList,
 		NextAttemptAt: noopNext,
-		RowID:         noopID,
+		RowKey:        noopID,
 		PeerID:        noopID,
 		Deliver:       noopDeliver,
 	})
@@ -175,16 +181,16 @@ func TestDeliveryEngineNextSleepDelay(t *testing.T) {
 	var nextMs atomic.Int64
 	var hasNext atomic.Bool
 
-	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 		PollInterval: 5 * time.Second,
 		Now:          func() time.Time { return now },
 		ListDue:      func(context.Context, int64, int64, int64) ([]fakeRow, error) { return nil, nil },
 		NextAttemptAt: func(context.Context) (int64, bool) {
 			return nextMs.Load(), hasNext.Load()
 		},
-		RowID:   func(r fakeRow) int64 { return r.id },
+		RowKey:  func(r fakeRow) int64 { return r.id },
 		PeerID:  func(r fakeRow) int64 { return r.peerID },
-		Deliver: func(context.Context, fakeRow) bool { return false },
+		Deliver: func(context.Context, fakeRow) DeliveryOutcome { return DeliveryNoOp },
 	})
 	if err != nil {
 		t.Fatalf("NewDeliveryEngine: %v", err)
@@ -234,7 +240,7 @@ func TestDeliveryEngineFairnessPerPeerCapWakeAndDrain(t *testing.T) {
 		var exited atomic.Bool
 		var finishedInFlight atomic.Bool
 
-		eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+		eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 			Name:               "test",
 			MaxWorkers:         3,
 			MaxInFlightPerPeer: 2,
@@ -270,9 +276,9 @@ func TestDeliveryEngineFairnessPerPeerCapWakeAndDrain(t *testing.T) {
 				}
 				return 0, true
 			},
-			RowID:  func(r fakeRow) int64 { return r.id },
+			RowKey: func(r fakeRow) int64 { return r.id },
 			PeerID: func(r fakeRow) int64 { return r.peerID },
-			Deliver: func(_ context.Context, r fakeRow) bool {
+			Deliver: func(_ context.Context, r fakeRow) DeliveryOutcome {
 				tCur := totalActive.Add(1)
 				for {
 					prev := totalMax.Load()
@@ -295,7 +301,7 @@ func TestDeliveryEngineFairnessPerPeerCapWakeAndDrain(t *testing.T) {
 					case peer200Done <- struct{}{}:
 					default:
 					}
-					return true
+					return DeliverySucceeded
 				}
 
 				pCur := peer100Active.Add(1)
@@ -315,7 +321,7 @@ func TestDeliveryEngineFairnessPerPeerCapWakeAndDrain(t *testing.T) {
 				<-release100
 				peer100Active.Add(-1)
 				finishedInFlight.Store(true)
-				return false
+				return DeliveryNoOp
 			},
 		})
 		if err != nil {
@@ -371,7 +377,7 @@ func TestDeliveryEngineWakeFromIdle(t *testing.T) {
 		rows := make([]fakeRow, 0, 1)
 		delivered := make(chan int64, 1)
 
-		eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow]{
+		eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
 			Name:               "wake-test",
 			MaxWorkers:         2,
 			MaxInFlightPerPeer: 1,
@@ -391,14 +397,14 @@ func TestDeliveryEngineWakeFromIdle(t *testing.T) {
 				}
 				return 0, true
 			},
-			RowID:  func(r fakeRow) int64 { return r.id },
+			RowKey: func(r fakeRow) int64 { return r.id },
 			PeerID: func(r fakeRow) int64 { return r.peerID },
-			Deliver: func(_ context.Context, r fakeRow) bool {
+			Deliver: func(_ context.Context, r fakeRow) DeliveryOutcome {
 				mu.Lock()
 				rows = nil
 				mu.Unlock()
 				delivered <- r.id
-				return true
+				return DeliverySucceeded
 			},
 		})
 		if err != nil {
@@ -653,6 +659,307 @@ func TestSignedPeerCall(t *testing.T) {
 		}
 		if called {
 			t.Fatal("expected remote call to be skipped on canceled context")
+		}
+	})
+}
+
+func TestDeliveryOutcomeAndInFlightBookkeeping(t *testing.T) {
+	t.Parallel()
+
+	if DeliveryNoOp.Progressed() {
+		t.Fatal("DeliveryNoOp.Progressed() = true, want false")
+	}
+	for _, outcome := range []DeliveryOutcome{
+		DeliverySucceeded,
+		DeliveryRetry,
+		DeliveryServerKeyBackoff,
+		DeliveryPermanentFailure,
+		DeliveryOrphaned,
+	} {
+		if !outcome.Progressed() {
+			t.Fatalf("%v.Progressed() = false, want true", outcome)
+		}
+		if outcome.String() == "" {
+			t.Fatalf("%v.String() is empty", outcome)
+		}
+	}
+
+	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
+		MaxWorkers:         2,
+		MaxInFlightPerPeer: 1,
+		ListDue:            func(context.Context, int64, int64, int64) ([]fakeRow, error) { return nil, nil },
+		NextAttemptAt:      func(context.Context) (int64, bool) { return 0, false },
+		RowKey:             func(r fakeRow) int64 { return r.id },
+		PeerID:             func(r fakeRow) int64 { return r.peerID },
+		Deliver:            func(context.Context, fakeRow) DeliveryOutcome { return DeliveryNoOp },
+	})
+	if err != nil {
+		t.Fatalf("NewDeliveryEngine: %v", err)
+	}
+
+	// Acquire row 1 for peer 10.
+	if acq, full := eng.tryAcquire(1, 10); !acq || full {
+		t.Fatalf("tryAcquire(1, 10) = (%v, %v), want (true, false)", acq, full)
+	}
+	// Duplicate row 1 is rejected without touching per-peer count.
+	if acq, full := eng.tryAcquire(1, 10); acq || full {
+		t.Fatalf("duplicate tryAcquire(1, 10) = (%v, %v), want (false, false)", acq, full)
+	}
+	// Second row for peer 10 is rejected by per-peer cap.
+	if acq, full := eng.tryAcquire(2, 10); acq || full {
+		t.Fatalf("per-peer capped tryAcquire(2, 10) = (%v, %v), want (false, false)", acq, full)
+	}
+	// Acquire row 3 for peer 20 fills maxWorkers (2).
+	if acq, full := eng.tryAcquire(3, 20); !acq || full {
+		t.Fatalf("tryAcquire(3, 20) = (%v, %v), want (true, false)", acq, full)
+	}
+	// Next acquire sees full = true.
+	if acq, full := eng.tryAcquire(4, 30); acq || !full {
+		t.Fatalf("tryAcquire(4, 30) when full = (%v, %v), want (false, true)", acq, full)
+	}
+
+	// Releasing row 1 twice must not corrupt peer 10's count or global count.
+	eng.release(1, 10)
+	eng.release(1, 10)
+	if got := eng.inFlightCount(); got != 1 {
+		t.Fatalf("inFlightCount = %d, want 1", got)
+	}
+	eng.release(3, 20)
+	if got := eng.inFlightCount(); got != 0 {
+		t.Fatalf("inFlightCount = %d, want 0", got)
+	}
+	eng.mu.Lock()
+	perPeerLen := len(eng.inFlightPerPeer)
+	eng.mu.Unlock()
+	if perPeerLen != 0 {
+		t.Fatalf("inFlightPerPeer has %d stale entries, want 0", perPeerLen)
+	}
+}
+
+func TestDeliveryEngineNextRetry(t *testing.T) {
+	t.Parallel()
+
+	var backoffDelay time.Duration
+	var gotAttempt int64
+	eng, err := NewDeliveryEngine(DeliveryEngineConfig[fakeRow, int64]{
+		Backoff: func(attempt int64) time.Duration {
+			gotAttempt = attempt
+			return backoffDelay
+		},
+		ListDue:       func(context.Context, int64, int64, int64) ([]fakeRow, error) { return nil, nil },
+		NextAttemptAt: func(context.Context) (int64, bool) { return 0, false },
+		RowKey:        func(r fakeRow) int64 { return r.id },
+		Deliver:       func(context.Context, fakeRow) DeliveryOutcome { return DeliveryNoOp },
+	})
+	if err != nil {
+		t.Fatalf("NewDeliveryEngine: %v", err)
+	}
+
+	const nowMs int64 = 10_000
+
+	cases := []struct {
+		name          string
+		backoff       time.Duration
+		minDelay      time.Duration
+		attempts      int64
+		deadlineMs    int64
+		wantNextMs    int64
+		wantAttempts  int64
+		wantExhausted bool
+	}{
+		{
+			name:          "backoff_above_min_delay",
+			backoff:       5 * time.Second,
+			minDelay:      time.Second,
+			attempts:      2,
+			deadlineMs:    20_000,
+			wantNextMs:    15_000,
+			wantAttempts:  3,
+			wantExhausted: false,
+		},
+		{
+			name:          "min_delay_floor_applied",
+			backoff:       200 * time.Millisecond,
+			minDelay:      time.Second,
+			attempts:      0,
+			deadlineMs:    20_000,
+			wantNextMs:    11_000,
+			wantAttempts:  1,
+			wantExhausted: false,
+		},
+		{
+			name:          "negative_backoff_and_min_delay_floored_to_zero",
+			backoff:       -5 * time.Second,
+			minDelay:      -time.Second,
+			attempts:      4,
+			deadlineMs:    10_001,
+			wantNextMs:    10_000,
+			wantAttempts:  5,
+			wantExhausted: false,
+		},
+		{
+			name:          "exact_deadline_not_exhausted_when_now_before_deadline",
+			backoff:       5 * time.Second,
+			minDelay:      0,
+			attempts:      0,
+			deadlineMs:    15_000,
+			wantNextMs:    15_000,
+			wantAttempts:  1,
+			wantExhausted: false,
+		},
+		{
+			name:          "next_attempt_past_deadline_exhausted",
+			backoff:       5 * time.Second,
+			minDelay:      0,
+			attempts:      1,
+			deadlineMs:    14_999,
+			wantNextMs:    15_000,
+			wantAttempts:  2,
+			wantExhausted: true,
+		},
+		{
+			name:          "now_at_deadline_exhausted_even_with_zero_delay",
+			backoff:       0,
+			minDelay:      0,
+			attempts:      0,
+			deadlineMs:    nowMs,
+			wantNextMs:    nowMs,
+			wantAttempts:  1,
+			wantExhausted: true,
+		},
+		{
+			name:          "now_past_deadline_exhausted",
+			backoff:       0,
+			minDelay:      0,
+			attempts:      0,
+			deadlineMs:    nowMs - 1,
+			wantNextMs:    nowMs,
+			wantAttempts:  1,
+			wantExhausted: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backoffDelay = tc.backoff
+			gotAttempt = -1
+			nextMs, nextAttempts, exhausted := eng.NextRetry(nowMs, tc.deadlineMs, tc.attempts, tc.minDelay)
+			if gotAttempt != tc.wantAttempts {
+				t.Fatalf("Backoff called with attempt %d, want %d", gotAttempt, tc.wantAttempts)
+			}
+			if nextMs != tc.wantNextMs || nextAttempts != tc.wantAttempts || exhausted != tc.wantExhausted {
+				t.Fatalf("NextRetry = (%d, %d, %v), want (%d, %d, %v)",
+					nextMs, nextAttempts, exhausted, tc.wantNextMs, tc.wantAttempts, tc.wantExhausted)
+			}
+		})
+	}
+}
+
+type compositeRowKey struct {
+	conversationID int64
+	expectedKeyID  string
+}
+
+type compositeRow struct {
+	key compositeRowKey
+}
+
+func TestDeliveryEngineStructKeyWithoutPeerCap(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		rows := []compositeRow{
+			{key: compositeRowKey{conversationID: 1, expectedKeyID: "key-a"}},
+			{key: compositeRowKey{conversationID: 1, expectedKeyID: "key-a"}}, // duplicate key
+			{key: compositeRowKey{conversationID: 2, expectedKeyID: "key-b"}},
+			{key: compositeRowKey{conversationID: 3, expectedKeyID: "key-c"}},
+		}
+
+		var gotPerPeerLimit atomic.Int64
+		gotPerPeerLimit.Store(-1)
+		delivered := make(map[compositeRowKey]int)
+		started := make(chan compositeRowKey, 4)
+		release := make(chan struct{})
+
+		eng, err := NewDeliveryEngine(DeliveryEngineConfig[compositeRow, compositeRowKey]{
+			Name:         "struct-key-test",
+			MaxWorkers:   2,
+			PollInterval: time.Hour,
+			ListDue: func(_ context.Context, _ int64, perPeerLimit int64, rowLimit int64) ([]compositeRow, error) {
+				gotPerPeerLimit.Store(perPeerLimit)
+				mu.Lock()
+				defer mu.Unlock()
+				n := min(len(rows), int(rowLimit))
+				out := make([]compositeRow, n)
+				copy(out, rows[:n])
+				return out, nil
+			},
+			NextAttemptAt: func(context.Context) (int64, bool) {
+				mu.Lock()
+				defer mu.Unlock()
+				return 0, len(rows) > 0
+			},
+			RowKey: func(r compositeRow) compositeRowKey { return r.key },
+			Deliver: func(_ context.Context, r compositeRow) DeliveryOutcome {
+				started <- r.key
+				<-release
+				mu.Lock()
+				delivered[r.key]++
+				kept := rows[:0]
+				for _, cur := range rows {
+					if cur.key != r.key {
+						kept = append(kept, cur)
+					}
+				}
+				rows = kept
+				mu.Unlock()
+				return DeliverySucceeded
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDeliveryEngine: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			eng.Run(ctx)
+		}()
+
+		// MaxWorkers=2: expect key-a (deduplicated) and key-b to start concurrently.
+		synctest.Wait()
+		k1 := <-started
+		k2 := <-started
+		if k1 == k2 {
+			t.Fatalf("duplicate composite key %+v dispatched concurrently", k1)
+		}
+		if got := gotPerPeerLimit.Load(); got != 0 {
+			t.Fatalf("perPeerLimit without PeerID = %d, want 0", got)
+		}
+
+		// Release all workers; key-c should then be dispatched via doneCh.
+		close(release)
+		k3 := <-started
+		if k3 != (compositeRowKey{conversationID: 3, expectedKeyID: "key-c"}) {
+			t.Fatalf("third key = %+v, want {3 key-c}", k3)
+		}
+		synctest.Wait()
+
+		cancel()
+		synctest.Wait()
+		<-done
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(delivered) != 3 {
+			t.Fatalf("delivered %d unique keys, want 3: %+v", len(delivered), delivered)
+		}
+		for k, count := range delivered {
+			if count != 1 {
+				t.Fatalf("key %+v delivered %d times, want 1", k, count)
+			}
 		}
 	})
 }

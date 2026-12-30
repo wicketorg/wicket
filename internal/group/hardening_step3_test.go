@@ -1635,7 +1635,10 @@ func TestListGroupInvitesLazyExpiryEmitsSSEEvent(t *testing.T) {
 		t.Fatalf("InsertGroupInvite: %v", err)
 	}
 
-	sub, unsub := broker.Subscribe()
+	sub, unsub, err := broker.Subscribe()
+	if err != nil {
+		t.Fatalf("broker.Subscribe: %v", err)
+	}
 	defer unsub()
 
 	// Advance clock past expiry so ListGroupInvites lazily expires the invite.
@@ -1792,7 +1795,10 @@ func TestRevokeGroupInviteLazilyExpiresUnSweptInvite(t *testing.T) {
 		t.Fatalf("InsertGroupInvite: %v", err)
 	}
 
-	sub, unsub := broker.Subscribe()
+	sub, unsub, err := broker.Subscribe()
+	if err != nil {
+		t.Fatalf("broker.Subscribe: %v", err)
+	}
 	defer unsub()
 
 	// Advance clock past expiry without running any sweeper, then attempt revoke.

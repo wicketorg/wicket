@@ -337,8 +337,32 @@ describe("AppShell", () => {
     ).toHaveTextContent("Reconnecting to rivera.place…");
     unmount2();
 
-    renderShell(clients, "/chat/conv-1", <div>Thread</div>, "offline");
+    const { unmount: unmount3 } = renderShell(
+      clients,
+      "/chat/conv-1",
+      <div>Thread</div>,
+      "offline",
+    );
     const sidebar3 = screen.getByRole("complementary");
     expect(await within(sidebar3).findByText("Offline")).toBeInTheDocument();
+    unmount3();
+
+    const { unmount: unmount4 } = renderShell(
+      clients,
+      "/chat/conv-1",
+      <div>Thread</div>,
+      "disabled",
+    );
+    const sidebar4 = screen.getByRole("complementary");
+    expect(
+      await within(sidebar4).findByText("Disconnected"),
+    ).toBeInTheDocument();
+    unmount4();
+
+    renderShell(clients, "/chat/conv-1", <div>Thread</div>, "unauthenticated");
+    const sidebar5 = screen.getByRole("complementary");
+    expect(
+      await within(sidebar5).findByText("Session expired"),
+    ).toBeInTheDocument();
   });
 });

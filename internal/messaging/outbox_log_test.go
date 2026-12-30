@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -93,8 +94,8 @@ func TestOutboxPermanentFailureLogsCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ok := w.markFailed(t.Context(), outRow, msg, conv, "permanent test error"); !ok {
-		t.Fatal("markFailed returned false")
+	if outcome := w.markFailed(t.Context(), outRow, msg, conv, "permanent test error"); outcome != peertransport.DeliveryPermanentFailure {
+		t.Fatalf("markFailed = %v, want %v", outcome, peertransport.DeliveryPermanentFailure)
 	}
 	if !strings.Contains(buf.String(), "outbox_permanent_failure_total") {
 		t.Fatalf("expected outbox_permanent_failure_total in logs, got %s", buf.String())
@@ -182,8 +183,8 @@ func TestOutboxServerKeyDecryptBackoffEnforcesMaxRetryWindow(t *testing.T) {
 	}
 
 	// Within retry window: reschedules instead of failing.
-	if ok := w.backoffServerKeyDecrypt(t.Context(), outRow, msg, conv, "decrypt active server key failed"); !ok {
-		t.Fatal("backoffServerKeyDecrypt within window returned false")
+	if outcome := w.backoffServerKeyDecrypt(t.Context(), outRow, msg, conv, "decrypt active server key failed"); outcome != peertransport.DeliveryServerKeyBackoff {
+		t.Fatalf("backoffServerKeyDecrypt within window = %v, want %v", outcome, peertransport.DeliveryServerKeyBackoff)
 	}
 	reloadedRow, err := st.Reader().GetOutboxByID(t.Context(), outRow.ID)
 	if err != nil {
@@ -195,8 +196,8 @@ func TestOutboxServerKeyDecryptBackoffEnforcesMaxRetryWindow(t *testing.T) {
 
 	// Past retry window: must permanently fail the message and delete the outbox row.
 	now = now.Add(time.Hour)
-	if ok := w.backoffServerKeyDecrypt(t.Context(), reloadedRow, msg, conv, "decrypt active server key failed"); !ok {
-		t.Fatal("backoffServerKeyDecrypt past window returned false")
+	if outcome := w.backoffServerKeyDecrypt(t.Context(), reloadedRow, msg, conv, "decrypt active server key failed"); outcome != peertransport.DeliveryPermanentFailure {
+		t.Fatalf("backoffServerKeyDecrypt past window = %v, want %v", outcome, peertransport.DeliveryPermanentFailure)
 	}
 	if _, err = st.Reader().GetOutboxByID(t.Context(), outRow.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("expected outbox row to be deleted after window exhaustion, got err=%v", err)

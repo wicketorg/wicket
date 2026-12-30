@@ -114,7 +114,7 @@ func TestAppSignalWaitBackgroundAndClose(t *testing.T) {
 
 	canceledCh := make(chan struct{})
 	app.bgMu.Lock()
-	app.bgStarted = true
+	app.bgState = BgRunning
 	app.bgCancel = bgCancel
 	app.bgWG.Go(func() {
 		<-bgCtx.Done()
@@ -220,7 +220,7 @@ func TestServeSingleListenerDrainsHTTPWithBlockedWorker(t *testing.T) {
 	workerCanceled := make(chan struct{})
 
 	app.bgMu.Lock()
-	app.bgStarted = true
+	app.bgState = BgRunning
 	app.bgCancel = bgCancel
 	app.bgWG.Go(func() {
 		<-bgCtx.Done()
@@ -343,5 +343,127 @@ func TestServeSingleListenerDrainsHTTPWithBlockedWorker(t *testing.T) {
 	}
 	if got := tr.closed.Load(); got != 1 {
 		t.Fatalf("peerClient.CloseIdleConnections called %d times, want 1", got)
+	}
+}
+
+func TestAppBackgroundStateStoppedBeforeStart(t *testing.T) {
+	t.Parallel()
+
+	tr := &closeIdleTrackingTransport{}
+	app := newShutdownTestApp(t, tr)
+
+	if got := app.BackgroundState(); got != BgNotStarted {
+		t.Fatalf("initial BackgroundState = %v, want %v", got, BgNotStarted)
+	}
+
+	// WaitBackground before start is a no-op.
+	if err := app.WaitBackground(t.Context()); err != nil {
+		t.Fatalf("WaitBackground(NotStarted) = %v, want nil", err)
+	}
+
+	// Stopping before start transitions to BgStoppedBeforeStart and blocks later StartBackground.
+	app.SignalBackgroundStop()
+	if got := app.BackgroundState(); got != BgStoppedBeforeStart {
+		t.Fatalf("BackgroundState after SignalBackgroundStop = %v, want %v", got, BgStoppedBeforeStart)
+	}
+
+	app.StartBackground(t.Context())
+	if got := app.BackgroundState(); got != BgStoppedBeforeStart {
+		t.Fatalf("BackgroundState after StartBackground on stopped app = %v, want %v", got, BgStoppedBeforeStart)
+	}
+}
+
+func TestAppWaitBackgroundBeforeSignalDoesNotPoisonClose(t *testing.T) {
+	t.Parallel()
+
+	tr := &closeIdleTrackingTransport{}
+	app := newShutdownTestApp(t, tr)
+
+	bgCtx, bgCancel := context.WithCancel(t.Context())
+	workerExited := make(chan struct{})
+	app.bgMu.Lock()
+	app.bgState = BgRunning
+	app.bgCancel = bgCancel
+	app.bgWG.Go(func() {
+		<-bgCtx.Done()
+		close(workerExited)
+	})
+	app.ensureBgWaitDoneLocked()
+	app.bgMu.Unlock()
+
+	// Calling WaitBackground with an already-canceled context while BgRunning
+	// must return context.Canceled without setting BgStopTimedOut.
+	waitCtx, cancelWait := context.WithCancel(t.Context())
+	cancelWait()
+	if err := app.WaitBackground(waitCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitBackground(BgRunning, canceled) = %v, want context.Canceled", err)
+	}
+	if got := app.BackgroundState(); got != BgRunning {
+		t.Fatalf("BackgroundState after WaitBackground(BgRunning) = %v, want %v", got, BgRunning)
+	}
+
+	// Subsequent Close must still signal and wait for the worker to exit cleanly.
+	if err := app.Close(); err != nil {
+		t.Fatalf("App.Close: %v", err)
+	}
+	select {
+	case <-workerExited:
+	case <-t.Context().Done():
+		t.Fatal("worker did not exit before App.Close returned")
+	}
+	if got := app.BackgroundState(); got != BgStoppedClean {
+		t.Fatalf("BackgroundState after Close = %v, want %v", got, BgStoppedClean)
+	}
+}
+
+func TestAppBackgroundStateRecoversFromTimeoutToStoppedClean(t *testing.T) {
+	t.Parallel()
+
+	tr := &closeIdleTrackingTransport{}
+	app := newShutdownTestApp(t, tr)
+
+	bgCtx, bgCancel := context.WithCancel(t.Context())
+	releaseWorker := make(chan struct{})
+	canceledCh := make(chan struct{})
+	app.bgMu.Lock()
+	app.bgState = BgRunning
+	app.bgCancel = bgCancel
+	app.bgWG.Go(func() {
+		<-bgCtx.Done()
+		close(canceledCh)
+		<-releaseWorker
+	})
+	done := app.ensureBgWaitDoneLocked()
+	app.bgMu.Unlock()
+
+	app.SignalBackgroundStop()
+	if got := app.BackgroundState(); got != BgStopping {
+		t.Fatalf("BackgroundState after SignalBackgroundStop = %v, want %v", got, BgStopping)
+	}
+	select {
+	case <-canceledCh:
+	case <-t.Context().Done():
+		t.Fatal("worker was not canceled")
+	}
+
+	// Cancel wait context immediately while worker is still blocked.
+	waitCtx, cancelWait := context.WithCancel(t.Context())
+	cancelWait()
+	if err := app.WaitBackground(waitCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitBackground(BgStopping, canceled) = %v, want context.Canceled", err)
+	}
+	if got := app.BackgroundState(); got != BgStopTimedOut {
+		t.Fatalf("BackgroundState after WaitBackground timeout = %v, want %v", got, BgStopTimedOut)
+	}
+
+	// Once the worker finally exits, state transitions from BgStopTimedOut to BgStoppedClean.
+	close(releaseWorker)
+	select {
+	case <-done:
+	case <-t.Context().Done():
+		t.Fatal("bgWaitDone did not close after worker exited")
+	}
+	if got := app.BackgroundState(); got != BgStoppedClean {
+		t.Fatalf("BackgroundState after worker exit = %v, want %v", got, BgStoppedClean)
 	}
 }

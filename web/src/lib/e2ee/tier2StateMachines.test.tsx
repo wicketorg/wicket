@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,6 +7,7 @@ import {
   ConversationSchema,
   FetchPeerPreKeyBundleResponseSchema,
   GetKeyVaultResponseSchema,
+  GetRatchetStateResponseSchema,
   GroupInviteSchema,
   ListContactsResponseSchema,
   MessageDirection,
@@ -795,6 +797,148 @@ describe("Tier 2 Machine #37: Peer TOFU Pin & Ratchet Version Rollback-Floor", (
     await alice.encryptAndSendMessage(aliceConv, "after failed reset");
     expect(loadPeerPinSpy).not.toHaveBeenCalled();
     expect(loadRatchetSpy).not.toHaveBeenCalled();
+  });
+
+  it("reloads and surfaces explicit rollback diagnostics when a ratchet state row is deleted between getRatchetState and putRatchetState", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { alice, aliceConv, aliceMock } = await setupDmPair(4420);
+      await alice.encryptAndSendMessage(aliceConv, "establish session");
+
+      const origGet = aliceMock.client.getRatchetState.getMockImplementation();
+      const origPut = aliceMock.client.putRatchetState.getMockImplementation();
+      if (!origGet || !origPut) {
+        throw new Error("missing ratchet state mock implementations");
+      }
+
+      let dmRowDeleted = false;
+      let dmPutAttempts = 0;
+
+      aliceMock.client.getRatchetState.mockImplementation(async (req) => {
+        if (req.sessionId === "dm:bob-peer" && dmRowDeleted) {
+          return create(GetRatchetStateResponseSchema, {
+            exists: false,
+            version: 0n,
+          });
+        }
+        return origGet(req);
+      });
+
+      aliceMock.client.putRatchetState.mockImplementation(async (req) => {
+        if (req.sessionId === "dm:bob-peer") {
+          dmPutAttempts += 1;
+          if (dmPutAttempts === 1) {
+            dmRowDeleted = true;
+            throw new ConnectError("ratchet state not found", Code.NotFound);
+          }
+        }
+        return origPut(req);
+      });
+
+      await expect(
+        alice.encryptAndSendMessage(aliceConv, "after server delete"),
+      ).rejects.toThrow(
+        /Encrypted session state rollback detected or state missing for dm:bob-peer.*reset local sync state in Settings/i,
+      );
+      expect(dmPutAttempts).toBe(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("reloads and surfaces explicit TOFU-tampering diagnostics when a peer-pin row is deleted between getRatchetState and putRatchetState during server key rotation", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { alice, aliceConv, aliceMock, aliceCache, bobMock } =
+        await setupDmPair(4440);
+      await alice.encryptAndSendMessage(aliceConv, "establish pin");
+
+      const existingPin = await aliceCache.loadPeerPin?.("bob-peer");
+      const bobVault = await bobMock.client.getKeyVault();
+      const bobBinding = bobVault.identityBinding;
+      if (!existingPin || !bobBinding) {
+        throw new Error("missing bob pin or identityBinding");
+      }
+      const rotatedCandidate = {
+        ownerIdentityId: existingPin.ownerIdentityId,
+        identityPublic: {
+          x25519: bobBinding.identityX25519Pub,
+          mlkem768: bobBinding.identityMlkem768Pub,
+          ed25519: bobBinding.identityEd25519Pub,
+        },
+        serverKeyId: "sk-rotated-2",
+        serverSuiteId: "mldsa65-ed25519-v1",
+        serverPublicKey: new Uint8Array(32).fill(9),
+      };
+
+      const origGet = aliceMock.client.getRatchetState.getMockImplementation();
+      const origPut = aliceMock.client.putRatchetState.getMockImplementation();
+      if (!origGet || !origPut) {
+        throw new Error("missing ratchet state mock implementations");
+      }
+
+      // Test on a fresh device (empty local peer-pin cache, no existing DM
+      // session reported) to prove we neither leak raw Code.NotFound nor
+      // silently recreate the deleted peer-pin row.
+      const aliceMasterKey = await aliceCache.load();
+      const aliceVault = await aliceMock.client.getKeyVault();
+      if (!aliceMasterKey) {
+        throw new Error("missing alice master key");
+      }
+      const freshAlice = new E2EEManager({
+        client: aliceMock.client as unknown as ClientApiClient,
+        keyCache: createMemoryKeyCache(),
+        rng: makeSeededRng(4445),
+        generateId: createIdGenerator("fresh-a"),
+      });
+      await freshAlice.unlockWithMasterKey(
+        aliceMasterKey,
+        aliceVault.identityBinding,
+      );
+
+      let pinRowDeleted = false;
+      let pinPutAttempts = 0;
+
+      aliceMock.client.getRatchetState.mockImplementation(async (req) => {
+        if (req.sessionId === "peer-pin:bob-peer" && pinRowDeleted) {
+          return create(GetRatchetStateResponseSchema, {
+            exists: false,
+            version: 0n,
+          });
+        }
+        return origGet(req);
+      });
+
+      aliceMock.client.putRatchetState.mockImplementation(async (req) => {
+        if (req.sessionId === "peer-pin:bob-peer") {
+          pinPutAttempts += 1;
+          if (pinPutAttempts === 1) {
+            pinRowDeleted = true;
+            throw new ConnectError("ratchet state not found", Code.NotFound);
+          }
+        }
+        return origPut(req);
+      });
+
+      const verifyAndPinPeer = (
+        freshAlice as unknown as {
+          verifyAndPinPeer: (
+            peerId: string,
+            candidate: typeof rotatedCandidate,
+            options?: { hasExistingSession?: boolean },
+          ) => Promise<void>;
+        }
+      ).verifyAndPinPeer.bind(freshAlice);
+
+      await expect(
+        verifyAndPinPeer("bob-peer", rotatedCandidate, {
+          hasExistingSession: false,
+        }),
+      ).rejects.toThrow(/TOFU pin missing or rolled back for peer bob-peer/i);
+      expect(pinPutAttempts).toBe(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

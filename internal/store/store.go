@@ -189,121 +189,218 @@ func Open(ctx context.Context, dbPath string, opts ...Option) (*Store, error) {
 	}, nil
 }
 
-func loadAndUnwrapServerDEK(ctx context.Context, q *sqlcgen.Queries, kek []byte) (sqlcgen.ServerDek, []byte, error) {
+// DEKState represents the state of server_dek relative to a target KEK and an
+// optional source KEK.
+type DEKState uint8
+
+const (
+	DEKStateUnknown DEKState = iota
+	DEKStateUninitialized
+	DEKStateActive
+	DEKStateNeedsRotation
+	DEKStateMismatch
+)
+
+// String returns a human-readable representation of DEKState.
+func (s DEKState) String() string {
+	switch s {
+	case DEKStateUnknown:
+		return "unknown"
+	case DEKStateUninitialized:
+		return "uninitialized"
+	case DEKStateActive:
+		return "active"
+	case DEKStateNeedsRotation:
+		return "needs_rotation"
+	case DEKStateMismatch:
+		return "mismatch"
+	default:
+		return fmt.Sprintf("unknown(%d)", uint8(s))
+	}
+}
+
+type dekClassification struct {
+	state DEKState
+	row   sqlcgen.ServerDek
+	dek   []byte
+	err   error
+}
+
+func formatKEKMismatchError(kek []byte, expectedFP string, cause error) error {
+	return fmt.Errorf(
+		"configured KEK (fingerprint %s) does not match the database KEK (expected fingerprint %s): %w",
+		atrest.KEKFingerprint(kek),
+		expectedFP,
+		cause,
+	)
+}
+
+func classifyServerDEK(ctx context.Context, q *sqlcgen.Queries, targetKEK, sourceKEK []byte) (dekClassification, error) {
 	row, err := q.GetServerDEK(ctx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlcgen.ServerDek{}, nil, err
+			return dekClassification{state: DEKStateUninitialized}, nil
 		}
-		return sqlcgen.ServerDek{}, nil, fmt.Errorf("load server DEK: %w", err)
+		return dekClassification{}, fmt.Errorf("load server DEK: %w", err)
 	}
-	dek, err := atrest.UnwrapDEK(kek, row.WrappedDek, row.Nonce)
-	if err != nil {
-		return row, nil, fmt.Errorf(
-			"configured KEK (fingerprint %s) does not match the database KEK (expected fingerprint %s): %w",
-			atrest.KEKFingerprint(kek),
-			row.KekFingerprint,
-			err,
-		)
+
+	dek, err := atrest.UnwrapDEK(targetKEK, row.WrappedDek, row.Nonce)
+	if err == nil {
+		return dekClassification{
+			state: DEKStateActive,
+			row:   row,
+			dek:   dek,
+		}, nil
 	}
-	return row, dek, nil
+	if !errors.Is(err, atrest.ErrDecryptFailed) {
+		return dekClassification{
+			state: DEKStateMismatch,
+			row:   row,
+			err:   err,
+		}, nil
+	}
+
+	if len(sourceKEK) == atrest.KEKSize {
+		if sourceDEK, srcErr := atrest.UnwrapDEK(sourceKEK, row.WrappedDek, row.Nonce); srcErr == nil {
+			return dekClassification{
+				state: DEKStateNeedsRotation,
+				row:   row,
+				dek:   sourceDEK,
+			}, nil
+		}
+	}
+
+	return dekClassification{
+		state: DEKStateMismatch,
+		row:   row,
+		err:   err,
+	}, nil
 }
 
 func loadOrInitDEKCipher(ctx context.Context, writer *sql.DB, kek, prevKEK []byte, logger *slog.Logger) (*atrest.Cipher, error) {
 	q := sqlcgen.New(writer)
-	row, dek, err := loadAndUnwrapServerDEK(ctx, q, kek)
-	if err == nil {
+	res, err := classifyServerDEK(ctx, q, kek, prevKEK)
+	if err != nil {
+		return nil, err
+	}
+
+	if res.state == DEKStateUninitialized {
+		cipher, insertErr, initErr := initServerDEK(ctx, writer, kek)
+		if initErr != nil {
+			return nil, initErr
+		}
+		if insertErr == nil {
+			return cipher, nil
+		}
+		// Concurrent initializer may have won the primary key insert; re-classify against the stored row.
+		res, err = classifyServerDEK(ctx, q, kek, prevKEK)
+		if err != nil {
+			return nil, err
+		}
+		if res.state == DEKStateUninitialized {
+			return nil, fmt.Errorf("load server DEK after conflict: %w", insertErr)
+		}
+	}
+
+	switch res.state {
+	case DEKStateActive:
 		if len(prevKEK) == atrest.KEKSize {
 			logger.Info("kek_previous_unused",
 				"msg", "server DEK already uses the current KEK; you can remove WICKET_PREVIOUS_KEY_ENCRYPTION_KEY or WICKET_PREVIOUS_KEY_ENCRYPTION_KEY_FILE",
 			)
 		}
-		return atrest.NewCipher(dek)
+		return atrest.NewCipher(res.dek)
+	case DEKStateNeedsRotation:
+		if err = rewrapServerDEK(ctx, writer, res.dek, kek); err != nil {
+			return nil, err
+		}
+		logger.Info("kek_startup_rotated",
+			"old_kek_fingerprint", res.row.KekFingerprint,
+			"new_kek_fingerprint", atrest.KEKFingerprint(kek),
+		)
+		return atrest.NewCipher(res.dek)
+	case DEKStateMismatch:
+		logger.Error("kek_startup_error",
+			"reason", "mismatch",
+			"expected_kek_fingerprint", res.row.KekFingerprint,
+			"provided_kek_fingerprint", atrest.KEKFingerprint(kek),
+		)
+		return nil, formatKEKMismatchError(kek, res.row.KekFingerprint, res.err)
+	case DEKStateUnknown, DEKStateUninitialized:
+		return nil, fmt.Errorf("unexpected server DEK state: %s", res.state)
+	default:
+		return nil, fmt.Errorf("unexpected server DEK state: %s", res.state)
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		newDEK, genErr := atrest.GenerateDEK()
-		if genErr != nil {
-			return nil, genErr
-		}
-		wrapped, nonce, wrapErr := atrest.WrapDEK(kek, newDEK)
-		if wrapErr != nil {
-			return nil, wrapErr
-		}
-		fp := atrest.KEKFingerprint(kek)
-		nowMs := time.Now().UnixMilli()
+}
 
-		tx, txErr := writer.BeginTx(ctx, nil)
-		if txErr != nil {
-			return nil, fmt.Errorf("begin init DEK tx: %w", txErr)
-		}
-		defer func() { _ = tx.Rollback() }()
+func initServerDEK(ctx context.Context, writer *sql.DB, kek []byte) (cipher *atrest.Cipher, insertErr, err error) {
+	newDEK, err := atrest.GenerateDEK()
+	if err != nil {
+		return nil, nil, err
+	}
+	wrapped, nonce, err := atrest.WrapDEK(kek, newDEK)
+	if err != nil {
+		return nil, nil, err
+	}
+	fp := atrest.KEKFingerprint(kek)
+	nowMs := time.Now().UnixMilli()
 
-		tq := sqlcgen.New(tx)
-		_, insertErr := tq.InsertServerDEK(ctx, sqlcgen.InsertServerDEKParams{
-			WrappedDek:     wrapped,
-			Nonce:          nonce,
-			KekFingerprint: fp,
-			UpdatedAt:      nowMs,
-		})
-		if insertErr == nil {
-			if commitErr := tx.Commit(); commitErr != nil {
-				return nil, fmt.Errorf("commit init DEK tx: %w", commitErr)
-			}
-			return atrest.NewCipher(newDEK)
-		}
+	tx, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin init DEK tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, insertErr = sqlcgen.New(tx).InsertServerDEK(ctx, sqlcgen.InsertServerDEKParams{
+		WrappedDek:     wrapped,
+		Nonce:          nonce,
+		KekFingerprint: fp,
+		UpdatedAt:      nowMs,
+	}); insertErr != nil {
 		_ = tx.Rollback()
-
-		// Handle concurrent initializer winning the primary key insert.
-		row, dek, err = loadAndUnwrapServerDEK(ctx, q, kek)
-		if err == nil {
-			return atrest.NewCipher(dek)
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("load server DEK after conflict: %w", insertErr)
-		}
+		return nil, insertErr, nil
 	}
-	if !errors.Is(err, atrest.ErrDecryptFailed) {
-		return nil, err
+	if err = tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("commit init DEK tx: %w", err)
 	}
-
-	if len(prevKEK) == atrest.KEKSize {
-		if prevDEK, prevErr := atrest.UnwrapDEK(prevKEK, row.WrappedDek, row.Nonce); prevErr == nil {
-			newWrapped, newNonce, wrapErr := atrest.WrapDEK(kek, prevDEK)
-			if wrapErr != nil {
-				return nil, fmt.Errorf("re-wrap server DEK with new KEK: %w", wrapErr)
-			}
-			newFP := atrest.KEKFingerprint(kek)
-			tx, txErr := writer.BeginTx(ctx, nil)
-			if txErr != nil {
-				return nil, fmt.Errorf("begin startup KEK rotation tx: %w", txErr)
-			}
-			defer func() { _ = tx.Rollback() }()
-
-			if _, updErr := sqlcgen.New(tx).UpdateServerDEK(ctx, sqlcgen.UpdateServerDEKParams{
-				WrappedDek:     newWrapped,
-				Nonce:          newNonce,
-				KekFingerprint: newFP,
-				UpdatedAt:      time.Now().UnixMilli(),
-			}); updErr != nil {
-				return nil, fmt.Errorf("update server DEK during startup rotation: %w", updErr)
-			}
-			if commitErr := tx.Commit(); commitErr != nil {
-				return nil, fmt.Errorf("commit startup KEK rotation tx: %w", commitErr)
-			}
-			logger.Info("kek_startup_rotated",
-				"old_kek_fingerprint", row.KekFingerprint,
-				"new_kek_fingerprint", newFP,
-			)
-			return atrest.NewCipher(prevDEK)
-		}
+	cipher, err = atrest.NewCipher(newDEK)
+	if err != nil {
+		return nil, nil, err
 	}
+	return cipher, nil, nil
+}
 
-	logger.Error("kek_startup_error",
-		"reason", "mismatch",
-		"expected_kek_fingerprint", row.KekFingerprint,
-		"provided_kek_fingerprint", atrest.KEKFingerprint(kek),
-	)
-	return nil, err
+func rewrapServerDEK(ctx context.Context, writer *sql.DB, dek, newKEK []byte) error {
+	// Perform re-wrap strictly outside BEGIN IMMEDIATE.
+	newWrapped, newNonce, err := atrest.WrapDEK(newKEK, dek)
+	if err != nil {
+		return fmt.Errorf("wrap server DEK with new KEK: %w", err)
+	}
+	newFP := atrest.KEKFingerprint(newKEK)
+	nowMs := time.Now().UnixMilli()
+
+	tx, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin re-wrap server DEK tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	updated, err := sqlcgen.New(tx).UpdateServerDEK(ctx, sqlcgen.UpdateServerDEKParams{
+		WrappedDek:     newWrapped,
+		Nonce:          newNonce,
+		KekFingerprint: newFP,
+		UpdatedAt:      nowMs,
+	})
+	if err != nil {
+		return fmt.Errorf("update server DEK: %w", err)
+	}
+	if updated != 1 {
+		return errors.New("server DEK row not found")
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("commit re-wrap server DEK tx: %w", err)
+	}
+	return nil
 }
 
 // RotateKEK verifies oldKEK against server_dek in dbPath, re-wraps the existing
@@ -365,64 +462,42 @@ func RotateKEK(ctx context.Context, dbPath string, oldKEK, newKEK []byte, opts .
 	}
 
 	q := sqlcgen.New(writer)
-	row, dek, err := loadAndUnwrapServerDEK(ctx, q, oldKEK)
+	res, err := classifyServerDEK(ctx, q, newKEK, oldKEK)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("server DEK is not initialized; start the server first before rotating the KEK")
-		}
-		if errors.Is(err, atrest.ErrDecryptFailed) {
-			if _, newErr := atrest.UnwrapDEK(newKEK, row.WrappedDek, row.Nonce); newErr == nil {
-				cfg.logger.Info("kek_already_rotated",
-					"msg", "database is already rotated to the new KEK",
-					"kek_fingerprint", row.KekFingerprint,
-				)
-				runPostCommitKEKCleanup(ctx, writer, absPath, cfg.logger)
-				return nil
-			}
-		}
 		return err
 	}
 
-	// Perform re-wrap strictly outside BEGIN IMMEDIATE.
-	newWrapped, newNonce, err := atrest.WrapDEK(newKEK, dek)
-	if err != nil {
-		return fmt.Errorf("wrap server DEK with new KEK: %w", err)
+	switch res.state {
+	case DEKStateUninitialized:
+		return errors.New("server DEK is not initialized; start the server first before rotating the KEK")
+	case DEKStateActive:
+		cfg.logger.Info("kek_already_rotated",
+			"msg", "database is already rotated to the new KEK",
+			"kek_fingerprint", res.row.KekFingerprint,
+		)
+		runPostCommitKEKCleanup(ctx, writer, absPath, cfg.logger)
+		return nil
+	case DEKStateNeedsRotation:
+		// Verify no reader holds a WAL snapshot before mutating server_dek so a
+		// busy checkpoint leaves the row untouched and retrying succeeds cleanly.
+		if err = checkpointWALTruncate(ctx, writer, "before"); err != nil {
+			return err
+		}
+		if err = rewrapServerDEK(ctx, writer, res.dek, newKEK); err != nil {
+			return err
+		}
+		if cfg.afterCommitHook != nil {
+			cfg.afterCommitHook()
+		}
+		runPostCommitKEKCleanup(ctx, writer, absPath, cfg.logger)
+		return nil
+	case DEKStateMismatch:
+		return formatKEKMismatchError(oldKEK, res.row.KekFingerprint, res.err)
+	case DEKStateUnknown:
+		return fmt.Errorf("unexpected server DEK state: %s", res.state)
+	default:
+		return fmt.Errorf("unexpected server DEK state: %s", res.state)
 	}
-	newFP := atrest.KEKFingerprint(newKEK)
-	nowMs := time.Now().UnixMilli()
-
-	// Verify no reader holds a WAL snapshot before mutating server_dek so a
-	// busy checkpoint leaves the row untouched and retrying succeeds cleanly.
-	if err = checkpointWALTruncate(ctx, writer, "before"); err != nil {
-		return err
-	}
-
-	tx, err := writer.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin rotate KEK tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	updated, err := sqlcgen.New(tx).UpdateServerDEK(ctx, sqlcgen.UpdateServerDEKParams{
-		WrappedDek:     newWrapped,
-		Nonce:          newNonce,
-		KekFingerprint: newFP,
-		UpdatedAt:      nowMs,
-	})
-	if err != nil {
-		return fmt.Errorf("update server DEK: %w", err)
-	}
-	if updated != 1 {
-		return errors.New("server DEK row not found")
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit rotate KEK tx: %w", err)
-	}
-	if cfg.afterCommitHook != nil {
-		cfg.afterCommitHook()
-	}
-	runPostCommitKEKCleanup(ctx, writer, absPath, cfg.logger)
-	return nil
 }
 
 func runPostCommitKEKCleanup(ctx context.Context, writer *sql.DB, absPath string, logger *slog.Logger) {

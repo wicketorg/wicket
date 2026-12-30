@@ -51,6 +51,46 @@ func NewService(st *store.Store, broker *Broker) (*Service, error) {
 	}, nil
 }
 
+// StreamCursorKind distinguishes starting at the live tail from resuming after a specific event ID.
+type StreamCursorKind uint8
+
+const (
+	// CursorTail starts streaming at the current live tail without replaying history.
+	CursorTail StreamCursorKind = iota
+	// CursorAfter resumes streaming strictly after AfterID.
+	CursorAfter
+)
+
+// StreamCursor represents an explicit, validated event stream cursor position.
+type StreamCursor struct {
+	Kind    StreamCursorKind
+	AfterID int64
+}
+
+// ParseStreamCursor validates a wire after_event_id into an explicit StreamCursor.
+func ParseStreamCursor(afterEventID int64) (StreamCursor, error) {
+	if afterEventID < 0 {
+		return StreamCursor{}, connect.NewError(connect.CodeInvalidArgument, "after_event_id must be non-negative")
+	}
+	if afterEventID == 0 {
+		return StreamCursor{Kind: CursorTail}, nil
+	}
+	return StreamCursor{Kind: CursorAfter, AfterID: afterEventID}, nil
+}
+
+// WireID returns the numeric cursor value for StreamReady and ListEventsAfter.
+func (c StreamCursor) WireID() int64 {
+	if c.Kind == CursorTail {
+		return 0
+	}
+	return c.AfterID
+}
+
+// Advance returns a CursorAfter positioned at eventID.
+func (c StreamCursor) Advance(eventID int64) StreamCursor {
+	return StreamCursor{Kind: CursorAfter, AfterID: eventID}
+}
+
 // SubscribeEvents streams live contact and message events starting after
 // after_event_id. When after_event_id is 0, streaming begins at the current
 // tail without replaying prior history. When after_event_id > 0 refers to a
@@ -61,15 +101,27 @@ func (s *Service) SubscribeEvents(
 	req *wicketv1.SubscribeEventsRequest,
 	stream wicketv1connect.ClientServiceSubscribeEventsServerStream,
 ) error {
-	afterID := req.GetAfterEventId()
-	if afterID < 0 {
-		return connect.NewError(connect.CodeInvalidArgument, "after_event_id must be non-negative")
+	requestedCursor, err := ParseStreamCursor(req.GetAfterEventId())
+	if err != nil {
+		return err
 	}
 
 	// Subscribe before reading bounds so no events committed concurrently are missed.
-	notifyCh, unsubscribe := s.broker.Subscribe()
+	notifyCh, unsubscribe, err := s.broker.Subscribe()
+	if err != nil {
+		if errors.Is(err, ErrBrokerClosed) {
+			return nil
+		}
+		return err
+	}
 	defer unsubscribe()
-	ephemeralCh, unsubEphemeral := s.broker.SubscribeEphemeral()
+	ephemeralCh, unsubEphemeral, err := s.broker.SubscribeEphemeral()
+	if err != nil {
+		if errors.Is(err, ErrBrokerClosed) {
+			return nil
+		}
+		return err
+	}
 	defer unsubEphemeral()
 
 	// Subscribe to session changes before SendHeaders so a revocation right
@@ -79,7 +131,13 @@ func (s *Service) SubscribeEvents(
 	check, hasCheck := ctx.Value(sessionCheckKey{}).(func(context.Context) error)
 	if hasCheck {
 		var unsubSession func()
-		sessionChangeCh, unsubSession = s.broker.SubscribeSessionChange()
+		sessionChangeCh, unsubSession, err = s.broker.SubscribeSessionChange()
+		if err != nil {
+			if errors.Is(err, ErrBrokerClosed) {
+				return nil
+			}
+			return err
+		}
 		defer unsubSession()
 	}
 
@@ -91,17 +149,22 @@ func (s *Service) SubscribeEvents(
 		return connect.Errorf(connect.CodeInternal, "read event bounds: %v", err).WithCause(err)
 	}
 
-	var cursor int64
-	if afterID == 0 {
-		cursor = bounds.MaxID
-	} else {
-		if isCursorPrunedOrStale(afterID, bounds) {
+	var cursor StreamCursor
+	switch requestedCursor.Kind {
+	case CursorTail:
+		if bounds.MaxID > 0 {
+			cursor = StreamCursor{Kind: CursorAfter, AfterID: bounds.MaxID}
+		} else {
+			cursor = StreamCursor{Kind: CursorTail}
+		}
+	case CursorAfter:
+		if isCursorPrunedOrStale(requestedCursor, bounds) {
 			return connect.NewError(
 				connect.CodeFailedPrecondition,
 				"event cursor has been pruned; refetch state",
 			)
 		}
-		cursor = afterID
+		cursor = requestedCursor
 	}
 
 	if hasCheck {
@@ -118,7 +181,7 @@ func (s *Service) SubscribeEvents(
 	if err := stream.Send(&wicketv1.SubscribeEventsResponse{
 		EventId: 0,
 		Event: &wicketv1.SubscribeEventsResponse_StreamReady{
-			StreamReady: &wicketv1.StreamReady{Cursor: cursor},
+			StreamReady: &wicketv1.StreamReady{Cursor: cursor.WireID()},
 		},
 	}); err != nil {
 		return err
@@ -190,9 +253,9 @@ func (s *Service) SubscribeEvents(
 
 func (s *Service) drainEvents(
 	ctx context.Context,
-	cursor int64,
+	cursor StreamCursor,
 	stream wicketv1connect.ClientServiceSubscribeEventsServerStream,
-) (int64, error) {
+) (StreamCursor, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return cursor, err
@@ -204,7 +267,7 @@ func (s *Service) drainEvents(
 			if boundsErr != nil {
 				return connect.Errorf(connect.CodeInternal, "read event bounds: %v", boundsErr).WithCause(boundsErr)
 			}
-			if (cursor > 0 && bounds.MinID == 0) || (bounds.MinID > 0 && cursor+1 < bounds.MinID) {
+			if isCursorPrunedOrStale(cursor, bounds) {
 				return connect.NewError(
 					connect.CodeFailedPrecondition,
 					"event cursor has been pruned; refetch state",
@@ -213,11 +276,11 @@ func (s *Service) drainEvents(
 
 			var listErr error
 			rows, listErr = q.ListEventsAfter(ctx, sqlcgen.ListEventsAfterParams{
-				ID:    cursor,
+				ID:    cursor.WireID(),
 				Limit: eventBatchSize,
 			})
 			if listErr != nil {
-				return connect.Errorf(connect.CodeInternal, "list events after %d: %v", cursor, listErr).WithCause(listErr)
+				return connect.Errorf(connect.CodeInternal, "list events after %d: %v", cursor.WireID(), listErr).WithCause(listErr)
 			}
 			return nil
 		})
@@ -236,7 +299,7 @@ func (s *Service) drainEvents(
 			if sendErr := stream.Send(ev); sendErr != nil {
 				return cursor, sendErr
 			}
-			cursor = row.ID
+			cursor = cursor.Advance(row.ID)
 		}
 
 		if int64(len(rows)) < eventBatchSize {
@@ -252,15 +315,22 @@ func nilIfCanceled(ctx context.Context, err error) error {
 	return nil
 }
 
-func isCursorPrunedOrStale(afterID int64, bounds sqlcgen.GetEventBoundsRow) bool {
-	if bounds.MinID == 0 {
+func isCursorPrunedOrStale(cursor StreamCursor, bounds sqlcgen.GetEventBoundsRow) bool {
+	switch cursor.Kind {
+	case CursorTail:
+		return bounds.MinID > 1
+	case CursorAfter:
+		if bounds.MinID == 0 {
+			return true
+		}
+		if cursor.AfterID+1 < bounds.MinID {
+			return true
+		}
+		if cursor.AfterID > bounds.MaxID {
+			return true
+		}
+		return false
+	default:
 		return true
 	}
-	if afterID+1 < bounds.MinID {
-		return true
-	}
-	if afterID > bounds.MaxID {
-		return true
-	}
-	return false
 }

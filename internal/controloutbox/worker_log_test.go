@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/wicketorg/wicket/internal/peertransport"
 	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
@@ -62,8 +63,8 @@ func TestControlOutboxPermanentFailureLogsCounter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ok := w.failPermanent(t.Context(), row, nil, "permanent test error"); !ok {
-		t.Fatal("failPermanent returned false")
+	if outcome := w.failPermanent(t.Context(), row, nil, "permanent test error"); outcome != peertransport.DeliveryPermanentFailure {
+		t.Fatalf("failPermanent = %v, want %v", outcome, peertransport.DeliveryPermanentFailure)
 	}
 	if !strings.Contains(buf.String(), "control_outbox_permanent_failure_total") {
 		t.Fatalf("expected control_outbox_permanent_failure_total in logs, got %s", buf.String())

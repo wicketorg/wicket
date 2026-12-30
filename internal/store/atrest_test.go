@@ -1016,3 +1016,108 @@ func TestRotateKEKSchemaVersionErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestDEKStartupAndOfflineRotationStateMachine(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "state-machine.db")
+	kek1 := bytes.Repeat([]byte{0xA1}, atrest.KEKSize)
+	kek2 := bytes.Repeat([]byte{0xA2}, atrest.KEKSize)
+	kek3 := bytes.Repeat([]byte{0xA3}, atrest.KEKSize)
+
+	var zeroState DEKState
+	if zeroState != DEKStateUnknown {
+		t.Fatalf("zero DEKState = %v, want %v", zeroState, DEKStateUnknown)
+	}
+
+	// Open once to apply schema migrations, then delete server_dek to test Uninitialized directly.
+	st, err := Open(ctx, dbPath, WithKEK(kek1))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err = st.writer.ExecContext(ctx, `DELETE FROM server_dek`); err != nil {
+		t.Fatalf("delete server_dek: %v", err)
+	}
+
+	// 1. Uninitialized (both single-key startup and two-key rotation).
+	uninitRes, err := classifyServerDEK(ctx, st.Writer(), kek1, nil)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(uninitialized, single-key): %v", err)
+	}
+	if uninitRes.state != DEKStateUninitialized {
+		t.Fatalf("state = %v, want %v", uninitRes.state, DEKStateUninitialized)
+	}
+
+	uninitRotRes, err := classifyServerDEK(ctx, st.Writer(), kek2, kek1)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(uninitialized, two-key): %v", err)
+	}
+	if uninitRotRes.state != DEKStateUninitialized {
+		t.Fatalf("state = %v, want %v", uninitRotRes.state, DEKStateUninitialized)
+	}
+
+	// rewrapServerDEK rejects a missing server_dek row (updated != 1).
+	if rewrapErr := rewrapServerDEK(ctx, st.writer, bytes.Repeat([]byte{0x55}, atrest.DEKSize), kek2); rewrapErr == nil || !strings.Contains(rewrapErr.Error(), "not found") {
+		t.Fatalf("rewrapServerDEK(uninitialized) = %v, want row not found error", rewrapErr)
+	}
+
+	// Initialize DEK under kek1.
+	if _, insertErr, initErr := initServerDEK(ctx, st.writer, kek1); initErr != nil || insertErr != nil {
+		t.Fatalf("initServerDEK = (insertErr=%v, err=%v), want (nil, nil)", insertErr, initErr)
+	}
+
+	// 2. Active (target kek1 matches).
+	activeRes, err := classifyServerDEK(ctx, st.Writer(), kek1, nil)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(active): %v", err)
+	}
+	if activeRes.state != DEKStateActive || len(activeRes.dek) != atrest.DEKSize || activeRes.row.KekFingerprint != atrest.KEKFingerprint(kek1) {
+		t.Fatalf("activeRes = (state=%v, dekLen=%d, fp=%q), want Active with kek1 fingerprint", activeRes.state, len(activeRes.dek), activeRes.row.KekFingerprint)
+	}
+
+	// 3. NeedsRotation (target=kek2, source=kek1).
+	needsRotRes, err := classifyServerDEK(ctx, st.Writer(), kek2, kek1)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(needs_rotation): %v", err)
+	}
+	if needsRotRes.state != DEKStateNeedsRotation || len(needsRotRes.dek) != atrest.DEKSize || !bytes.Equal(needsRotRes.dek, activeRes.dek) {
+		t.Fatalf("needsRotRes = (state=%v, dekLen=%d), want NeedsRotation with matching DEK", needsRotRes.state, len(needsRotRes.dek))
+	}
+
+	// 4. Mismatch (target=kek3, source=kek2; neither matches kek1).
+	mismatchRes, err := classifyServerDEK(ctx, st.Writer(), kek3, kek2)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(mismatch): %v", err)
+	}
+	if mismatchRes.state != DEKStateMismatch || !errors.Is(mismatchRes.err, atrest.ErrDecryptFailed) {
+		t.Fatalf("mismatchRes = (state=%v, err=%v), want Mismatch with ErrDecryptFailed", mismatchRes.state, mismatchRes.err)
+	}
+
+	// 5. Re-wrap kek1 -> kek2 using the DEK unwrapped in step 3.
+	if err = rewrapServerDEK(ctx, st.writer, needsRotRes.dek, kek2); err != nil {
+		t.Fatalf("rewrapServerDEK(kek1 -> kek2): %v", err)
+	}
+
+	// After re-wrap, (target=kek2, source=kek1) classifies as Active (already rotated).
+	afterRotRes, err := classifyServerDEK(ctx, st.Writer(), kek2, kek1)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(after rewrap): %v", err)
+	}
+	if afterRotRes.state != DEKStateActive || afterRotRes.row.KekFingerprint != atrest.KEKFingerprint(kek2) || !bytes.Equal(afterRotRes.dek, activeRes.dek) {
+		t.Fatalf("afterRotRes = (state=%v, fp=%q), want Active with kek2 fingerprint and unchanged DEK", afterRotRes.state, afterRotRes.row.KekFingerprint)
+	}
+
+	// Unrelated keys (target=kek3, source=kek1) now classify as Mismatch.
+	afterMismatchRes, err := classifyServerDEK(ctx, st.Writer(), kek3, kek1)
+	if err != nil {
+		t.Fatalf("classifyServerDEK(after rewrap mismatch): %v", err)
+	}
+	if afterMismatchRes.state != DEKStateMismatch || !errors.Is(afterMismatchRes.err, atrest.ErrDecryptFailed) {
+		t.Fatalf("afterMismatchRes = (state=%v, err=%v), want Mismatch with ErrDecryptFailed", afterMismatchRes.state, afterMismatchRes.err)
+	}
+
+	if err = st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
