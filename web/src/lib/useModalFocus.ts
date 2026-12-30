@@ -45,6 +45,7 @@ export function useModalFocus({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.preventDefault();
         if (!canCloseRef.current || canCloseRef.current()) {
           onCloseRef.current();
         }
@@ -88,9 +89,9 @@ export function useModalFocus({
       }
     };
 
-    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => {
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("keydown", handleKeyDown, { capture: true });
       if (previouslyFocused?.isConnected) {
         previouslyFocused.focus();
       }

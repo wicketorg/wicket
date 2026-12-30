@@ -29,7 +29,7 @@ import {
   SendMessageResponseSchema,
   SystemEventSchema,
 } from "../gen/wicket/v1/client_pb";
-import { ApiProvider } from "../lib/api";
+import { ApiProvider, queryKeys } from "../lib/api";
 import { createMemoryKeyCache } from "../lib/e2ee";
 import { E2EEProvider } from "../lib/e2ee/context";
 import { formatTimestamp } from "../lib/errors";
@@ -37,6 +37,7 @@ import { upsertMessageInCache } from "../lib/messages";
 import {
   createMockClients,
   createTestPeerPreKeyBundle,
+  createUnlockedTestE2EE,
   encryptTestContactNickname,
   encryptTestGroupName,
   encryptTestVaultBody,
@@ -1729,5 +1730,289 @@ describe("ChatPage", () => {
     expect(
       await within(deliveryDialog).findByText("Bobby Nick"),
     ).toBeInTheDocument();
+  });
+
+  it("Tier 4 (#47): keeps members panel, message menu, and message details mutually exclusive and auto-closes when target message leaves cache", async () => {
+    const user = userEvent.setup();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-ovl");
+
+    const groupConv = create(ConversationSchema, {
+      id: "grp-ovl",
+      kind: "group",
+      encryptedName: await encryptTestGroupName("grp-ovl", "Overlay Group"),
+      ownRole: "owner",
+      memberCount: 2,
+    });
+    const m1 = await vaultMsg("msg-ovl-1", "grp-ovl", "Inspect me", {
+      direction: MessageDirection.INCOMING,
+      status: MessageStatus.RECEIVED,
+      senderPeerId: "peer-bob",
+      senderDisplayName: "Bob",
+      senderBaseUrl: "https://bob.example.com",
+      createdAtUnixMs: 1700000100000n,
+    });
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, { conversations: [groupConv] }),
+    );
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "owner",
+            isSelf: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-bob",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            keyId: "k-bob",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, { messages: [m1], hasMore: false }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiProvider clients={clients}>
+          <E2EEProvider options={e2ee.options}>
+            <MemoryRouter initialEntries={["/chat/grp-ovl"]}>
+              <Routes>
+                <Route path="/chat/:conversationId" element={<ChatPage />} />
+              </Routes>
+            </MemoryRouter>
+          </E2EEProvider>
+        </ApiProvider>
+      </QueryClientProvider>,
+    );
+
+    const bubble = await screen.findByText("Inspect me");
+
+    // Open Members panel.
+    await user.click(screen.getByRole("button", { name: "Members" }));
+    expect(
+      await screen.findByRole("heading", { name: "Members" }),
+    ).toBeInTheDocument();
+
+    // Opening message menu closes Members panel.
+    await user.pointer({ keys: "[MouseRight]", target: bubble });
+    expect(
+      screen.getByRole("menu", { name: "Message actions" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Members" }),
+    ).not.toBeInTheDocument();
+
+    // Clicking Details transitions menu -> details dialog.
+    await user.click(screen.getByRole("menuitem", { name: "Details" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Message details" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("menu", { name: "Message actions" }),
+    ).not.toBeInTheDocument();
+
+    // If the target message disappears from the cache, the details overlay auto-closes.
+    act(() => {
+      queryClient.setQueryData(queryKeys.messages("grp-ovl"), {
+        pages: [
+          create(ListMessagesResponseSchema, { messages: [], hasMore: false }),
+        ],
+        pageParams: [""],
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Message details" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("Tier 4 (#48): empty initial conversation transitions out of initial_load so scrolling up prevents hijack on first arriving message", async () => {
+    const { clients, client } = createMockClients();
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, {
+        conversations: [makeConversation("conv-empty", "Bob")],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, { messages: [], hasMore: false }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    try {
+      const firstMsg = await vaultMsg(
+        "msg-first",
+        "conv-empty",
+        "First message later",
+        {
+          direction: MessageDirection.INCOMING,
+          status: MessageStatus.RECEIVED,
+          createdAtUnixMs: 1700000100000n,
+        },
+      );
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ApiProvider clients={clients}>
+            <E2EEProvider options={e2ee.options}>
+              <MemoryRouter initialEntries={["/chat/conv-empty"]}>
+                <Routes>
+                  <Route path="/chat/:conversationId" element={<ChatPage />} />
+                </Routes>
+              </MemoryRouter>
+            </E2EEProvider>
+          </ApiProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(await screen.findByText(/no messages yet/i)).toBeInTheDocument();
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+      // Simulate user scrolling up while conversation is empty.
+      const log = screen.getByRole("log", { name: /messages/i });
+      const scrollPane = log.parentElement as HTMLElement;
+      Object.defineProperty(scrollPane, "scrollHeight", {
+        value: 1000,
+        configurable: true,
+      });
+      Object.defineProperty(scrollPane, "clientHeight", {
+        value: 400,
+        configurable: true,
+      });
+      scrollPane.scrollTop = 100;
+      fireEvent.scroll(scrollPane);
+
+      // First message arrives later: must NOT treat as initial_load and hijack scroll!
+      act(() => {
+        upsertMessageInCache(queryClient, firstMsg);
+      });
+      expect(
+        await screen.findByText("First message later"),
+      ).toBeInTheDocument();
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it("ignores capture-phase defaultPrevented Escape while the message menu is open", async () => {
+    const user = userEvent.setup();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-esc");
+
+    const groupConv = create(ConversationSchema, {
+      id: "grp-esc",
+      kind: "group",
+      encryptedName: await encryptTestGroupName("grp-esc", "Escape Group"),
+      ownRole: "owner",
+      memberCount: 2,
+    });
+    const m1 = await vaultMsg("msg-esc-1", "grp-esc", "Menu message", {
+      direction: MessageDirection.INCOMING,
+      status: MessageStatus.RECEIVED,
+      senderPeerId: "peer-bob",
+      senderDisplayName: "Bob",
+      senderBaseUrl: "https://bob.example.com",
+      createdAtUnixMs: 1700000100000n,
+    });
+
+    client.listConversations.mockResolvedValue(
+      create(ListConversationsResponseSchema, { conversations: [groupConv] }),
+    );
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "owner",
+            isSelf: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-bob",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            keyId: "k-bob",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+    client.listMessages.mockResolvedValue(
+      create(ListMessagesResponseSchema, { messages: [m1], hasMore: false }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiProvider clients={clients}>
+          <E2EEProvider options={e2ee.options}>
+            <MemoryRouter initialEntries={["/chat/grp-esc"]}>
+              <Routes>
+                <Route path="/chat/:conversationId" element={<ChatPage />} />
+              </Routes>
+            </MemoryRouter>
+          </E2EEProvider>
+        </ApiProvider>
+      </QueryClientProvider>,
+    );
+
+    const bubble = await screen.findByText("Menu message");
+    await user.pointer({ keys: "[MouseRight]", target: bubble });
+    expect(
+      screen.getByRole("menu", { name: "Message actions" }),
+    ).toBeInTheDocument();
+
+    const preventEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("keydown", preventEscape, { capture: true });
+    try {
+      await user.keyboard("{Escape}");
+      expect(
+        screen.getByRole("menu", { name: "Message actions" }),
+      ).toBeInTheDocument();
+    } finally {
+      document.removeEventListener("keydown", preventEscape, { capture: true });
+    }
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("menu", { name: "Message actions" }),
+    ).not.toBeInTheDocument();
   });
 });

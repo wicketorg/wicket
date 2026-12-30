@@ -516,7 +516,7 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 			netip.MustParsePrefix("::1/128"),
 			netip.MustParsePrefix("fd00::/8"),
 		}
-		if cfg.DataDir != "/env/data" || cfg.Listen != ":9090" || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != setupToken || cfg.RecoveryToken != recoveryToken || cfg.ClientIPHeader != "Fly-Client-IP" || !slices.Equal(cfg.TrustedProxies, wantEnvProxies) {
+		if cfg.DataDir != "/env/data" || cfg.Listener != (server.PlainHTTPListener{Addr: ":9090"}) || cfg.PublicURL != "https://env.example.com" || !cfg.AllowPrivatePeers || cfg.SetupToken != setupToken || cfg.RecoveryToken != recoveryToken || cfg.ClientIPHeader != "Fly-Client-IP" || !slices.Equal(cfg.TrustedProxies, wantEnvProxies) {
 			t.Fatalf("unexpected env cfg: %+v", cfg)
 		}
 
@@ -538,7 +538,7 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 			netip.MustParsePrefix("10.0.0.0/8"),
 			netip.MustParsePrefix("192.0.2.5/32"),
 		}
-		if cfg2.DataDir != "/flag/data" || cfg2.Listen != "127.0.0.1:8443" || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers || cfg2.ClientIPHeader != "X-Real-IP" || !slices.Equal(cfg2.TrustedProxies, wantFlagProxies) {
+		if cfg2.DataDir != "/flag/data" || cfg2.Listener != (server.PlainHTTPListener{Addr: "127.0.0.1:8443"}) || cfg2.PublicURL != "https://flag.example.com:8443" || cfg2.AllowPrivatePeers || cfg2.ClientIPHeader != "X-Real-IP" || !slices.Equal(cfg2.TrustedProxies, wantFlagProxies) {
 			t.Fatalf("unexpected flag override cfg: %+v", cfg2)
 		}
 
@@ -590,12 +590,42 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 	})
 
 	t.Run("domain defaults public-url to https://<domain>", func(t *testing.T) {
-		cfg, err := server.ParseServeConfig([]string{"--domain", "chat.example.com"}, nil, io.Discard)
+		cfg, err := server.ParseServeConfig([]string{"--domain", "Chat.Example.COM"}, nil, io.Discard)
 		if err != nil {
 			t.Fatalf("ParseServeConfig domain: %v", err)
 		}
-		if cfg.Domain != "chat.example.com" || cfg.PublicURL != "https://chat.example.com" || cfg.DataDir != "./data" {
+		wantListener := server.ACMEListener{Domain: "chat.example.com"}
+		if cfg.Listener != wantListener || cfg.PublicURL != "https://chat.example.com" || cfg.DataDir != "./data" {
 			t.Fatalf("unexpected domain cfg: %+v", cfg)
+		}
+	})
+
+	t.Run("listener config resolved for plain HTTP and manual TLS", func(t *testing.T) {
+		plainCfg, err := server.ParseServeConfig([]string{"--public-url", "https://example.com"}, nil, io.Discard)
+		if err != nil {
+			t.Fatalf("ParseServeConfig plain: %v", err)
+		}
+		wantPlain := server.PlainHTTPListener{Addr: ":8080"}
+		if plainCfg.Listener != wantPlain {
+			t.Fatalf("plainCfg.Listener = %#v, want %#v", plainCfg.Listener, wantPlain)
+		}
+
+		tlsCfg, err := server.ParseServeConfig([]string{
+			"--public-url", "https://example.com",
+			"--listen", ":8443",
+			"--tls-cert", "/etc/wicket/cert.pem",
+			"--tls-key", "/etc/wicket/key.pem",
+		}, nil, io.Discard)
+		if err != nil {
+			t.Fatalf("ParseServeConfig manual TLS: %v", err)
+		}
+		wantTLS := server.ManualTLSListener{
+			Addr:     ":8443",
+			CertFile: "/etc/wicket/cert.pem",
+			KeyFile:  "/etc/wicket/key.pem",
+		}
+		if tlsCfg.Listener != wantTLS {
+			t.Fatalf("tlsCfg.Listener = %#v, want %#v", tlsCfg.Listener, wantTLS)
 		}
 	})
 
@@ -644,6 +674,10 @@ func TestParseServeConfigPrecedenceAndValidation(t *testing.T) {
 				name: "invalid WICKET_ALLOW_PRIVATE_PEERS",
 				args: []string{"--public-url", "https://example.com"},
 				env:  map[string]string{"WICKET_ALLOW_PRIVATE_PEERS": "not-a-bool"},
+			},
+			{
+				name: "empty listen without domain",
+				args: []string{"--public-url", "https://example.com", "--listen="},
 			},
 			{
 				name: "unexpected positional arg",
@@ -857,6 +891,85 @@ func TestCLIHealthcheckSubcommand(t *testing.T) {
 	closed.Close()
 	if err := healthcheck(addr, false); err == nil {
 		t.Fatal("healthcheck with no listener: want error")
+	}
+}
+
+func TestCLIHealthcheckListenerConfigValidation(t *testing.T) {
+	t.Parallel()
+
+	envMap := func(m map[string]string) func(string) string {
+		return func(k string) string { return m[k] }
+	}
+
+	cases := []struct {
+		name       string
+		args       []string
+		env        map[string]string
+		wantErrSub string
+	}{
+		{
+			name:       "tls-cert without tls-key via flags",
+			args:       []string{"healthcheck", "--tls-cert", "cert.pem"},
+			wantErrSub: "--tls-cert and --tls-key must both be provided",
+		},
+		{
+			name:       "tls-key without tls-cert via flags",
+			args:       []string{"healthcheck", "--tls-key", "key.pem"},
+			wantErrSub: "--tls-cert and --tls-key must both be provided",
+		},
+		{
+			name:       "tls-cert without tls-key via env",
+			args:       []string{"healthcheck"},
+			env:        map[string]string{"WICKET_TLS_CERT": "cert.pem"},
+			wantErrSub: "--tls-cert and --tls-key must both be provided",
+		},
+		{
+			name:       "domain combined with tls-cert and tls-key via flags",
+			args:       []string{"healthcheck", "--domain", "chat.example.com", "--tls-cert", "cert.pem", "--tls-key", "key.pem"},
+			wantErrSub: "--domain cannot be combined with --tls-cert or --tls-key",
+		},
+		{
+			name:       "domain combined with tls-cert and tls-key via env",
+			args:       []string{"healthcheck"},
+			env:        map[string]string{"WICKET_DOMAIN": "chat.example.com", "WICKET_TLS_CERT": "cert.pem", "WICKET_TLS_KEY": "key.pem"},
+			wantErrSub: "--domain cannot be combined with --tls-cert or --tls-key",
+		},
+		{
+			name:       "domain combined with tls-cert only",
+			args:       []string{"healthcheck", "--domain", "chat.example.com", "--tls-cert", "cert.pem"},
+			wantErrSub: "--tls-cert and --tls-key must both be provided",
+		},
+		{
+			name:       "domain with scheme",
+			args:       []string{"healthcheck", "--domain", "https://chat.example.com"},
+			wantErrSub: "--domain must be a bare hostname",
+		},
+		{
+			name:       "empty listen without domain",
+			args:       []string{"healthcheck", "--listen="},
+			wantErrSub: "--listen must not be empty",
+		},
+		{
+			name:       "invalid listen without port",
+			args:       []string{"healthcheck", "--listen", "no-port"},
+			wantErrSub: "invalid listen address",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := server.RunCLI(t.Context(), tc.args, server.CLIOptions{
+				Getenv: envMap(tc.env),
+				Stderr: io.Discard,
+			})
+			if err == nil {
+				t.Fatalf("RunCLI(%v): want error containing %q, got nil", tc.args, tc.wantErrSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrSub) {
+				t.Fatalf("RunCLI(%v): error = %q, want substring %q", tc.args, err.Error(), tc.wantErrSub)
+			}
+		})
 	}
 }
 

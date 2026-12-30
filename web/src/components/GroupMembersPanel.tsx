@@ -20,6 +20,13 @@ import { Avatar } from "./Avatar";
 import { CloseIcon } from "./Icons";
 import { MAX_GROUP_NAME_BYTES } from "./NewGroupDialog";
 
+export type GroupMemberConfirmation =
+  | { kind: "none" }
+  | { kind: "promote"; peerId: string }
+  | { kind: "remove"; peerId: string }
+  | { kind: "step_down" }
+  | { kind: "leave"; successorPeerId: string };
+
 export interface GroupMembersPanelProps {
   conversation: Conversation;
   open: boolean;
@@ -64,18 +71,35 @@ function GroupMembersPanelContent({
   const [renameDraft, setRenameDraft] = useState(currentGroupName);
   const [renameDirty, setRenameDirty] = useState(false);
   const [inviteContactId, setInviteContactId] = useState("");
-  const [confirmPromotePeerId, setConfirmPromotePeerId] = useState<
-    string | null
-  >(null);
-  const [confirmRemovePeerId, setConfirmRemovePeerId] = useState<string | null>(
-    null,
-  );
-  const [confirmStepDown, setConfirmStepDown] = useState(false);
-  const [confirmLeave, setConfirmLeave] = useState(false);
-  const [successorPeerId, setSuccessorPeerId] = useState("");
+  const [confirmation, setConfirmation] = useState<GroupMemberConfirmation>({
+    kind: "none",
+  });
   const [actionError, setActionError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [rotationWarning, setRotationWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (e2ee.status !== "unlocked") {
+      return;
+    }
+    let cancelled = false;
+    void e2ee.manager.loadGroupRotationWarning(conversation.id).catch((err) => {
+      if (!cancelled) {
+        setActionError(
+          formatConnectError(
+            err,
+            "Could not check pending key rotation status.",
+          ),
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversation.id, e2ee.manager, e2ee.status]);
+
+  const rotationWarningText = e2ee.manager.getGroupRotationWarning(
+    conversation.id,
+  );
 
   useEffect(() => {
     if (!renameDirty) {
@@ -85,10 +109,7 @@ function GroupMembersPanelContent({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !document.querySelector('[role="dialog"][aria-modal="true"]')
-      ) {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         onClose();
       }
     };
@@ -198,11 +219,12 @@ function GroupMembersPanelContent({
       client.promoteGroupMember({ conversationId: conversation.id, peerId }),
     onSuccess: () => {
       setActionError(null);
-      setConfirmPromotePeerId(null);
+      setConfirmation({ kind: "none" });
       setStatusNotice("Member promoted to admin.");
       refreshGroupState();
     },
     onError: (err) => {
+      setConfirmation({ kind: "none" });
       setStatusNotice(null);
       setActionError(formatConnectError(err, "Could not promote member."));
     },
@@ -227,20 +249,17 @@ function GroupMembersPanelContent({
       e2ee.manager.removeGroupMemberAndRotate(conversation.id, peerId),
     onSuccess: (result) => {
       setActionError(null);
-      setConfirmRemovePeerId(null);
+      setConfirmation({ kind: "none" });
       if (result.rotationError) {
         setStatusNotice(null);
-        setRotationWarning(
-          "Member removed, but group keys could not be rotated. Retry to revoke access.",
-        );
       } else {
-        setRotationWarning(null);
         setStatusNotice("Member removed.");
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.groupInvites });
       refreshGroupState();
     },
     onError: (err) => {
+      setConfirmation({ kind: "none" });
       setStatusNotice(null);
       setActionError(formatConnectError(err, "Could not remove member."));
     },
@@ -248,9 +267,10 @@ function GroupMembersPanelContent({
 
   const retryRotationMutation = useMutation({
     mutationFn: () =>
-      e2ee.manager.rotateGroupKeys(conversation.id, { rotateMetaKey: true }),
+      e2ee.manager.rotateGroupKeys(conversation.id, {
+        rotateMetaKey: true,
+      }),
     onSuccess: () => {
-      setRotationWarning(null);
       setActionError(null);
       setStatusNotice("Group keys rotated.");
     },
@@ -262,16 +282,27 @@ function GroupMembersPanelContent({
     },
   });
 
+  const dismissRotationWarningMutation = useMutation({
+    mutationFn: () =>
+      e2ee.manager.setGroupRotationWarning(conversation.id, null),
+    onError: (err) => {
+      setActionError(
+        formatConnectError(err, "Could not dismiss rotation warning."),
+      );
+    },
+  });
+
   const stepDownMutation = useMutation({
     mutationFn: () =>
       client.stepDownGroupAdmin({ conversationId: conversation.id }),
     onSuccess: () => {
       setActionError(null);
-      setConfirmStepDown(false);
+      setConfirmation({ kind: "none" });
       setStatusNotice("You stepped down from admin.");
       refreshGroupState();
     },
     onError: (err) => {
+      setConfirmation({ kind: "none" });
       setStatusNotice(null);
       setActionError(formatConnectError(err, "Could not step down."));
     },
@@ -286,11 +317,12 @@ function GroupMembersPanelContent({
     },
     onSuccess: () => {
       setActionError(null);
-      setConfirmLeave(false);
+      setConfirmation({ kind: "none" });
       refreshGroupState();
       onClose();
     },
     onError: (err) => {
+      setConfirmation({ kind: "none" });
       setStatusNotice(null);
       setActionError(formatConnectError(err, "Could not leave group."));
     },
@@ -425,10 +457,12 @@ function GroupMembersPanelContent({
   )
     ? inviteContactId
     : "";
+  const leaveSuccessorPeerId =
+    confirmation.kind === "leave" ? confirmation.successorPeerId : "";
   const effectiveSuccessorPeerId = otherMembers.some(
-    (member) => member.peerId === successorPeerId,
+    (member) => member.peerId === leaveSuccessorPeerId,
   )
-    ? successorPeerId
+    ? leaveSuccessorPeerId
     : "";
 
   const trimmedRename = renameDraft.trim();
@@ -454,6 +488,7 @@ function GroupMembersPanelContent({
     demoteMutation.isPending ||
     removeMutation.isPending ||
     retryRotationMutation.isPending ||
+    dismissRotationWarningMutation.isPending ||
     stepDownMutation.isPending ||
     leaveMutation.isPending ||
     sendDMMutation.isPending ||
@@ -531,22 +566,32 @@ function GroupMembersPanelContent({
             </div>
           ) : null}
 
-          {rotationWarning ? (
+          {rotationWarningText ? (
             <div
               role="alert"
               className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
             >
-              <p>{rotationWarning}</p>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => retryRotationMutation.mutate()}
-                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-amber-400 bg-wk-bg px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 disabled:opacity-50 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/50"
-              >
-                {retryRotationMutation.isPending
-                  ? "Rotating keys…"
-                  : "Retry key rotation"}
-              </button>
+              <p>{rotationWarningText}</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => retryRotationMutation.mutate()}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl border border-amber-400 bg-wk-bg px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 disabled:opacity-50 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/50"
+                >
+                  {retryRotationMutation.isPending
+                    ? "Rotating keys…"
+                    : "Retry key rotation"}
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => dismissRotationWarningMutation.mutate()}
+                  className="inline-flex min-h-11 items-center justify-center rounded-xl border border-amber-300 bg-transparent px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 disabled:opacity-50 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/50"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           ) : null}
 
@@ -753,9 +798,11 @@ function GroupMembersPanelContent({
                   ((isOwner && !isMemberOwner) ||
                     (isAdminOnly && isMemberRegular));
                 const isConfirmingPromote =
-                  confirmPromotePeerId === member.peerId;
+                  confirmation.kind === "promote" &&
+                  confirmation.peerId === member.peerId;
                 const isConfirmingRemove =
-                  confirmRemovePeerId === member.peerId;
+                  confirmation.kind === "remove" &&
+                  confirmation.peerId === member.peerId;
                 const hasActions =
                   canMessageDirectly ||
                   isGroupOnlyPeer ||
@@ -877,10 +924,12 @@ function GroupMembersPanelContent({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => {
-                                  setConfirmRemovePeerId(null);
-                                  setConfirmPromotePeerId(member.peerId);
-                                }}
+                                onClick={() =>
+                                  setConfirmation({
+                                    kind: "promote",
+                                    peerId: member.peerId,
+                                  })
+                                }
                                 className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                               >
                                 Promote
@@ -902,10 +951,12 @@ function GroupMembersPanelContent({
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => {
-                                  setConfirmPromotePeerId(null);
-                                  setConfirmRemovePeerId(member.peerId);
-                                }}
+                                onClick={() =>
+                                  setConfirmation({
+                                    kind: "remove",
+                                    peerId: member.peerId,
+                                  })
+                                }
                                 className="inline-flex min-h-11 items-center justify-center rounded-xl border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
                               >
                                 Remove
@@ -929,7 +980,7 @@ function GroupMembersPanelContent({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => setConfirmPromotePeerId(null)}
+                              onClick={() => setConfirmation({ kind: "none" })}
                               className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                             >
                               Cancel
@@ -952,7 +1003,7 @@ function GroupMembersPanelContent({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => setConfirmRemovePeerId(null)}
+                              onClick={() => setConfirmation({ kind: "none" })}
                               className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                             >
                               Cancel
@@ -970,7 +1021,7 @@ function GroupMembersPanelContent({
           {!isLeft ? (
             <div className="space-y-2 border-t border-wk-line pt-4">
               {isAdminOnly && ownerOrAdminCount >= 2 ? (
-                confirmStepDown ? (
+                confirmation.kind === "step_down" ? (
                   <div className="space-y-2 rounded-xl border border-wk-line bg-wk-bg p-3">
                     <p className="text-xs text-wk-muted">
                       Step down from admin? You will remain a member.
@@ -987,7 +1038,7 @@ function GroupMembersPanelContent({
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => setConfirmStepDown(false)}
+                        onClick={() => setConfirmation({ kind: "none" })}
                         className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                       >
                         Cancel
@@ -998,7 +1049,7 @@ function GroupMembersPanelContent({
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => setConfirmStepDown(true)}
+                    onClick={() => setConfirmation({ kind: "step_down" })}
                     className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side disabled:opacity-50"
                   >
                     Step down from admin
@@ -1006,7 +1057,7 @@ function GroupMembersPanelContent({
                 )
               ) : null}
 
-              {confirmLeave ? (
+              {confirmation.kind === "leave" ? (
                 <div className="space-y-2 rounded-xl border border-red-200 bg-red-50/70 p-3 dark:border-red-900/60 dark:bg-red-950/40">
                   <p className="text-xs text-red-900 dark:text-red-200">
                     {mustChooseSuccessor
@@ -1024,7 +1075,12 @@ function GroupMembersPanelContent({
                       <select
                         id={successorSelectId}
                         value={effectiveSuccessorPeerId}
-                        onChange={(e) => setSuccessorPeerId(e.target.value)}
+                        onChange={(e) =>
+                          setConfirmation({
+                            kind: "leave",
+                            successorPeerId: e.target.value,
+                          })
+                        }
                         disabled={isBusy}
                         className="min-h-11 w-full rounded-xl border border-wk-line bg-wk-bg px-2.5 py-2 text-sm text-wk-text focus:border-wk-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent/30 disabled:opacity-60"
                       >
@@ -1062,10 +1118,7 @@ function GroupMembersPanelContent({
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => {
-                        setConfirmLeave(false);
-                        setSuccessorPeerId("");
-                      }}
+                      onClick={() => setConfirmation({ kind: "none" })}
                       className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-50"
                     >
                       Cancel
@@ -1078,7 +1131,9 @@ function GroupMembersPanelContent({
                   disabled={
                     isBusy || membersQuery.isLoading || membersQuery.isError
                   }
-                  onClick={() => setConfirmLeave(true)}
+                  onClick={() =>
+                    setConfirmation({ kind: "leave", successorPeerId: "" })
+                  }
                   className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-red-300 px-3 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side disabled:opacity-50 dark:border-red-800 dark:text-red-300 dark:hover:bg-red-950/50"
                 >
                   Leave group

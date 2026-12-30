@@ -240,7 +240,7 @@ func TestServeSingleListenerDrainsHTTPWithBlockedWorker(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- serveSingleListener(serveCtx, app, ServeConfig{
-			Listen:    "127.0.0.1:0",
+			Listener:  PlainHTTPListener{Addr: "127.0.0.1:0"},
 			PublicURL: "https://shutdown.example.com",
 		}, CLIOptions{
 			Logger:          logger,

@@ -364,7 +364,7 @@ describe("GroupMembersPanel", () => {
     });
   });
 
-  it("disables Leave group while members are loading and ignores Escape during a modal dialog", async () => {
+  it("disables Leave group while members are loading and ignores Escape when defaultPrevented by a modal", async () => {
     const user = userEvent.setup();
     const { clients, client, ratchetStates } = createMockClients();
     await seedTestGroupMetaState(ratchetStates, "grp-1");
@@ -383,18 +383,23 @@ describe("GroupMembersPanel", () => {
       memberCount: 2,
     });
 
-    const { container } = await renderPanel(clients, conv, onClose);
+    await renderPanel(clients, conv, onClose);
     expect(screen.getByRole("button", { name: "Leave group" })).toBeDisabled();
 
-    const modal = document.createElement("div");
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
-    container.appendChild(modal);
+    // A modal using capture-phase Escape handling calls preventDefault().
+    const preventEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("keydown", preventEscape, { capture: true });
+    try {
+      await user.keyboard("{Escape}");
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", preventEscape, { capture: true });
+    }
 
-    await user.keyboard("{Escape}");
-    expect(onClose).not.toHaveBeenCalled();
-
-    modal.remove();
     await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -894,11 +899,374 @@ describe("GroupMembersPanel", () => {
     expect(rotateSpy).toHaveBeenCalledTimes(1);
 
     // Retry button succeeds and clears warning.
-    rotateSpy.mockResolvedValueOnce(undefined);
+    rotateSpy.mockImplementationOnce(async () => {
+      await e2ee.manager.setGroupRotationWarning("grp-n1", null);
+    });
     await user.click(
       screen.getByRole("button", { name: "Retry key rotation" }),
     );
     expect(await screen.findByText("Group keys rotated.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(rotateSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("Tier 4 (#45): enforces mutual exclusion across promote, remove, step down, and leave confirmations and closes on error", async () => {
+    const user = userEvent.setup();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-excl");
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "admin",
+            isSelf: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-priya",
+            displayName: "Priya",
+            baseUrl: "https://priya.example.com",
+            keyId: "k-priya",
+            role: "owner",
+            isSelf: false,
+            isContact: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-sam",
+            displayName: "Sam",
+            baseUrl: "https://sam.example.com",
+            keyId: "k-sam",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-maya",
+            displayName: "Maya",
+            baseUrl: "https://maya.example.com",
+            keyId: "k-maya",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-excl",
+      kind: "group",
+      encryptedName: await encryptTestGroupName("grp-excl", "Exclusive Group"),
+      ownRole: "admin",
+      memberCount: 4,
+    });
+
+    await renderPanel(clients, conv);
+
+    const list = await screen.findByRole("list", { name: "Group members" });
+    const rows = within(list).getAllByRole("listitem");
+    const samRow = rows[2] as HTMLElement;
+    const mayaRow = rows[3] as HTMLElement;
+
+    // Open Promote on Sam.
+    await user.click(within(samRow).getByRole("button", { name: "Promote" }));
+    expect(
+      within(samRow).getByRole("button", { name: "Confirm promote" }),
+    ).toBeInTheDocument();
+
+    // Open Remove on Maya -> closes Promote on Sam.
+    await user.click(within(mayaRow).getByRole("button", { name: "Remove" }));
+    expect(
+      within(mayaRow).getByRole("button", { name: "Confirm remove" }),
+    ).toBeInTheDocument();
+    expect(
+      within(samRow).queryByRole("button", { name: "Confirm promote" }),
+    ).not.toBeInTheDocument();
+
+    // Open Step down -> closes Remove on Maya.
+    await user.click(
+      screen.getByRole("button", { name: "Step down from admin" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Confirm step down" }),
+    ).toBeInTheDocument();
+    expect(
+      within(mayaRow).queryByRole("button", { name: "Confirm remove" }),
+    ).not.toBeInTheDocument();
+
+    // Open Leave group -> closes Step down.
+    await user.click(screen.getByRole("button", { name: "Leave group" }));
+    expect(
+      screen.getByRole("button", { name: "Confirm leave" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Confirm step down" }),
+    ).not.toBeInTheDocument();
+
+    // Failed promote mutation closes its confirmation cleanly.
+    client.promoteGroupMember.mockRejectedValueOnce(new Error("promote boom"));
+    await user.click(within(samRow).getByRole("button", { name: "Promote" }));
+    await user.click(
+      within(samRow).getByRole("button", { name: "Confirm promote" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/promote boom/i);
+    expect(
+      within(samRow).queryByRole("button", { name: "Confirm promote" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Tier 4 (#45): persists rotation warning across panel close/reopen and supports dismissing it", async () => {
+    const user = userEvent.setup();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-persist");
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "owner",
+            isSelf: true,
+          }),
+          create(GroupMemberSchema, {
+            peerId: "peer-bob",
+            displayName: "Bob",
+            baseUrl: "https://bob.example.com",
+            keyId: "k-bob",
+            role: "member",
+            isSelf: false,
+            isContact: true,
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-persist",
+      kind: "group",
+      encryptedName: await encryptTestGroupName("grp-persist", "Persist Group"),
+      ownRole: "owner",
+      memberCount: 2,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const renderWithOpen = (open: boolean) => (
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <E2EEProvider options={e2ee.options}>
+            <MemoryRouter initialEntries={[`/chat/${conv.id}`]}>
+              <Routes>
+                <Route
+                  path="/chat/:conversationId"
+                  element={
+                    <GroupMembersPanel
+                      conversation={conv}
+                      open={open}
+                      onClose={() => {}}
+                    />
+                  }
+                />
+              </Routes>
+            </MemoryRouter>
+          </E2EEProvider>
+        </QueryClientProvider>
+      </ApiProvider>
+    );
+
+    const view = render(renderWithOpen(true));
+    const list = await screen.findByRole("list", { name: "Group members" });
+    const bobRow = within(list).getAllByRole("listitem")[1] as HTMLElement;
+
+    vi.spyOn(e2ee.manager, "rotateGroupKeys").mockRejectedValueOnce(
+      new Error("peer unreachable"),
+    );
+
+    await user.click(within(bobRow).getByRole("button", { name: "Remove" }));
+    await user.click(
+      within(bobRow).getByRole("button", { name: "Confirm remove" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not be rotated/i,
+    );
+
+    // Close and reopen the panel (unmount + remount): persisted warning must remain visible!
+    view.rerender(renderWithOpen(false));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    view.rerender(renderWithOpen(true));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not be rotated/i,
+    );
+    expect(
+      screen.getByRole("button", { name: "Retry key rotation" }),
+    ).toBeInTheDocument();
+
+    // Dismiss clears the persisted warning in E2EEManager so reopening no longer shows it.
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(e2ee.manager.getGroupRotationWarning("grp-persist")).toBeNull();
+
+    view.rerender(renderWithOpen(false));
+    view.rerender(renderWithOpen(true));
+    await screen.findByRole("list", { name: "Group members" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("surfaces loadGroupRotationWarning errors instead of failing silently", async () => {
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-load-err");
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    vi.spyOn(e2ee.manager, "loadGroupRotationWarning").mockRejectedValueOnce(
+      new Error("vault read failed"),
+    );
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "owner",
+            isSelf: true,
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-load-err",
+      kind: "group",
+      encryptedName: await encryptTestGroupName("grp-load-err", "Load Err"),
+      ownRole: "owner",
+      memberCount: 1,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <E2EEProvider options={e2ee.options}>
+            <MemoryRouter initialEntries={[`/chat/${conv.id}`]}>
+              <Routes>
+                <Route
+                  path="/chat/:conversationId"
+                  element={
+                    <GroupMembersPanel
+                      conversation={conv}
+                      open={true}
+                      onClose={() => {}}
+                    />
+                  }
+                />
+              </Routes>
+            </MemoryRouter>
+          </E2EEProvider>
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /vault read failed/i,
+    );
+  });
+
+  it("renders PARTIAL_ROTATION_WARNING directly without double-wrapping and keeps warning visible when Dismiss fails", async () => {
+    const user = userEvent.setup();
+    const { clients, client, ratchetStates } = createMockClients();
+    await seedTestGroupMetaState(ratchetStates, "grp-partial");
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    const partialWarning =
+      "Could not distribute rotated group keys to all members. Retry rotation to finish.";
+    await e2ee.manager.setGroupRotationWarning("grp-partial", partialWarning);
+
+    client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          create(GroupMemberSchema, {
+            displayName: "Alice",
+            baseUrl: "https://alice.example.com",
+            keyId: "k-alice",
+            role: "owner",
+            isSelf: true,
+          }),
+        ],
+      }),
+    );
+
+    const conv = create(ConversationSchema, {
+      id: "grp-partial",
+      kind: "group",
+      encryptedName: await encryptTestGroupName("grp-partial", "Partial Group"),
+      ownRole: "owner",
+      memberCount: 1,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <E2EEProvider options={e2ee.options}>
+            <MemoryRouter initialEntries={[`/chat/${conv.id}`]}>
+              <Routes>
+                <Route
+                  path="/chat/:conversationId"
+                  element={
+                    <GroupMembersPanel
+                      conversation={conv}
+                      open={true}
+                      onClose={() => {}}
+                    />
+                  }
+                />
+              </Routes>
+            </MemoryRouter>
+          </E2EEProvider>
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    const warningAlert = await screen.findByRole("alert");
+    expect(warningAlert).toHaveTextContent(partialWarning);
+    expect(warningAlert).not.toHaveTextContent(
+      /group keys could not be rotated/i,
+    );
+
+    // Failed Dismiss keeps the warning banner visible alongside the error alert.
+    vi.spyOn(e2ee.manager, "setGroupRotationWarning").mockRejectedValueOnce(
+      new Error("dismiss storage failed"),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(2);
+      expect(
+        alerts.some((a) => /dismiss storage failed/i.test(a.textContent ?? "")),
+      ).toBe(true);
+      expect(
+        alerts.some((a) => (a.textContent ?? "").includes(partialWarning)),
+      ).toBe(true);
+    });
   });
 });

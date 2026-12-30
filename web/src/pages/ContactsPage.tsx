@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { CheckIcon, CopyIcon } from "../components/Icons";
@@ -12,6 +12,20 @@ import {
   formatConnectError,
   formatTimestamp,
 } from "../lib/errors";
+
+export type ContactRowAction =
+  | { kind: "idle" }
+  | { kind: "editing_nickname"; contactId: string; draft: string }
+  | { kind: "confirming_remove"; contactId: string };
+
+export type CreatedInviteState =
+  | { kind: "none" }
+  | {
+      kind: "ready";
+      invite: CreateInviteResponse;
+      copiedTarget: "link" | "code" | null;
+      actionStatus: string | null;
+    };
 
 export function ContactsPage() {
   const { client } = useWicketClients();
@@ -37,30 +51,34 @@ export function ContactsPage() {
   const [redeemError, setRedeemError] = useState<string | null>(null);
 
   const [inviteLabel, setInviteLabel] = useState("");
-  const [createdInvite, setCreatedInvite] =
-    useState<CreateInviteResponse | null>(null);
-  const [inviteActionStatus, setInviteActionStatus] = useState<string | null>(
-    null,
-  );
-  const [copiedTarget, setCopiedTarget] = useState<"link" | "code" | null>(
-    null,
-  );
+  const [createdInviteState, setCreatedInviteState] =
+    useState<CreatedInviteState>({ kind: "none" });
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
 
-  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [rowAction, setRowAction] = useState<ContactRowAction>({
+    kind: "idle",
+  });
   const [contactError, setContactError] = useState<string | null>(null);
-  const [editingNicknameId, setEditingNicknameId] = useState<string | null>(
-    null,
-  );
-  const [nicknameDraft, setNicknameDraft] = useState("");
+
+  // Auto-close inline nickname editing whenever E2EE locks.
+  useEffect(() => {
+    if (e2ee.status !== "unlocked") {
+      setRowAction((prev) =>
+        prev.kind === "editing_nickname" ? { kind: "idle" } : prev,
+      );
+    }
+  }, [e2ee.status]);
 
   const updateNicknameMutation = useMutation({
     mutationFn: (vars: { contactId: string; nickname: string }) =>
       e2ee.manager.updateContactNickname(vars.contactId, vars.nickname),
-    onSuccess: async () => {
-      setEditingNicknameId(null);
-      setNicknameDraft("");
+    onSuccess: async (_data, vars) => {
+      setRowAction((prev) =>
+        prev.kind === "editing_nickname" && prev.contactId === vars.contactId
+          ? { kind: "idle" }
+          : prev,
+      );
       setContactError(null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.contacts }),
@@ -103,9 +121,12 @@ export function ContactsPage() {
     onSuccess: async (resp) => {
       setInviteLabel("");
       setInviteError(null);
-      setInviteActionStatus(null);
-      setCopiedTarget(null);
-      setCreatedInvite(resp);
+      setCreatedInviteState({
+        kind: "ready",
+        invite: resp,
+        copiedTarget: null,
+        actionStatus: null,
+      });
       await queryClient.invalidateQueries({ queryKey: queryKeys.invites });
     },
     onError: (err) => {
@@ -118,11 +139,11 @@ export function ContactsPage() {
     onSuccess: async (_data, revokedId) => {
       setConfirmRevokeId(null);
       setInviteError(null);
-      if (createdInvite?.invite?.id === revokedId) {
-        setCreatedInvite(null);
-        setInviteActionStatus(null);
-        setCopiedTarget(null);
-      }
+      setCreatedInviteState((prev) =>
+        prev.kind === "ready" && prev.invite.invite?.id === revokedId
+          ? { kind: "none" }
+          : prev,
+      );
       await queryClient.invalidateQueries({ queryKey: queryKeys.invites });
     },
     onError: (err) => {
@@ -133,16 +154,24 @@ export function ContactsPage() {
 
   const removeContactMutation = useMutation({
     mutationFn: (id: string) => client.removeContact({ id }),
-    onSuccess: async () => {
-      setConfirmRemoveId(null);
+    onSuccess: async (_data, id) => {
+      setRowAction((prev) =>
+        prev.kind === "confirming_remove" && prev.contactId === id
+          ? { kind: "idle" }
+          : prev,
+      );
       setContactError(null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.contacts }),
         queryClient.invalidateQueries({ queryKey: queryKeys.conversations }),
       ]);
     },
-    onError: (err) => {
-      setConfirmRemoveId(null);
+    onError: (err, id) => {
+      setRowAction((prev) =>
+        prev.kind === "confirming_remove" && prev.contactId === id
+          ? { kind: "idle" }
+          : prev,
+      );
       setContactError(formatConnectError(err, "Could not remove contact."));
     },
   });
@@ -162,23 +191,38 @@ export function ContactsPage() {
   const handleCreateInvite = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setInviteError(null);
-    setInviteActionStatus(null);
+    setCreatedInviteState((prev) =>
+      prev.kind === "ready" ? { ...prev, actionStatus: null } : prev,
+    );
     createInviteMutation.mutate(inviteLabel.trim());
   };
 
   const handleCopy = async (
+    inviteId: string | undefined,
     text: string,
     what: string,
     target: "link" | "code",
   ) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedTarget(target);
-      setInviteActionStatus(`${what} copied to clipboard.`);
+      setCreatedInviteState((prev) =>
+        prev.kind === "ready" && prev.invite.invite?.id === inviteId
+          ? {
+              ...prev,
+              copiedTarget: target,
+              actionStatus: `${what} copied to clipboard.`,
+            }
+          : prev,
+      );
     } catch {
-      setCopiedTarget(null);
-      setInviteActionStatus(
-        `Could not copy automatically. Select and copy the ${what.toLowerCase()} manually.`,
+      setCreatedInviteState((prev) =>
+        prev.kind === "ready" && prev.invite.invite?.id === inviteId
+          ? {
+              ...prev,
+              copiedTarget: null,
+              actionStatus: `Could not copy automatically. Select and copy the ${what.toLowerCase()} manually.`,
+            }
+          : prev,
       );
     }
   };
@@ -195,13 +239,23 @@ export function ContactsPage() {
         text: "Connect with me on Wicket",
         url: invite.inviteUrl,
       });
-      setInviteActionStatus("Invite shared.");
+      setCreatedInviteState((prev) =>
+        prev.kind === "ready" && prev.invite.invite?.id === invite.invite?.id
+          ? { ...prev, actionStatus: "Invite shared." }
+          : prev,
+      );
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         return;
       }
-      setInviteActionStatus(
-        "Could not open share sheet. Copy the link instead.",
+      setCreatedInviteState((prev) =>
+        prev.kind === "ready" && prev.invite.invite?.id === invite.invite?.id
+          ? {
+              ...prev,
+              actionStatus:
+                "Could not open share sheet. Copy the link instead.",
+            }
+          : prev,
       );
     }
   };
@@ -329,7 +383,7 @@ export function ContactsPage() {
           </div>
         ) : null}
 
-        {createdInvite ? (
+        {createdInviteState.kind === "ready" ? (
           <div className="mt-4 space-y-3 rounded-xl border border-wk-line bg-wk-side p-4">
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -342,11 +396,7 @@ export function ContactsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setCreatedInvite(null);
-                  setInviteActionStatus(null);
-                  setCopiedTarget(null);
-                }}
+                onClick={() => setCreatedInviteState({ kind: "none" })}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl px-3 text-xs font-medium text-wk-accent-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
               >
                 Dismiss
@@ -362,7 +412,7 @@ export function ContactsPage() {
                   translate="no"
                   className="mt-1 block break-all rounded-xl border border-wk-line bg-wk-bg p-2.5 font-mono text-xs text-wk-text"
                 >
-                  {createdInvite.inviteUrl}
+                  {createdInviteState.invite.inviteUrl}
                 </code>
               </div>
               <div>
@@ -373,7 +423,7 @@ export function ContactsPage() {
                   translate="no"
                   className="mt-1 block break-all rounded-xl border border-wk-line bg-wk-bg p-2.5 font-mono text-xs text-wk-text"
                 >
-                  {createdInvite.inviteCode}
+                  {createdInviteState.invite.inviteCode}
                 </code>
               </div>
             </div>
@@ -382,7 +432,7 @@ export function ContactsPage() {
               {canShare ? (
                 <button
                   type="button"
-                  onClick={() => void handleShare(createdInvite)}
+                  onClick={() => void handleShare(createdInviteState.invite)}
                   className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-3.5 py-2 text-xs font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
                 >
                   Share invite
@@ -391,11 +441,16 @@ export function ContactsPage() {
               <button
                 type="button"
                 onClick={() =>
-                  void handleCopy(createdInvite.inviteUrl, "Link", "link")
+                  void handleCopy(
+                    createdInviteState.invite.invite?.id,
+                    createdInviteState.invite.inviteUrl,
+                    "Link",
+                    "link",
+                  )
                 }
                 className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
               >
-                {copiedTarget === "link" ? (
+                {createdInviteState.copiedTarget === "link" ? (
                   <CheckIcon className="h-4 w-4 text-wk-ok" />
                 ) : (
                   <CopyIcon className="h-4 w-4 text-wk-muted" />
@@ -405,11 +460,16 @@ export function ContactsPage() {
               <button
                 type="button"
                 onClick={() =>
-                  void handleCopy(createdInvite.inviteCode, "Code", "code")
+                  void handleCopy(
+                    createdInviteState.invite.invite?.id,
+                    createdInviteState.invite.inviteCode,
+                    "Code",
+                    "code",
+                  )
                 }
                 className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-side"
               >
-                {copiedTarget === "code" ? (
+                {createdInviteState.copiedTarget === "code" ? (
                   <CheckIcon className="h-4 w-4 text-wk-ok" />
                 ) : (
                   <CopyIcon className="h-4 w-4 text-wk-muted" />
@@ -418,12 +478,12 @@ export function ContactsPage() {
               </button>
             </div>
 
-            {inviteActionStatus ? (
+            {createdInviteState.actionStatus ? (
               <p
                 role="status"
                 className="text-xs font-medium text-wk-accent-text"
               >
-                {inviteActionStatus}
+                {createdInviteState.actionStatus}
               </p>
             ) : null}
           </div>
@@ -545,8 +605,12 @@ export function ContactsPage() {
             {contacts.map((contact) => {
               const displayLabel =
                 decryptedContactNames.get(contact.id) || contact.displayName;
-              const isEditingNickname = editingNicknameId === contact.id;
-              const isConfirming = confirmRemoveId === contact.id;
+              const isEditingNickname =
+                rowAction.kind === "editing_nickname" &&
+                rowAction.contactId === contact.id;
+              const isConfirming =
+                rowAction.kind === "confirming_remove" &&
+                rowAction.contactId === contact.id;
               const isRemoving =
                 removeContactMutation.isPending &&
                 removeContactMutation.variables === contact.id;
@@ -562,9 +626,12 @@ export function ContactsPage() {
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
+                            if (e2ee.status !== "unlocked") {
+                              return;
+                            }
                             updateNicknameMutation.mutate({
                               contactId: contact.id,
-                              nickname: nicknameDraft,
+                              nickname: rowAction.draft,
                             });
                           }}
                           className="flex flex-wrap items-center gap-2"
@@ -572,25 +639,31 @@ export function ContactsPage() {
                           <input
                             type="text"
                             aria-label="Encrypted nickname"
-                            value={nicknameDraft}
-                            onChange={(e) => setNicknameDraft(e.target.value)}
+                            value={rowAction.draft}
+                            onChange={(e) =>
+                              setRowAction({
+                                kind: "editing_nickname",
+                                contactId: contact.id,
+                                draft: e.target.value,
+                              })
+                            }
                             disabled={updateNicknameMutation.isPending}
                             placeholder={contact.displayName}
                             className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-side px-3 py-1.5 text-sm text-wk-text"
                           />
                           <button
                             type="submit"
-                            disabled={updateNicknameMutation.isPending}
+                            disabled={
+                              updateNicknameMutation.isPending ||
+                              e2ee.status !== "unlocked"
+                            }
                             className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-3 py-1.5 text-xs font-semibold text-wk-own-text disabled:opacity-60"
                           >
                             Save
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingNicknameId(null);
-                              setNicknameDraft("");
-                            }}
+                            onClick={() => setRowAction({ kind: "idle" })}
                             className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text"
                           >
                             Cancel
@@ -615,11 +688,13 @@ export function ContactsPage() {
                         type="button"
                         onClick={() => {
                           setContactError(null);
-                          setEditingNicknameId(contact.id);
-                          setNicknameDraft(
-                            decryptedContactNames.get(contact.id) ??
+                          setRowAction({
+                            kind: "editing_nickname",
+                            contactId: contact.id,
+                            draft:
+                              decryptedContactNames.get(contact.id) ??
                               contact.displayName,
-                          );
+                          });
                         }}
                         className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised"
                       >
@@ -646,7 +721,7 @@ export function ContactsPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmRemoveId(null)}
+                          onClick={() => setRowAction({ kind: "idle" })}
                           disabled={isRemoving}
                           className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg"
                         >
@@ -658,7 +733,10 @@ export function ContactsPage() {
                         type="button"
                         onClick={() => {
                           setContactError(null);
-                          setConfirmRemoveId(contact.id);
+                          setRowAction({
+                            kind: "confirming_remove",
+                            contactId: contact.id,
+                          });
                         }}
                         disabled={removeContactMutation.isPending}
                         className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-red-700 transition-colors hover:bg-red-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:text-red-400 dark:hover:bg-red-950/40 dark:focus-visible:ring-red-400"

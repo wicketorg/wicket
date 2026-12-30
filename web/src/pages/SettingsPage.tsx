@@ -1,13 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import type { PublicKeyCredentialCreationOptionsJSON } from "@simplewebauthn/browser";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type FormEvent,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { RecoveryKitView } from "../components/RecoveryKitView";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
@@ -16,8 +10,6 @@ import {
 } from "../gen/wicket/v1/client_pb";
 import { queryKeys, useWicketClients } from "../lib/api";
 import { useE2EE } from "../lib/e2ee/context";
-import type { RecoveryKitBundle } from "../lib/e2ee/manager";
-import type { PairingApprovalPreview } from "../lib/e2ee/pairing";
 import {
   formatConnectError,
   formatTimestamp,
@@ -33,6 +25,12 @@ import {
   encodeWebAuthnCredential,
   signInWithPasskey,
 } from "../lib/webauthn";
+import {
+  type EncryptionSubPanel,
+  useEncryptionPanel,
+} from "./useEncryptionPanel";
+
+export type { EncryptionSubPanel };
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> =
   [
@@ -41,33 +39,31 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> =
     { value: "dark", label: "Dark" },
   ];
 
-interface StepUpRequest {
-  section: "passkeys" | "session" | "serverKey" | "encryption";
+export type StepUpSection = "passkeys" | "session" | "serverKey" | "encryption";
+
+export interface StepUpRequest {
+  section: StepUpSection;
   onConfirmed: () => void;
   // Element to focus when the prompt closes; null focuses the section heading.
   returnFocus: (confirmed: boolean) => HTMLElement | null;
 }
 
-interface BarcodeResult {
-  rawValue?: string;
-}
+export type StepUpState =
+  | { phase: "idle" }
+  | { phase: "prompting"; request: StepUpRequest; error: unknown | null }
+  | { phase: "verifying"; request: StepUpRequest };
 
-interface BarcodeDetectorLike {
-  detect: (source: ImageBitmapSource) => Promise<BarcodeResult[]>;
-}
+export type ServerKeyRotationFocusState =
+  { phase: "idle" } | { phase: "confirming" } | { phase: "restore_focus" };
 
-type BarcodeDetectorConstructor = new (options?: {
-  formats?: string[];
-}) => BarcodeDetectorLike;
-
-function getBarcodeDetector(): BarcodeDetectorConstructor | null {
-  if (typeof globalThis === "undefined") {
-    return null;
+class LocalKeyClearError extends Error {
+  constructor(cause: unknown) {
+    super(
+      "Signed out of your server session, but could not clear local encryption keys from this browser. Clear site data for this site before leaving a shared device.",
+      { cause },
+    );
+    this.name = "LocalKeyClearError";
   }
-  const ctor = (
-    globalThis as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }
-  ).BarcodeDetector;
-  return typeof ctor === "function" ? ctor : null;
 }
 
 function formatRemainingTime(remainingMs: number): string {
@@ -76,28 +72,6 @@ function formatRemainingTime(remainingMs: number): string {
   const seconds = totalSeconds % 60;
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
-
-type PairingApprovalState =
-  | { phase: "closed" }
-  | { phase: "input_idle"; input: string }
-  | { phase: "camera_scanning"; input: string; reqId: number }
-  | { phase: "verifying_code"; input: string; reqId: number }
-  | {
-      phase: "preview_active";
-      input: string;
-      preview: PairingApprovalPreview;
-    }
-  | {
-      phase: "approving";
-      input: string;
-      preview: PairingApprovalPreview;
-      reqId: number;
-    }
-  | {
-      phase: "preview_expired";
-      input: string;
-      preview: PairingApprovalPreview;
-    };
 
 const secondaryButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60";
@@ -126,363 +100,27 @@ export function SettingsPage() {
   const [passkeyError, setPasskeyError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const [confirmRotateServerKey, setConfirmRotateServerKey] = useState(false);
+  const [serverKeyFocus, setServerKeyFocus] =
+    useState<ServerKeyRotationFocusState>({ phase: "idle" });
   const [serverKeyNotice, setServerKeyNotice] = useState<string | null>(null);
   const [serverKeyError, setServerKeyError] = useState<string | null>(null);
 
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
-  const [stepUp, setStepUp] = useState<StepUpRequest | null>(null);
-
-  const [pairingApproval, setPairingApproval] = useState<PairingApprovalState>({
-    phase: "closed",
-  });
-  const [pairingNowMs, setPairingNowMs] = useState(() => e2ee.manager.nowMs());
-  const pairingVideoRef = useRef<HTMLVideoElement | null>(null);
-  const pairingStreamRef = useRef<MediaStream | null>(null);
-  const pairingOpSeqRef = useRef(0);
-  const [recoveryKitView, setRecoveryKitView] =
-    useState<RecoveryKitBundle | null>(null);
-  const [e2eeNotice, setE2eeNotice] = useState<string | null>(null);
-  const [e2eeError, setE2eeError] = useState<string | null>(null);
-  const [prfBusy, setPrfBusy] = useState(false);
-  const [confirmResetFreshness, setConfirmResetFreshness] = useState(false);
-  const [resetFreshnessBusy, setResetFreshnessBusy] = useState(false);
-
-  const stopCameraStream = useCallback(() => {
-    if (pairingStreamRef.current) {
-      for (const track of pairingStreamRef.current.getTracks()) {
-        track.stop();
-      }
-      pairingStreamRef.current = null;
-    }
-    if (pairingVideoRef.current) {
-      pairingVideoRef.current.srcObject = null;
-    }
-  }, []);
-
-  const stopPairingScan = useCallback(() => {
-    pairingOpSeqRef.current += 1;
-    stopCameraStream();
-    setPairingApproval((prev) =>
-      prev.phase === "camera_scanning"
-        ? { phase: "input_idle", input: prev.input }
-        : prev,
-    );
-  }, [stopCameraStream]);
+  const [stepUp, setStepUp] = useState<StepUpState>({ phase: "idle" });
+  const stepUpSeqRef = useRef(0);
 
   useEffect(
     () => () => {
-      pairingOpSeqRef.current += 1;
-      stopCameraStream();
+      stepUpSeqRef.current += 1;
     },
-    [stopCameraStream],
+    [],
   );
-
-  // Close and clean up the pairing approval panel whenever the vault locks.
-  useEffect(() => {
-    if (e2ee.vaultState.phase !== "unlocked") {
-      pairingOpSeqRef.current += 1;
-      stopCameraStream();
-      setPairingApproval({ phase: "closed" });
-    }
-  }, [e2ee.vaultState.phase, stopCameraStream]);
-
-  useEffect(() => {
-    if (pairingApproval.phase !== "preview_active") {
-      return;
-    }
-    const { preview, input } = pairingApproval;
-    const checkExpiry = () => {
-      const now = e2ee.manager.nowMs();
-      setPairingNowMs(now);
-      if (now >= preview.expiresAtMs) {
-        setPairingApproval((prev) =>
-          prev.phase === "preview_active" &&
-          prev.preview.sessionId === preview.sessionId
-            ? { phase: "preview_expired", input, preview }
-            : prev,
-        );
-        return true;
-      }
-      return false;
-    };
-    if (checkExpiry()) {
-      return;
-    }
-    const interval = setInterval(() => {
-      if (checkExpiry()) {
-        clearInterval(interval);
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [pairingApproval, e2ee.manager]);
-
-  const pairingRemainingMs =
-    pairingApproval.phase === "preview_active" ||
-    pairingApproval.phase === "approving"
-      ? pairingApproval.preview.expiresAtMs - pairingNowMs
-      : 0;
-
-  const closePairingPanel = useCallback(() => {
-    pairingOpSeqRef.current += 1;
-    stopCameraStream();
-    setPairingApproval({ phase: "closed" });
-  }, [stopCameraStream]);
-
-  const preparePairingFromCode = async (rawCode: string) => {
-    if (e2ee.vaultState.phase !== "unlocked") {
-      return;
-    }
-    const reqId = ++pairingOpSeqRef.current;
-    stopCameraStream();
-    setE2eeError(null);
-    setE2eeNotice(null);
-    setPairingApproval({ phase: "verifying_code", input: rawCode, reqId });
-    try {
-      const preview = await e2ee.manager.preparePairingApproval(rawCode);
-      if (reqId !== pairingOpSeqRef.current) {
-        return;
-      }
-      const now = e2ee.manager.nowMs();
-      setPairingNowMs(now);
-      if (now >= preview.expiresAtMs) {
-        setPairingApproval({
-          phase: "preview_expired",
-          input: rawCode,
-          preview,
-        });
-      } else {
-        setPairingApproval({
-          phase: "preview_active",
-          input: rawCode,
-          preview,
-        });
-      }
-    } catch (err) {
-      if (reqId !== pairingOpSeqRef.current) {
-        return;
-      }
-      setPairingApproval({ phase: "input_idle", input: rawCode });
-      setE2eeError(
-        err instanceof Error ? err.message : "Invalid pairing code.",
-      );
-    }
-  };
-
-  const handleVerifyPairingCode = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (
-      pairingApproval.phase !== "input_idle" &&
-      pairingApproval.phase !== "camera_scanning"
-    ) {
-      return;
-    }
-    await preparePairingFromCode(pairingApproval.input);
-  };
-
-  const handleStartPairingScan = async () => {
-    if (
-      e2ee.vaultState.phase !== "unlocked" ||
-      pairingApproval.phase !== "input_idle"
-    ) {
-      return;
-    }
-    const Detector = getBarcodeDetector();
-    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
-      setE2eeError(
-        "Camera QR scanning is not available here. Paste the pairing code below.",
-      );
-      return;
-    }
-    const reqId = ++pairingOpSeqRef.current;
-    const currentInput = pairingApproval.input;
-    setE2eeError(null);
-    setE2eeNotice(null);
-    setPairingApproval({
-      phase: "camera_scanning",
-      input: currentInput,
-      reqId,
-    });
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-      });
-      if (reqId !== pairingOpSeqRef.current) {
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
-        return;
-      }
-      pairingStreamRef.current = stream;
-      const video = pairingVideoRef.current;
-      if (video) {
-        video.srcObject = stream;
-        await video.play();
-        if (reqId !== pairingOpSeqRef.current) {
-          stopCameraStream();
-          return;
-        }
-      }
-      const detector = new Detector({ formats: ["qr_code"] });
-      const scanFrame = async () => {
-        if (
-          reqId !== pairingOpSeqRef.current ||
-          !pairingStreamRef.current ||
-          !pairingVideoRef.current
-        ) {
-          return;
-        }
-        let value: string | undefined;
-        try {
-          const codes = await detector.detect(pairingVideoRef.current);
-          value = codes[0]?.rawValue?.trim();
-        } catch {
-          // Keep waiting for a valid QR frame.
-        }
-        if (reqId !== pairingOpSeqRef.current) {
-          return;
-        }
-        if (value) {
-          stopCameraStream();
-          await preparePairingFromCode(value);
-          return;
-        }
-        if (pairingStreamRef.current) {
-          requestAnimationFrame(() => void scanFrame());
-        }
-      };
-      void scanFrame();
-    } catch {
-      if (reqId !== pairingOpSeqRef.current) {
-        return;
-      }
-      stopCameraStream();
-      setPairingApproval({ phase: "input_idle", input: currentInput });
-      setE2eeError(
-        "Could not access the camera. Paste the pairing code below.",
-      );
-    }
-  };
-
-  const handleApprovePairing = async () => {
-    if (
-      e2ee.vaultState.phase !== "unlocked" ||
-      pairingApproval.phase !== "preview_active"
-    ) {
-      return;
-    }
-    const { preview, input } = pairingApproval;
-    const reqId = ++pairingOpSeqRef.current;
-    setPairingApproval({ phase: "approving", input, preview, reqId });
-    setE2eeError(null);
-    setE2eeNotice(null);
-    try {
-      await e2ee.manager.approvePairingRequest(preview);
-      if (reqId !== pairingOpSeqRef.current) {
-        return;
-      }
-      closePairingPanel();
-      setE2eeNotice(
-        "Pairing approval sent. Your new device will unlock shortly.",
-      );
-    } catch (err) {
-      if (reqId !== pairingOpSeqRef.current) {
-        return;
-      }
-      const now = e2ee.manager.nowMs();
-      setPairingNowMs(now);
-      setPairingApproval(
-        now >= preview.expiresAtMs
-          ? { phase: "preview_expired", input, preview }
-          : { phase: "preview_active", input, preview },
-      );
-      setE2eeError(
-        err instanceof Error
-          ? err.message
-          : "Could not approve device pairing.",
-      );
-    }
-  };
-
-  const canScanPairingQr =
-    getBarcodeDetector() !== null &&
-    typeof navigator !== "undefined" &&
-    Boolean(navigator.mediaDevices?.getUserMedia);
-
-  const handleViewRecoveryKit = async () => {
-    setE2eeError(null);
-    setE2eeNotice(null);
-    try {
-      const kit = await e2ee.manager.getRecoveryKit();
-      setRecoveryKitView(kit);
-    } catch (err) {
-      setE2eeError(
-        err instanceof Error ? err.message : "Could not load Recovery Kit.",
-      );
-    }
-  };
-
-  const handleResetFreshness = async () => {
-    setResetFreshnessBusy(true);
-    setE2eeError(null);
-    setE2eeNotice(null);
-    try {
-      await e2ee.resetLocalFreshnessMarks();
-      setConfirmResetFreshness(false);
-      setE2eeNotice(
-        "Local sync state reset. This browser will accept the server's current encrypted session versions.",
-      );
-    } catch (err) {
-      setE2eeError(
-        err instanceof Error
-          ? err.message
-          : "Could not reset local sync state.",
-      );
-    } finally {
-      setResetFreshnessBusy(false);
-    }
-  };
-
-  const handleEnablePrf = async () => {
-    setPrfBusy(true);
-    setE2eeError(null);
-    setE2eeNotice(null);
-    try {
-      const enabled = await e2ee.enablePrfUnlock();
-      if (enabled) {
-        setE2eeNotice("Passkey fast-unlock enabled for this device.");
-      } else {
-        setE2eeError(
-          "This browser or passkey does not support PRF fast-unlock. Use QR pairing or your Recovery Kit instead.",
-        );
-      }
-    } catch (err) {
-      if (isStepUpRequiredError(err)) {
-        startStepUp({
-          section: "encryption",
-          onConfirmed: () => {
-            void handleEnablePrf();
-          },
-          returnFocus: () => enablePrfButtonRef.current,
-        });
-        return;
-      }
-      setE2eeError(
-        err instanceof Error
-          ? err.message
-          : "Could not enable passkey fast-unlock.",
-      );
-    } finally {
-      setPrfBusy(false);
-    }
-  };
 
   const addPasskeyButtonRef = useRef<HTMLButtonElement>(null);
   const enablePrfButtonRef = useRef<HTMLButtonElement>(null);
   const rotateServerKeyButtonRef = useRef<HTMLButtonElement>(null);
   const confirmRotateServerKeyButtonRef = useRef<HTMLButtonElement>(null);
-  const restoreRotateFocusRef = useRef(false);
   const signOutEverywhereButtonRef = useRef<HTMLButtonElement>(null);
   const confirmStepUpButtonRef = useRef<HTMLButtonElement>(null);
   const passkeysHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -490,11 +128,55 @@ export function SettingsPage() {
   const serverKeyHeadingRef = useRef<HTMLHeadingElement>(null);
   const sessionHeadingRef = useRef<HTMLHeadingElement>(null);
 
+  const {
+    encryptionPanel,
+    pairingApproval,
+    pairingRemainingMs,
+    pairingVideoRef,
+    e2eeNotice,
+    e2eeError,
+    prfBusy,
+    canScanPairingQr,
+    openPairingPanel,
+    openResetFreshnessPanel,
+    closeEncryptionPanel,
+    stopPairingScan,
+    updatePairingInput,
+    backToPairingInput,
+    handleVerifyPairingCode,
+    handleStartPairingScan,
+    handleApprovePairing,
+    handleViewRecoveryKit,
+    handleResetFreshness,
+    handleEnablePrf,
+  } = useEncryptionPanel({
+    e2ee,
+    onRequirePrfStepUp: (retry) => {
+      startStepUp({
+        section: "encryption",
+        onConfirmed: retry,
+        returnFocus: () => enablePrfButtonRef.current,
+      });
+    },
+    onVaultLocked: () => {
+      setStepUp((prev) => {
+        if (prev.phase !== "idle" && prev.request.section === "encryption") {
+          stepUpSeqRef.current += 1;
+          return { phase: "idle" };
+        }
+        return prev;
+      });
+    },
+  });
+
+  const activeStepUpRequest =
+    stepUp.phase === "prompting" ? stepUp.request : null;
+
   useEffect(() => {
-    if (stepUp) {
+    if (activeStepUpRequest) {
       confirmStepUpButtonRef.current?.focus();
     }
-  }, [stepUp]);
+  }, [activeStepUpRequest]);
 
   const [themePreference, setThemePreferenceState] = useState<ThemePreference>(
     () => getThemePreference(),
@@ -601,8 +283,7 @@ export function SettingsPage() {
   const rotateServerKeyMutation = useMutation({
     mutationFn: () => client.rotateServerKey({}),
     onSuccess: async (resp) => {
-      restoreRotateFocusRef.current = true;
-      setConfirmRotateServerKey(false);
+      setServerKeyFocus({ phase: "restore_focus" });
       setServerKeyError(null);
       const peerCount = resp.notifiedPeerCount;
       const peerLabel = peerCount === 1 ? "peer" : "peers";
@@ -628,9 +309,9 @@ export function SettingsPage() {
       ]);
     },
     onError: (err) => {
-      setConfirmRotateServerKey(false);
       setServerKeyNotice(null);
       if (isStepUpRequiredError(err)) {
+        setServerKeyFocus({ phase: "idle" });
         startStepUp({
           section: "serverKey",
           onConfirmed: () => rotateServerKeyMutation.mutate(),
@@ -639,7 +320,7 @@ export function SettingsPage() {
         });
         return;
       }
-      restoreRotateFocusRef.current = true;
+      setServerKeyFocus({ phase: "restore_focus" });
       setServerKeyError(
         formatConnectError(err, "Could not rotate server key."),
       );
@@ -647,22 +328,22 @@ export function SettingsPage() {
   });
 
   const isRotatingServerKey = rotateServerKeyMutation.isPending;
-  const stepUpSection = stepUp?.section;
+  const stepUpSection = stepUp.phase !== "idle" ? stepUp.request.section : null;
 
   useEffect(() => {
-    if (confirmRotateServerKey) {
+    if (serverKeyFocus.phase === "confirming") {
       confirmRotateServerKeyButtonRef.current?.focus();
       return;
     }
     if (
-      restoreRotateFocusRef.current &&
+      serverKeyFocus.phase === "restore_focus" &&
       !isRotatingServerKey &&
       stepUpSection !== "serverKey"
     ) {
-      restoreRotateFocusRef.current = false;
       rotateServerKeyButtonRef.current?.focus();
+      setServerKeyFocus({ phase: "idle" });
     }
-  }, [confirmRotateServerKey, isRotatingServerKey, stepUpSection]);
+  }, [serverKeyFocus, isRotatingServerKey, stepUpSection]);
 
   const signOutEverywhereMutation = useMutation({
     mutationFn: () => client.signOutEverywhere({}),
@@ -686,52 +367,87 @@ export function SettingsPage() {
     },
   });
 
-  const stepUpMutation = useMutation({
-    mutationFn: () => signInWithPasskey(auth, webauthn),
-    meta: { skipAuthRedirect: true },
-    onSuccess: () => {
-      stepUp?.onConfirmed();
-      closeStepUp(true);
-    },
-  });
-
-  const startStepUp = (request: StepUpRequest) => {
-    stepUpMutation.reset();
-    setStepUp(request);
-  };
-
-  const closeStepUp = (confirmed: boolean) => {
-    if (!stepUp) {
-      return;
-    }
+  const restoreStepUpFocus = (request: StepUpRequest, confirmed: boolean) => {
     const heading =
-      stepUp.section === "passkeys"
+      request.section === "passkeys"
         ? passkeysHeadingRef
-        : stepUp.section === "encryption"
+        : request.section === "encryption"
           ? encryptionHeadingRef
-          : stepUp.section === "serverKey"
+          : request.section === "serverKey"
             ? serverKeyHeadingRef
             : sessionHeadingRef;
-    const target = stepUp.returnFocus(confirmed);
+    const target = request.returnFocus(confirmed);
     (target && !target.matches(":disabled")
       ? target
       : heading.current
     )?.focus();
-    setStepUp(null);
+  };
+
+  const stepUpMutation = useMutation({
+    mutationFn: async (_vars: { request: StepUpRequest; seq: number }) =>
+      signInWithPasskey(auth, webauthn),
+    meta: { skipAuthRedirect: true },
+    onSuccess: (_data, { request, seq }) => {
+      if (
+        seq !== stepUpSeqRef.current ||
+        (request.section === "encryption" &&
+          e2ee.manager.getVaultState().phase !== "unlocked")
+      ) {
+        return;
+      }
+      stepUpSeqRef.current += 1;
+      request.onConfirmed();
+      restoreStepUpFocus(request, true);
+      setStepUp({ phase: "idle" });
+      stepUpMutation.reset();
+    },
+    onError: (err, { request, seq }) => {
+      if (
+        seq !== stepUpSeqRef.current ||
+        (request.section === "encryption" &&
+          e2ee.manager.getVaultState().phase !== "unlocked")
+      ) {
+        return;
+      }
+      setStepUp({ phase: "prompting", request, error: err });
+    },
+  });
+
+  const startStepUp = (request: StepUpRequest) => {
+    if (stepUp.phase !== "idle") {
+      restoreStepUpFocus(stepUp.request, false);
+    }
+    stepUpSeqRef.current += 1;
+    stepUpMutation.reset();
+    setStepUp({ phase: "prompting", request, error: null });
+  };
+
+  const closeStepUp = (confirmed: boolean) => {
+    if (stepUp.phase === "idle") {
+      return;
+    }
+    stepUpSeqRef.current += 1;
+    restoreStepUpFocus(stepUp.request, confirmed);
+    setStepUp({ phase: "idle" });
     stepUpMutation.reset();
   };
 
-  const stepUpPrompt = (section: StepUpRequest["section"]) =>
-    stepUp?.section === section ? (
+  const stepUpPrompt = (section: StepUpSection) => {
+    if (stepUp.phase === "idle" || stepUp.request.section !== section) {
+      return null;
+    }
+    const isVerifying = stepUp.phase === "verifying";
+    const stepUpError = stepUp.phase === "prompting" ? stepUp.error : null;
+    return (
       <div
         role="alert"
         className="mt-3 rounded-xl border border-wk-line bg-wk-side px-3.5 py-3 text-sm text-wk-text"
       >
         <p>This action needs a recent passkey sign-in.</p>
-        {stepUpMutation.isError ? (
+        {stepUpError ? (
           <p className="mt-1 text-red-700 dark:text-red-400">
             {formatConnectError(
-              stepUpMutation.error,
+              stepUpError,
               "Sign in failed. Please try again.",
             )}
           </p>
@@ -740,25 +456,32 @@ export function SettingsPage() {
           <button
             type="button"
             ref={confirmStepUpButtonRef}
-            onClick={() => stepUpMutation.mutate()}
-            disabled={stepUpMutation.isPending}
+            onClick={() => {
+              if (stepUp.phase !== "prompting") {
+                return;
+              }
+              const req = stepUp.request;
+              const seq = stepUpSeqRef.current;
+              setStepUp({ phase: "verifying", request: req });
+              stepUpMutation.mutate({ request: req, seq });
+            }}
+            disabled={isVerifying}
             className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60"
           >
-            {stepUpMutation.isPending
-              ? "Waiting for passkey…"
-              : "Confirm with your passkey"}
+            {isVerifying ? "Waiting for passkey…" : "Confirm with your passkey"}
           </button>
           <button
             type="button"
             onClick={() => closeStepUp(false)}
-            disabled={stepUpMutation.isPending}
+            disabled={isVerifying}
             className={secondaryButtonClass}
           >
             Cancel
           </button>
         </div>
       </div>
-    ) : null;
+    );
+  };
 
   const logoutMutation = useMutation({
     mutationFn: async () => {
@@ -770,16 +493,15 @@ export function SettingsPage() {
       } finally {
         await auth.logout({});
       }
-      return { signOutErr };
-    },
-    onSuccess: ({ signOutErr }) => {
       if (signOutErr) {
-        setSessionNotice(null);
-        setSessionError(
-          "Signed out of your server session, but could not clear local encryption keys from this browser. Clear site data for this site before leaving a shared device.",
-        );
-        return;
+        throw new LocalKeyClearError(signOutErr);
       }
+    },
+    onMutate: () => {
+      setSessionNotice(null);
+      setSessionError(null);
+    },
+    onSuccess: () => {
       queryClient.setQueryData(
         queryKeys.authStatus,
         create(GetAuthStatusResponseSchema, {
@@ -792,6 +514,14 @@ export function SettingsPage() {
         predicate: (query) => query.queryKey[0] !== queryKeys.authStatus[0],
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.authStatus });
+    },
+    onError: (err) => {
+      setSessionNotice(null);
+      if (err instanceof LocalKeyClearError) {
+        setSessionError(err.message);
+        return;
+      }
+      setSessionError(formatConnectError(err, "Could not sign out."));
     },
   });
 
@@ -1151,13 +881,7 @@ export function SettingsPage() {
             <div className="flex shrink-0 flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setE2eeError(null);
-                  setE2eeNotice(null);
-                  pairingOpSeqRef.current += 1;
-                  stopCameraStream();
-                  setPairingApproval({ phase: "input_idle", input: "" });
-                }}
+                onClick={openPairingPanel}
                 className={secondaryButtonClass}
               >
                 Pair another device
@@ -1178,22 +902,22 @@ export function SettingsPage() {
               >
                 {prfBusy ? "Enabling…" : "Enable passkey fast-unlock"}
               </button>
-              {confirmResetFreshness ? (
+              {encryptionPanel.kind === "reset_freshness" ? (
                 <>
                   <button
                     type="button"
-                    disabled={resetFreshnessBusy}
+                    disabled={encryptionPanel.busy}
                     onClick={() => void handleResetFreshness()}
                     className="inline-flex min-h-11 items-center justify-center rounded-xl bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60 dark:focus-visible:ring-red-400"
                   >
-                    {resetFreshnessBusy
+                    {encryptionPanel.busy
                       ? "Resetting…"
                       : "Confirm reset sync state"}
                   </button>
                   <button
                     type="button"
-                    disabled={resetFreshnessBusy}
-                    onClick={() => setConfirmResetFreshness(false)}
+                    disabled={encryptionPanel.busy}
+                    onClick={closeEncryptionPanel}
                     className={secondaryButtonClass}
                   >
                     Cancel
@@ -1202,11 +926,7 @@ export function SettingsPage() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => {
-                    setE2eeError(null);
-                    setE2eeNotice(null);
-                    setConfirmResetFreshness(true);
-                  }}
+                  onClick={openResetFreshnessPanel}
                   className={secondaryButtonClass}
                 >
                   Reset local sync state
@@ -1216,7 +936,7 @@ export function SettingsPage() {
           ) : null}
         </div>
 
-        {confirmResetFreshness ? (
+        {encryptionPanel.kind === "reset_freshness" ? (
           <p className="mt-3 text-sm text-wk-muted">
             Only reset local sync state after restoring your server from an
             older backup. This clears local rollback protection marks on this
@@ -1242,8 +962,7 @@ export function SettingsPage() {
         ) : null}
         {stepUpPrompt("encryption")}
 
-        {e2ee.vaultState.phase === "unlocked" &&
-        pairingApproval.phase !== "closed" ? (
+        {e2ee.vaultState.phase === "unlocked" && pairingApproval ? (
           <div className="mt-4 space-y-3 rounded-xl border border-wk-line bg-wk-side p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-wk-text">
@@ -1252,7 +971,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 disabled={pairingApproval.phase === "approving"}
-                onClick={closePairingPanel}
+                onClick={closeEncryptionPanel}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text hover:bg-wk-raised disabled:opacity-50"
               >
                 Close
@@ -1312,13 +1031,7 @@ export function SettingsPage() {
                   <button
                     type="button"
                     disabled={pairingApproval.phase === "approving"}
-                    onClick={() => {
-                      setPairingApproval({
-                        phase: "input_idle",
-                        input: pairingApproval.input,
-                      });
-                      setE2eeError(null);
-                    }}
+                    onClick={backToPairingInput}
                     className={secondaryButtonClass}
                   >
                     Back
@@ -1364,15 +1077,7 @@ export function SettingsPage() {
                     spellCheck={false}
                     value={pairingApproval.input}
                     disabled={pairingApproval.phase === "verifying_code"}
-                    onChange={(e) => {
-                      const nextValue = e.target.value;
-                      setPairingApproval((prev) =>
-                        prev.phase === "input_idle" ||
-                        prev.phase === "camera_scanning"
-                          ? { ...prev, input: nextValue }
-                          : prev,
-                      );
-                    }}
+                    onChange={(e) => updatePairingInput(e.target.value)}
                     placeholder="wicket-pair-v2:…"
                     className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-bg px-3 py-2 font-mono text-xs text-wk-text placeholder:text-wk-muted"
                   />
@@ -1404,12 +1109,13 @@ export function SettingsPage() {
           </div>
         ) : null}
 
-        {recoveryKitView ? (
+        {e2ee.vaultState.phase === "unlocked" &&
+        encryptionPanel.kind === "recovery_kit" ? (
           <div className="mt-4 rounded-xl border border-wk-line bg-wk-side p-4">
             <RecoveryKitView
-              recoveryText={recoveryKitView.recoveryText}
-              recoveryUri={recoveryKitView.recoveryUri}
-              onClose={() => setRecoveryKitView(null)}
+              recoveryText={encryptionPanel.kit.recoveryText}
+              recoveryUri={encryptionPanel.kit.recoveryUri}
+              onClose={closeEncryptionPanel}
             />
           </div>
         ) : null}
@@ -1431,7 +1137,7 @@ export function SettingsPage() {
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">
-            {confirmRotateServerKey ? (
+            {serverKeyFocus.phase === "confirming" ? (
               <>
                 <button
                   ref={confirmRotateServerKeyButtonRef}
@@ -1451,8 +1157,7 @@ export function SettingsPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    restoreRotateFocusRef.current = true;
-                    setConfirmRotateServerKey(false);
+                    setServerKeyFocus({ phase: "restore_focus" });
                   }}
                   disabled={rotateServerKeyMutation.isPending}
                   className={secondaryButtonClass}
@@ -1467,12 +1172,15 @@ export function SettingsPage() {
                 onClick={() => {
                   setServerKeyNotice(null);
                   setServerKeyError(null);
-                  if (stepUp?.section === "serverKey") {
-                    setStepUp(null);
+                  if (
+                    stepUp.phase !== "idle" &&
+                    stepUp.request.section === "serverKey"
+                  ) {
+                    stepUpSeqRef.current += 1;
+                    setStepUp({ phase: "idle" });
                     stepUpMutation.reset();
                   }
-                  restoreRotateFocusRef.current = false;
-                  setConfirmRotateServerKey(true);
+                  setServerKeyFocus({ phase: "confirming" });
                 }}
                 disabled={rotateServerKeyMutation.isPending}
                 className={secondaryButtonClass}
@@ -1559,14 +1267,6 @@ export function SettingsPage() {
           </div>
         ) : null}
         {stepUpPrompt("session")}
-        {logoutMutation.isError ? (
-          <div
-            role="alert"
-            className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-200"
-          >
-            {formatConnectError(logoutMutation.error, "Could not sign out.")}
-          </div>
-        ) : null}
       </section>
     </div>
   );

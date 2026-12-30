@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,7 +11,11 @@ import {
   ListInvitesResponseSchema,
   RedeemInviteResponseSchema,
 } from "../gen/wicket/v1/client_pb";
-import { createMockClients, renderApp } from "../test/mockClients";
+import {
+  createMockClients,
+  createUnlockedTestE2EE,
+  renderApp,
+} from "../test/mockClients";
 
 describe("ContactsPage", () => {
   const originalShare = Object.getOwnPropertyDescriptor(navigator, "share");
@@ -279,5 +283,138 @@ describe("ContactsPage", () => {
       expect(screen.queryByText("Carol")).not.toBeInTheDocument();
     });
     expect(client.removeContact).toHaveBeenCalledWith({ id: "peer-carol" });
+  });
+
+  it("Tier 4 (#46): enforces mutual exclusion between contact rename and remove and auto-closes rename when E2EE locks", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    client.listContacts.mockResolvedValue(
+      create(ListContactsResponseSchema, {
+        contacts: [
+          create(ContactSchema, {
+            id: "peer-carol",
+            displayName: "Carol",
+            baseUrl: "https://carol.example.com",
+            keyId: "fp-carol",
+            conversationId: "conv-carol",
+            createdAtUnixMs: 1700000000000n,
+          }),
+        ],
+      }),
+    );
+
+    renderApp(clients, "/contacts", undefined, e2ee.options);
+
+    expect(await screen.findByText("Carol")).toBeInTheDocument();
+
+    // Open inline Rename.
+    await user.click(screen.getByRole("button", { name: /^rename$/i }));
+    expect(screen.getByLabelText("Encrypted nickname")).toBeInTheDocument();
+
+    // Clicking Remove closes inline Rename and opens Confirm remove.
+    await user.click(screen.getByRole("button", { name: /^remove$/i }));
+    expect(
+      screen.getByRole("button", { name: /confirm remove/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Encrypted nickname"),
+    ).not.toBeInTheDocument();
+
+    // Clicking Rename again closes Confirm remove and reopens inline Rename.
+    await user.click(screen.getByRole("button", { name: /^rename$/i }));
+    expect(screen.getByLabelText("Encrypted nickname")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /confirm remove/i }),
+    ).not.toBeInTheDocument();
+
+    // Locking E2EE auto-closes inline Rename.
+    await act(async () => {
+      await e2ee.manager.signOut();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByLabelText("Encrypted nickname"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("preserves Contact B rename draft when pending removal of Contact A settles", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    let contacts = [
+      create(ContactSchema, {
+        id: "peer-carol",
+        displayName: "Carol",
+        baseUrl: "https://carol.example.com",
+        keyId: "fp-carol",
+        conversationId: "conv-carol",
+        createdAtUnixMs: 1700000000000n,
+      }),
+      create(ContactSchema, {
+        id: "peer-bob",
+        displayName: "Bob",
+        baseUrl: "https://bob.example.com",
+        keyId: "fp-bob",
+        conversationId: "conv-bob",
+        createdAtUnixMs: 1700000001000n,
+      }),
+    ];
+
+    client.listContacts.mockImplementation(async () =>
+      create(ListContactsResponseSchema, { contacts }),
+    );
+
+    let resolveRemove!: () => void;
+    client.removeContact.mockImplementationOnce(
+      (req) =>
+        new Promise((resolve) => {
+          resolveRemove = () => {
+            contacts = contacts.filter((c) => c.id !== req.id);
+            resolve({ $typeName: "wicket.v1.RemoveContactResponse" });
+          };
+        }),
+    );
+
+    renderApp(clients, "/contacts", undefined, e2ee.options);
+
+    expect(await screen.findByText("Carol")).toBeInTheDocument();
+    expect(screen.getByText("Bob")).toBeInTheDocument();
+
+    const rows = screen.getAllByRole("listitem");
+    const carolRow = rows[0] as HTMLElement;
+    const bobRow = rows[1] as HTMLElement;
+
+    // Start removing Contact A (Carol) and leave it pending.
+    await user.click(
+      within(carolRow).getByRole("button", { name: /^remove$/i }),
+    );
+    await user.click(
+      within(carolRow).getByRole("button", { name: /confirm remove/i }),
+    );
+    expect(client.removeContact).toHaveBeenCalledWith({ id: "peer-carol" });
+
+    // While Contact A's removal is pending, open Rename on Contact B (Bob) and type a draft.
+    await user.click(within(bobRow).getByRole("button", { name: /^rename$/i }));
+    const nicknameInput = within(bobRow).getByLabelText("Encrypted nickname");
+    await user.clear(nicknameInput);
+    await user.type(nicknameInput, "Bobby");
+    expect(nicknameInput).toHaveValue("Bobby");
+
+    // Settle Contact A's removal.
+    await act(async () => {
+      resolveRemove();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Carol")).not.toBeInTheDocument();
+    });
+
+    // Contact B's rename draft must remain open and intact.
+    const preservedInput = screen.getByLabelText("Encrypted nickname");
+    expect(preservedInput).toHaveValue("Bobby");
   });
 });
