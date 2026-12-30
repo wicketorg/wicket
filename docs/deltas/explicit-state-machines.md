@@ -261,7 +261,7 @@ Not relevant: internal state-machine refactor with no user-facing or `AGENTS.md`
 
 ## Steps
 
-- [ ] 1. Tier 1: Refactor cross-layer E2EE, pairing, sender-key, ratchet, message delivery, and group membership state machines (MR)
+- [x] 1. Tier 1: Refactor cross-layer E2EE, pairing, sender-key, ratchet, message delivery, and group membership state machines (MR)
   - Done when:
     - All Tier 1 lifecycles have explicit state types and single-owner transition guards: Vault/Unlock (SQLite + `E2EEManager` + `E2EEProvider` + setup/unlock UI), Device Pairing v2 (backend + manager + unlock/settings UI), Group Key Rotation & Sender Key Distribution (Rust + backend + client + persisted rotation-warning state in `E2EEManager`), Double Ratchet & PQXDH (Go + Rust + OPK replenishment), Outgoing Message & Per-Recipient Delivery (backend + frontend monotonic cache), and Group Membership/Role/Fold.
     - Forward Goose migration `00010_` enforces Tier 1 SQLite invariants (`owner_key_vault`, `owner_prekeys`, `messages`, `conversations`) and upgrades `00009` fixtures cleanly; `docs/reference/encryption-protocol.md` is updated in the same MR if any documented wire or storage layout changes.

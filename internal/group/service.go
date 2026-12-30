@@ -21,6 +21,7 @@ import (
 	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
 	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/messaging"
 	"github.com/wicketorg/wicket/internal/nameutil"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
@@ -2386,14 +2387,17 @@ func (s *Service) foldAndMaterializeTx(
 		return nil, nil, false, nil, err
 	}
 
+	membership := folded.Membership()
 	var leftAt sql.NullInt64
-	if folded.LeftAtUnixMs > 0 {
-		leftAt = sql.NullInt64{Int64: folded.LeftAtUnixMs, Valid: true}
+	ownRole := membership.Role
+	if membership.State == LocalMemberLeft {
+		leftAt = sql.NullInt64{Int64: cmp.Or(membership.LeftAtUnixMs, nowMs), Valid: true}
+		ownRole = ""
 	}
 
 	updatedConv, err := q.UpdateGroupConversationState(ctx, sqlcgen.UpdateGroupConversationStateParams{
 		EncryptedName: folded.EncryptedName,
-		OwnRole:       folded.OwnRole,
+		OwnRole:       ownRole,
 		LeftAt:        leftAt,
 		UpdatedAt:     nowMs,
 		ID:            conv.ID,
@@ -2593,33 +2597,21 @@ func settlePendingDeliveriesTx(
 			return nil, fmt.Errorf("count message deliveries for %d: %w", msgID, countErr)
 		}
 
-		var aggStatus string
-		var aggProto wicketv1.MessageStatus
-		var aggErr string
-		switch {
-		case counts.PendingCount > 0:
-			aggStatus = "pending"
-			aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_PENDING
-			aggErr = ""
-		case counts.FailedCount > 0 || counts.DeliveredCount == 0:
-			aggStatus = "failed"
-			aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
-			aggErr = cmp.Or(msgRow.ErrorMessage, emptyErrMsg)
-		default:
-			aggStatus = "sent"
-			aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_SENT
-			aggErr = ""
-		}
+		agg := messaging.ComputeAggregateGroupStatus(counts, msgRow.ErrorMessage, emptyErrMsg)
 
-		statusChanged := msgRow.Status != aggStatus
+		statusChanged := msgRow.Status != agg.DBStatus
 		if statusChanged {
 			if _, updErr := q.UpdatePendingMessageStatus(ctx, sqlcgen.UpdatePendingMessageStatusParams{
-				Status:       aggStatus,
-				ErrorMessage: aggErr,
+				Status:       agg.DBStatus,
+				ErrorMessage: agg.ErrorMessage,
 				UpdatedAt:    nowMs,
 				ID:           msgID,
 			}); updErr != nil {
 				if errors.Is(updErr, sql.ErrNoRows) {
+					slog.Warn("group: settled message status transition rejected",
+						"message_id", msgRow.PublicID,
+						"target_status", agg.DBStatus,
+					)
 					statusChanged = false
 				} else {
 					return nil, fmt.Errorf("update settled group message %d status: %w", msgID, updErr)
@@ -2634,7 +2626,7 @@ func settlePendingDeliveriesTx(
 			events.MessageDeliveryChanged(
 				msgRow.PublicID,
 				convPublicID,
-				aggProto,
+				agg.ProtoStatus,
 				int32(counts.DeliveredCount), //nolint:gosec // group member count is bounded by 50
 				int32(counts.PendingCount),   //nolint:gosec // group member count is bounded by 50
 				int32(counts.FailedCount),    //nolint:gosec // group member count is bounded by 50
@@ -2651,7 +2643,7 @@ func settlePendingDeliveriesTx(
 				ctx,
 				st,
 				q,
-				events.MessageStatusChanged(msgRow.PublicID, convPublicID, aggProto, aggErr),
+				events.MessageStatusChanged(msgRow.PublicID, convPublicID, agg.ProtoStatus, agg.ErrorMessage),
 				nowMs,
 			)
 			if stErr != nil {
@@ -3362,6 +3354,13 @@ func requireActiveGroupMemberTx(ctx context.Context, q *sqlcgen.Queries, convPub
 	}
 	if conv.LeftAt.Valid {
 		return sqlcgen.Conversation{}, connect.NewError(connect.CodeFailedPrecondition, "you are no longer a member of this group")
+	}
+	if !IsValidActiveRole(conv.OwnRole) {
+		slog.Warn("group: active conversation has invalid materialized own_role",
+			"conversation_id", conv.PublicID,
+			"own_role", conv.OwnRole,
+		)
+		return sqlcgen.Conversation{}, connect.NewError(connect.CodeFailedPrecondition, "group membership role is not active")
 	}
 	return conv, nil
 }

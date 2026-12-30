@@ -55,6 +55,48 @@ func isAdminOrOwner(role string) bool {
 	return role == RoleOwner || role == RoleAdmin
 }
 
+// IsValidActiveRole reports whether role is one of the active group roles
+// (owner, admin, or member).
+func IsValidActiveRole(role string) bool {
+	return role == RoleOwner || role == RoleAdmin || role == RoleMember
+}
+
+// LocalMembershipState distinguishes active group membership from a left/removed group.
+type LocalMembershipState uint8
+
+const (
+	LocalMemberActive LocalMembershipState = iota
+	LocalMemberLeft
+)
+
+// LocalMembership represents the validated local membership invariants for a group:
+//   - LocalMemberActive: Role is owner|admin|member and LeftAtUnixMs == 0.
+//   - LocalMemberLeft:   Role == "" and LeftAtUnixMs > 0 (or fallback timestamp).
+type LocalMembership struct {
+	State        LocalMembershipState
+	Role         string
+	LeftAtUnixMs int64
+}
+
+// Membership returns the explicit local membership state derived from FoldedState.
+func (s *FoldedState) Membership() LocalMembership {
+	if s != nil && IsValidActiveRole(s.OwnRole) && s.LeftAtUnixMs == 0 {
+		return LocalMembership{
+			State: LocalMemberActive,
+			Role:  s.OwnRole,
+		}
+	}
+	var leftAt int64
+	if s != nil {
+		leftAt = s.LeftAtUnixMs
+	}
+	return LocalMembership{
+		State:        LocalMemberLeft,
+		Role:         "",
+		LeftAtUnixMs: leftAt,
+	}
+}
+
 // FoldedMember represents one active member in the deterministically folded group roster.
 type FoldedMember struct {
 	KeyID       string
@@ -252,16 +294,12 @@ func FoldWithAliases(
 		state.AppliedEvents[ev.EventID] = applied
 	}
 
-	if self, _, ok := rosterLookup(state, ownKeyID); ok {
+	if self, _, ok := rosterLookup(state, ownKeyID); ok && IsValidActiveRole(self.Role) {
 		state.OwnRole = self.Role
 		state.LeftAtUnixMs = 0
 	} else {
 		state.OwnRole = ""
-		if leftAt > 0 {
-			state.LeftAtUnixMs = leftAt
-		} else {
-			state.LeftAtUnixMs = fallbackLeftAtMs
-		}
+		state.LeftAtUnixMs = cmp.Or(leftAt, fallbackLeftAtMs, baseSnap.GetSnapshotAtUnixMs())
 	}
 
 	return state, nil

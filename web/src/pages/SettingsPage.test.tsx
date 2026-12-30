@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
@@ -800,5 +800,100 @@ describe("SettingsPage", () => {
       (globalThis as unknown as { BarcodeDetector?: unknown }).BarcodeDetector =
         origBarcodeDetector;
     }
+  });
+
+  it("closes pairing panel and stops camera stream when E2EE locks", async () => {
+    const user = userEvent.setup();
+    const stopTrackOnLock = vi.fn();
+    const origMediaDevices = navigator.mediaDevices;
+    const origBarcodeDetector = (
+      globalThis as unknown as { BarcodeDetector?: unknown }
+    ).BarcodeDetector;
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({
+          getTracks: () => [{ stop: stopTrackOnLock }],
+        }),
+      },
+    });
+    (globalThis as unknown as { BarcodeDetector?: unknown }).BarcodeDetector =
+      class {
+        async detect() {
+          return [];
+        }
+      };
+
+    try {
+      const { clients } = createMockClients();
+      const e2ee = await createUnlockedTestE2EE(clients.client);
+      renderApp(clients, "/settings", undefined, e2ee.options);
+
+      await user.click(
+        await screen.findByRole("button", { name: "Pair another device" }),
+      );
+      await user.click(await screen.findByRole("button", { name: "Scan QR" }));
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Stop camera" }),
+        ).toBeInTheDocument();
+      });
+
+      // Locking the vault must close the pairing panel and stop camera tracks.
+      act(() => {
+        e2ee.manager.lock();
+      });
+      await waitFor(() => {
+        expect(stopTrackOnLock).toHaveBeenCalledTimes(1);
+      });
+      expect(
+        screen.queryByRole("heading", { name: "Pair another device" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: origMediaDevices,
+      });
+      (globalThis as unknown as { BarcodeDetector?: unknown }).BarcodeDetector =
+        origBarcodeDetector;
+    }
+  });
+
+  it("cancels in-flight pairing code verification when Close is clicked", async () => {
+    const user = userEvent.setup();
+    const { clients } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+    let rejectVerify!: (err: Error) => void;
+    vi.spyOn(e2ee.manager, "preparePairingApproval").mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectVerify = reject;
+        }),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Pair another device" }),
+    );
+    await user.type(
+      screen.getByLabelText("Pairing code from new device"),
+      "wicket-pair-v2:test",
+    );
+    await user.click(screen.getByRole("button", { name: "Verify code" }));
+    expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      screen.queryByRole("heading", { name: "Pair another device" }),
+    ).not.toBeInTheDocument();
+
+    // Late rejection must not re-open the panel or show a stale error alert.
+    act(() => {
+      rejectVerify(new Error("Stale verify failure"));
+    });
+    await Promise.resolve();
+    expect(screen.queryByText("Stale verify failure")).not.toBeInTheDocument();
   });
 });

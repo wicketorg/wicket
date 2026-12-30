@@ -234,6 +234,12 @@ func (s *Service) SendMessage(
 			return connect.NewError(connect.CodeFailedPrecondition, "conversation has no linked contact")
 		}
 
+		var vaultNonce, vaultCiphertext []byte
+		if len(req.GetVaultNonce()) > 0 && len(req.GetVaultCiphertext()) > 0 {
+			vaultNonce = req.GetVaultNonce()
+			vaultCiphertext = req.GetVaultCiphertext()
+		}
+
 		msgRow, insertErr := q.InsertMessage(ctx, sqlcgen.InsertMessageParams{
 			PublicID:          msgPublicID,
 			ConversationID:    conv.ID,
@@ -244,8 +250,8 @@ func (s *Service) SendMessage(
 			TransitHeader:     transit.GetHeader(),
 			TransitNonce:      transit.GetNonce(),
 			TransitCiphertext: transit.GetCiphertext(),
-			VaultNonce:        req.GetVaultNonce(),
-			VaultCiphertext:   req.GetVaultCiphertext(),
+			VaultNonce:        vaultNonce,
+			VaultCiphertext:   vaultCiphertext,
 			Status:            statusPending,
 			ErrorMessage:      "",
 			CreatedAt:         nowMs,
@@ -430,23 +436,26 @@ func (s *Service) RetryMessage(
 				if countErr != nil {
 					return fmt.Errorf("count message deliveries: %w", countErr)
 				}
-				aggStatus := statusFailed
-				aggProto := wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
-				aggErr := "No active recipients remain for retry."
-				if counts.PendingCount > 0 {
-					aggStatus = statusPending
-					aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_PENDING
-					aggErr = ""
-				}
-				statusChanged := msgRow.Status != aggStatus
-				if statusChanged || (aggStatus == statusFailed && msgRow.ErrorMessage != aggErr) {
+				agg := ComputeAggregateGroupStatus(counts, "No active recipients remain for retry.")
+				statusChanged := msgRow.Status != agg.DBStatus
+				if statusChanged || (agg.DBStatus == statusFailed && msgRow.ErrorMessage != agg.ErrorMessage) {
 					if _, updErr := q.UpdateMessageStatus(ctx, sqlcgen.UpdateMessageStatusParams{
-						Status:       aggStatus,
-						ErrorMessage: aggErr,
+						Status:       agg.DBStatus,
+						ErrorMessage: agg.ErrorMessage,
 						UpdatedAt:    nowMs,
 						ID:           msgRow.ID,
+						FromStatus:   msgRow.Status,
 					}); updErr != nil {
-						return fmt.Errorf("update group message status: %w", updErr)
+						if errors.Is(updErr, sql.ErrNoRows) {
+							slog.Warn("messaging: guarded retry status update rejected",
+								"message_id", msgRow.PublicID,
+								"from_status", msgRow.Status,
+								"target_status", agg.DBStatus,
+							)
+							statusChanged = false
+						} else {
+							return fmt.Errorf("update group message status: %w", updErr)
+						}
 					}
 				}
 				if statusChanged {
@@ -454,7 +463,7 @@ func (s *Service) RetryMessage(
 						ctx,
 						s.store,
 						q,
-						events.MessageStatusChanged(msgRow.PublicID, conv.PublicID, aggProto, aggErr),
+						events.MessageStatusChanged(msgRow.PublicID, conv.PublicID, agg.ProtoStatus, agg.ErrorMessage),
 						nowMs,
 					)
 					if stErr != nil {
@@ -493,8 +502,16 @@ func (s *Service) RetryMessage(
 				ErrorMessage: "",
 				UpdatedAt:    nowMs,
 				ID:           msgRow.ID,
+				FromStatus:   prevStatus,
 			})
 			if updateErr != nil {
+				if errors.Is(updateErr, sql.ErrNoRows) {
+					slog.Warn("messaging: guarded group retry status transition rejected",
+						"message_id", msgRow.PublicID,
+						"from_status", prevStatus,
+					)
+					return connect.NewError(connect.CodeFailedPrecondition, "message status changed concurrently")
+				}
 				return fmt.Errorf("update group message status: %w", updateErr)
 			}
 
@@ -564,8 +581,16 @@ func (s *Service) RetryMessage(
 			ErrorMessage: "",
 			UpdatedAt:    nowMs,
 			ID:           msgRow.ID,
+			FromStatus:   statusFailed,
 		})
 		if updateErr != nil {
+			if errors.Is(updateErr, sql.ErrNoRows) {
+				slog.Warn("messaging: guarded dm retry status transition rejected",
+					"message_id", msgRow.PublicID,
+					"from_status", statusFailed,
+				)
+				return connect.NewError(connect.CodeFailedPrecondition, "only failed messages can be retried")
+			}
 			return fmt.Errorf("update message status: %w", updateErr)
 		}
 

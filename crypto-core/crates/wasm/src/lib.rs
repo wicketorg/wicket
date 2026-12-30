@@ -2,10 +2,11 @@ use aes_gcm::aead::{Aead as _, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use crypto_core_proto::{
     Aead, ArrayConv, ByteOps, Ed25519Sign, Ed25519Verify, HashSha256, HkdfSha256,
-    HybridSignVerify, MlKem768, PqxdhInitParams, PqxdhRespondParams, ProtoError, X25519Dh,
-    AEAD_NONCE_SIZE, ED25519_PUB_SIZE, ED25519_SEED_SIZE, ED25519_SIG_SIZE, KEY_SIZE,
-    MLDSA65_PUB_SIZE, MLDSA65_SIG_SIZE, MLKEM768_CT_SIZE, MLKEM768_PUB_SIZE, PAIRING_SEALED_SIZE,
-    PAIRING_V2_VERSION, SERVER_PUB_SIZE, SERVER_SIG_SIZE, SHA256_SIZE, X25519_PUB_SIZE,
+    HybridSignVerify, MlKem768, PqxdhInfoMode, PqxdhInitMode, PqxdhInitParams, PqxdhRespondMode,
+    PqxdhRespondParams, ProtoError, X25519Dh, AEAD_NONCE_SIZE, ED25519_PUB_SIZE,
+    ED25519_SEED_SIZE, ED25519_SIG_SIZE, KEY_SIZE, MLDSA65_PUB_SIZE, MLDSA65_SIG_SIZE,
+    MLKEM768_CT_SIZE, MLKEM768_PUB_SIZE, PAIRING_SEALED_SIZE, PAIRING_V2_VERSION, SERVER_PUB_SIZE,
+    SERVER_SIG_SIZE, SHA256_SIZE, X25519_PUB_SIZE,
 };
 use ed25519_dalek::{Signature as EdSignature, Signer as _, SigningKey, VerifyingKey};
 use fips204::ml_dsa_65;
@@ -370,7 +371,7 @@ pub fn x25519_dh(priv_bytes: &[u8], pub_bytes: &[u8]) -> Result<[u8; 32], ProtoE
 }
 
 fn to_js_err(err: ProtoError) -> JsValue {
-    JsValue::from_str(&format!("{err:?}"))
+    JsValue::from_str(&format!("ProtoError:{err:?}"))
 }
 
 #[wasm_bindgen]
@@ -610,8 +611,10 @@ pub fn build_pqxdh_info(
     bob_opk_mlkem768: &[u8],
     ek_a_pub: &[u8],
     kem_ct: &[u8],
-) -> Vec<u8> {
-    crypto_core_proto::build_pqxdh_info(
+) -> Result<Vec<u8>, JsValue> {
+    let mode = PqxdhInfoMode::from_wire(onetime_prekey_id, bob_opk_x25519, bob_opk_mlkem768)
+        .map_err(to_js_err)?;
+    Ok(crypto_core_proto::build_pqxdh_info(
         alice_signing_key_id.as_bytes(),
         bob_signing_key_id.as_bytes(),
         alice_id_x25519,
@@ -622,12 +625,10 @@ pub fn build_pqxdh_info(
         bob_id_ed25519,
         bob_spk_x25519,
         bob_spk_mlkem768,
-        onetime_prekey_id,
-        bob_opk_x25519,
-        bob_opk_mlkem768,
+        mode,
         ek_a_pub,
         kem_ct,
-    )
+    ))
 }
 
 #[wasm_bindgen]
@@ -747,6 +748,13 @@ pub fn pqxdh_initiate(
         slice_to_32(ek_a_priv_opt).map_err(to_js_err)?
     };
     let ek_pub = x25519_pub_from_priv(&ek_priv).map_err(to_js_err)?;
+    let mode = PqxdhInitMode::from_wire(
+        onetime_prekey_id,
+        bob_opk_x25519_pub,
+        bob_opk_mlkem768_pub,
+        bob_opk_sig,
+    )
+    .map_err(to_js_err)?;
     let res = crypto_core_proto::pqxdh_initiate(
         &ConcreteCrypto,
         &PqxdhInitParams {
@@ -766,10 +774,7 @@ pub fn pqxdh_initiate(
             bob_spk_x25519_pub,
             bob_spk_mlkem768_pub,
             bob_spk_sig,
-            onetime_prekey_id,
-            bob_opk_x25519_pub,
-            bob_opk_mlkem768_pub,
-            bob_opk_sig,
+            mode,
             ek_a_priv: &ek_priv,
             ek_a_pub: &ek_pub,
         },
@@ -811,6 +816,14 @@ pub fn pqxdh_respond(
     ek_a_pub: &[u8],
     kem_ct: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
+    let mode = PqxdhRespondMode::from_wire(
+        onetime_prekey_id,
+        bob_opk_x25519_priv,
+        bob_opk_x25519_pub,
+        bob_opk_mlkem768_seed,
+        bob_opk_mlkem768_pub,
+    )
+    .map_err(to_js_err)?;
     let sk = crypto_core_proto::pqxdh_respond(
         &ConcreteCrypto,
         &PqxdhRespondParams {
@@ -831,11 +844,7 @@ pub fn pqxdh_respond(
             bob_spk_x25519_pub,
             bob_spk_mlkem768_seed,
             bob_spk_mlkem768_pub,
-            onetime_prekey_id,
-            bob_opk_x25519_priv,
-            bob_opk_x25519_pub,
-            bob_opk_mlkem768_seed,
-            bob_opk_mlkem768_pub,
+            mode,
             ek_a_pub,
             kem_ct,
         },
@@ -1179,7 +1188,7 @@ impl WasmDoubleRatchet {
 
     #[wasm_bindgen(getter)]
     pub fn has_pending_init(&self) -> bool {
-        self.inner.pending_init.is_some()
+        self.inner.has_pending_init()
     }
 
     #[wasm_bindgen(getter)]

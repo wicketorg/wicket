@@ -1243,4 +1243,105 @@ describe("applyEventToCache group and DM request events", () => {
       queryKey: queryKeys.conversations,
     });
   });
+
+  it("allows FAILED -> PENDING retry transitions from SSE messageStatusChanged and messageDeliveryChanged", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    queryClient.setQueryData(queryKeys.messages("dm-retry"), {
+      pages: [
+        create(ListMessagesResponseSchema, {
+          messages: [
+            create(MessageSchema, {
+              id: "msg-dm-fail",
+              conversationId: "dm-retry",
+              direction: MessageDirection.OUTGOING,
+              status: MessageStatus.FAILED,
+              errorMessage: "peer offline",
+            }),
+          ],
+          hasMore: false,
+        }),
+      ],
+      pageParams: [""],
+    });
+
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 10n,
+        event: {
+          case: "messageStatusChanged",
+          value: create(MessageStatusChangedSchema, {
+            messageId: "msg-dm-fail",
+            conversationId: "dm-retry",
+            status: MessageStatus.PENDING,
+            errorMessage: "",
+          }),
+        },
+      }),
+    );
+
+    const dmData = queryClient.getQueryData<{
+      pages: Array<{
+        messages: Array<{ status: MessageStatus; errorMessage: string }>;
+      }>;
+    }>(queryKeys.messages("dm-retry"));
+    expect(dmData?.pages[0]?.messages[0]?.status).toBe(MessageStatus.PENDING);
+    expect(dmData?.pages[0]?.messages[0]?.errorMessage).toBe("");
+
+    queryClient.setQueryData(queryKeys.messages("grp-retry"), {
+      pages: [
+        create(ListMessagesResponseSchema, {
+          messages: [
+            create(MessageSchema, {
+              id: "msg-grp-fail",
+              conversationId: "grp-retry",
+              direction: MessageDirection.OUTGOING,
+              status: MessageStatus.FAILED,
+              deliveredCount: 1,
+              pendingCount: 0,
+              failedCount: 1,
+            }),
+          ],
+          hasMore: false,
+        }),
+      ],
+      pageParams: [""],
+    });
+
+    applyEventToCache(
+      queryClient,
+      create(SubscribeEventsResponseSchema, {
+        eventId: 11n,
+        event: {
+          case: "messageDeliveryChanged",
+          value: create(MessageDeliveryChangedSchema, {
+            messageId: "msg-grp-fail",
+            conversationId: "grp-retry",
+            status: MessageStatus.PENDING,
+            deliveredCount: 1,
+            pendingCount: 1,
+            failedCount: 0,
+          }),
+        },
+      }),
+    );
+
+    const grpData = queryClient.getQueryData<{
+      pages: Array<{
+        messages: Array<{
+          status: MessageStatus;
+          deliveredCount: number;
+          pendingCount: number;
+          failedCount: number;
+        }>;
+      }>;
+    }>(queryKeys.messages("grp-retry"));
+    expect(grpData?.pages[0]?.messages[0]?.status).toBe(MessageStatus.PENDING);
+    expect(grpData?.pages[0]?.messages[0]?.deliveredCount).toBe(1);
+    expect(grpData?.pages[0]?.messages[0]?.pendingCount).toBe(1);
+    expect(grpData?.pages[0]?.messages[0]?.failedCount).toBe(0);
+  });
 });

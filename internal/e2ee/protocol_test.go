@@ -5,6 +5,7 @@ import (
 	"crypto/mlkem"
 	"encoding/base32"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	mrand "math/rand/v2"
@@ -279,6 +280,7 @@ func setupPairwiseSessions(t *testing.T, withOPK bool) (alice, bob *DoubleRatche
 		BobSPKX25519Pub:      bobSPKX.PublicKey().Bytes(),
 		BobSPKMLKEM768Pub:    bobSPKKEM.EncapsulationKey().Bytes(),
 		BobSPKSig:            sig,
+		Mode:                 &PQXDHInitSignedPreKeyOnly{},
 	}
 	respP := PQXDHRespondParams{
 		SuiteID:                SuiteIDMLDSA65Ed25519V1,
@@ -291,6 +293,7 @@ func setupPairwiseSessions(t *testing.T, withOPK bool) (alice, bob *DoubleRatche
 		BobIdentity:            bobID,
 		BobSPKX25519Priv:       bobSPKX,
 		BobSPKMLKEM768DK:       bobSPKKEM,
+		Mode:                   &PQXDHRespondSignedPreKeyOnly{},
 	}
 	if withOPK {
 		opkX, _ := x25519Generate()
@@ -299,13 +302,17 @@ func setupPairwiseSessions(t *testing.T, withOPK bool) (alice, bob *DoubleRatche
 		if opkSigErr != nil {
 			t.Fatal(opkSigErr)
 		}
-		initP.OneTimePreKeyID = 42
-		initP.BobOPKX25519Pub = opkX.PublicKey().Bytes()
-		initP.BobOPKMLKEM768Pub = opkKEM.EncapsulationKey().Bytes()
-		initP.BobOPKSig = opkSig
-		respP.OneTimePreKeyID = 42
-		respP.BobOPKX25519Priv = opkX
-		respP.BobOPKMLKEM768DK = opkKEM
+		initP.Mode = &PQXDHInitWithOneTimePreKey{
+			ID:          42,
+			X25519Pub:   opkX.PublicKey().Bytes(),
+			MLKEM768Pub: opkKEM.EncapsulationKey().Bytes(),
+			Sig:         opkSig,
+		}
+		respP.Mode = &PQXDHRespondWithOneTimePreKey{
+			ID:         42,
+			X25519Priv: opkX,
+			MLKEM768DK: opkKEM,
+		}
 	}
 
 	res, err := PQXDHInitiate(initP)
@@ -412,7 +419,7 @@ func TestPQXDH_AndDoubleRatchet_Lifecycle(t *testing.T) {
 		if string(pt.Body) != "reply" {
 			t.Fatalf("got %q", pt.Body)
 		}
-		if alice.PendingInit != nil {
+		if alice.HasPendingInit() {
 			t.Fatal("expected PendingInit cleared after receiving reply")
 		}
 		steady, err := alice.Encrypt(CipherSuitePQXDHDR, "alice-key", "bob-key", "conv-1", "a-next", InnerPlaintext{ContentType: "text/plain", Body: []byte("steady")})
@@ -476,15 +483,19 @@ func TestDoubleRatchet_RejectsForgedMessageBeforeReceivingChain(t *testing.T) {
 	t.Parallel()
 
 	alice, _ := setupPairwiseSessions(t, false)
-	if alice.HasCKr {
+	if alice.HasReceivingChain() {
 		t.Fatal("fresh initiator session must not have a receiving chain")
+	}
+	aliceDHr, hasDHr := alice.DHrPub()
+	if !hasDHr {
+		t.Fatal("fresh initiator session must have DHrPub")
 	}
 
 	// Forge a steady-state message carrying Bob's public SPK as DHPub and encrypted
 	// under the key derived from an all-zero receiving chain key.
 	hdrBytes, err := MarshalHeader(Header{
 		Flags: drHeaderFlagSteady,
-		DHPub: cloneBytes(alice.DHrPub[:]),
+		DHPub: cloneBytes(aliceDHr[:]),
 		PN:    0,
 		N:     0,
 	})
@@ -516,8 +527,8 @@ func TestDoubleRatchet_RejectsForgedMessageBeforeReceivingChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, decErr := alice.Decrypt("bob-id", "alice-id", "conv-1", "m-forged", forged); !errors.Is(decErr, ErrInvalidHeader) {
-		t.Fatalf("expected ErrInvalidHeader for forged message on fresh initiator session, got %v", decErr)
+	if _, decErr := alice.Decrypt("bob-id", "alice-id", "conv-1", "m-forged", forged); !errors.Is(decErr, ErrInvalidState) {
+		t.Fatalf("expected ErrInvalidState for forged message on fresh initiator session, got %v", decErr)
 	}
 	afterState, err := alice.MarshalState()
 	if err != nil {
@@ -904,5 +915,461 @@ func TestDifferentialTranscript_GenerateAndVerify(t *testing.T) {
 		if err := VerifyDifferentialTranscript(&roundTrip); err != nil {
 			t.Fatalf("withOPK=%v VerifyDifferentialTranscript: %v", withOPK, err)
 		}
+	}
+}
+
+func TestDoubleRatchet_UnmarshalRejectsAll13ImpossiblePhaseCombinations(t *testing.T) {
+	t.Parallel()
+
+	alice, _ := setupPairwiseSessions(t, true)
+	validInitJSON, err := alice.MarshalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseDTO drSessionJSON
+	if err = json.Unmarshal(validInitJSON, &baseDTO); err != nil {
+		t.Fatal(err)
+	}
+	hex32 := hex.EncodeToString(bytes.Repeat([]byte{0x44}, 32))
+
+	for bits := range 16 {
+		hasDHr := (bits & 1) != 0
+		hasCKs := (bits & 2) != 0
+		hasCKr := (bits & 4) != 0
+		hasInit := (bits & 8) != 0
+		isValid := (hasDHr && hasCKs && !hasCKr && hasInit) ||
+			(!hasDHr && !hasCKs && !hasCKr && !hasInit) ||
+			(hasDHr && hasCKs && hasCKr && !hasInit)
+
+		dto := drSessionJSON{
+			RK:      baseDTO.RK,
+			DHsPriv: baseDTO.DHsPriv,
+			DHsPub:  baseDTO.DHsPub,
+			HasDHr:  hasDHr,
+			HasCKs:  hasCKs,
+			HasCKr:  hasCKr,
+		}
+		if hasDHr {
+			dto.DHrPub = baseDTO.DHrPub
+		}
+		if hasCKs {
+			dto.CKs = baseDTO.CKs
+		}
+		if hasCKr {
+			dto.CKr = hex32
+		}
+		if hasInit {
+			dto.PendingInit = baseDTO.PendingInit
+		}
+		raw, mErr := json.Marshal(dto)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		_, uErr := UnmarshalDoubleRatchetState(raw)
+		if isValid {
+			if uErr != nil {
+				t.Fatalf("bits=%04b: expected valid phase to unmarshal, got %v", bits, uErr)
+			}
+		} else if !errors.Is(uErr, ErrInvalidState) {
+			t.Fatalf("bits=%04b: expected ErrInvalidState, got %v", bits, uErr)
+		}
+	}
+
+	// Responder awaiting first msg cannot have non-zero counters or skipped keys.
+	badResp := drSessionJSON{
+		RK:      baseDTO.RK,
+		DHsPriv: baseDTO.DHsPriv,
+		DHsPub:  baseDTO.DHsPub,
+		Ns:      1,
+	}
+	rawResp, err := json.Marshal(badResp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = UnmarshalDoubleRatchetState(rawResp); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("responder with ns=1: expected ErrInvalidState, got %v", err)
+	}
+
+	// Initiator pending-init cannot have nr > 0.
+	badInit := baseDTO
+	badInit.Nr = 1
+	rawInit, err := json.Marshal(badInit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = UnmarshalDoubleRatchetState(rawInit); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("initiator pending-init with nr=1: expected ErrInvalidState, got %v", err)
+	}
+}
+
+func TestDoubleRatchet_ResponderCannotEncryptBeforeFirstMessage(t *testing.T) {
+	t.Parallel()
+
+	_, bob := setupPairwiseSessions(t, true)
+	if _, err := bob.Encrypt(CipherSuitePQXDHDR, "bob-id", "alice-id", "", "early", InnerPlaintext{
+		ContentType: "text/plain",
+		Body:        []byte("too early"),
+	}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("expected ErrInvalidState, got %v", err)
+	}
+
+	// InitiatorPendingInit with nil PendingInit must also fail with ErrInvalidState.
+	brokenInit := &DoubleRatchetSession{
+		Phase: &RatchetPhaseInitiatorPendingInit{},
+	}
+	if _, err := brokenInit.Encrypt(CipherSuitePQXDHDR, "alice-id", "bob-id", "", "broken", InnerPlaintext{
+		ContentType: "text/plain",
+		Body:        []byte("broken"),
+	}); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("nil PendingInit: expected ErrInvalidState, got %v", err)
+	}
+}
+
+func TestDoubleRatchet_TypedNilPhaseDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	alice, _ := setupPairwiseSessions(t, true)
+	msg, err := alice.Encrypt(CipherSuitePQXDHDR, "alice-id", "bob-id", "", "m0", InnerPlaintext{
+		ContentType: "text/plain",
+		Body:        []byte("hello"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	typedNils := []RatchetPhase{
+		(*RatchetPhaseInitiatorPendingInit)(nil),
+		(*RatchetPhaseResponderAwaitingFirstMsg)(nil),
+		(*RatchetPhaseEstablished)(nil),
+	}
+	for _, phase := range typedNils {
+		s := &DoubleRatchetSession{Phase: phase}
+		if s.HasPendingInit() {
+			t.Fatalf("%T: HasPendingInit() = true, want false", phase)
+		}
+		if s.HasReceivingChain() {
+			t.Fatalf("%T: HasReceivingChain() = true, want false", phase)
+		}
+		if _, ok := s.DHrPub(); ok {
+			t.Fatalf("%T: DHrPub() ok = true, want false", phase)
+		}
+		cloned := s.Clone()
+		if cloned.Phase != nil {
+			t.Fatalf("%T: Clone().Phase = %#v, want nil", phase, cloned.Phase)
+		}
+		if _, encErr := s.Encrypt(CipherSuitePQXDHDR, "alice-id", "bob-id", "", "m1", InnerPlaintext{
+			ContentType: "text/plain",
+			Body:        []byte("x"),
+		}); !errors.Is(encErr, ErrInvalidState) {
+			t.Fatalf("%T: Encrypt err = %v, want ErrInvalidState", phase, encErr)
+		}
+		if _, decErr := s.Decrypt("alice-id", "bob-id", "", "m0", msg); !errors.Is(decErr, ErrInvalidState) {
+			t.Fatalf("%T: Decrypt err = %v, want ErrInvalidState", phase, decErr)
+		}
+		if err := s.skipMessageKeys(1); err != nil {
+			t.Fatalf("%T: skipMessageKeys err = %v, want nil", phase, err)
+		}
+		if _, mErr := s.MarshalState(); !errors.Is(mErr, ErrInvalidState) {
+			t.Fatalf("%T: MarshalState err = %v, want ErrInvalidState", phase, mErr)
+		}
+	}
+}
+
+func TestDoubleRatchet_NewResponderSessionWithAcceptedInit(t *testing.T) {
+	t.Parallel()
+
+	alice, _ := setupPairwiseSessions(t, true)
+	pInit, ok := alice.Phase.(*RatchetPhaseInitiatorPendingInit)
+	if !ok {
+		t.Fatalf("expected initiator pending-init phase, got %T", alice.Phase)
+	}
+	bobSPK, err := x25519Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := NewResponderSessionWithAcceptedInit([32]byte{0x11}, bobSPK, pInit.PendingInit)
+	if err != nil {
+		t.Fatalf("NewResponderSessionWithAcceptedInit: %v", err)
+	}
+	if len(resp.AcceptedInitFingerprints) != 1 {
+		t.Fatalf("expected 1 pre-seeded fingerprint, got %d", len(resp.AcceptedInitFingerprints))
+	}
+	if resp.AcceptedInitOPKID != pInit.PendingInit.OneTimePreKeyID {
+		t.Fatalf("got opk id %d, want %d", resp.AcceptedInitOPKID, pInit.PendingInit.OneTimePreKeyID)
+	}
+}
+
+func TestPQXDH_ExplicitModeAndInconsistentOPKRejection(t *testing.T) {
+	t.Parallel()
+
+	aliceMK, err := GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobMK, err := GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID, err := DeriveOwnerIdentity(aliceMK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobID, err := DeriveOwnerIdentity(bobMK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := mrand.New(mrand.NewPCG(7, 8))
+	aliceServer, err := makeDiffServerKey(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobServer, err := makeDiffServerKey(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceBindSig, _, err := aliceServer.signBinding(aliceID.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobBindSig, _, err := bobServer.signBinding(bobID.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bobSPKX, err := x25519Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobSPKKEM, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spkSig, err := SignPreKeyTranscript(bobID.Ed25519Priv, bobSPKX.PublicKey().Bytes(), bobSPKKEM.EncapsulationKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobOPKX, err := x25519Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobOPKKEM, err := mlkem.GenerateKey768()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opkSig, err := SignOneTimePreKey(bobID.Ed25519Priv, 42, bobOPKX.PublicKey().Bytes(), bobOPKKEM.EncapsulationKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Explicit SignedPreKeyOnly mode roundtrips cleanly.
+	initRes, err := PQXDHInitiate(PQXDHInitParams{
+		SuiteID:              SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:    aliceServer.keyID,
+		BobSigningKeyID:      bobServer.keyID,
+		BobServerPubKey:      bobServer.pubBytes,
+		BobBindingSigningKey: bobServer.keyID,
+		BobBindingSignature:  bobBindSig,
+		AliceIdentity:        aliceID,
+		BobIdentityPub:       bobID.Public(),
+		BobSPKX25519Pub:      bobSPKX.PublicKey().Bytes(),
+		BobSPKMLKEM768Pub:    bobSPKKEM.EncapsulationKey().Bytes(),
+		BobSPKSig:            spkSig,
+		Mode:                 &PQXDHInitSignedPreKeyOnly{},
+	})
+	if err != nil {
+		t.Fatalf("PQXDHInitiate(SignedPreKeyOnly): %v", err)
+	}
+	if initRes.OneTimePreKeyID != 0 {
+		t.Fatalf("expected opk id 0, got %d", initRes.OneTimePreKeyID)
+	}
+	respSK, err := PQXDHRespond(PQXDHRespondParams{
+		SuiteID:                SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:      aliceServer.keyID,
+		BobSigningKeyID:        bobServer.keyID,
+		AliceServerPubKey:      aliceServer.pubBytes,
+		AliceBindingSigningKey: aliceServer.keyID,
+		AliceBindingSignature:  aliceBindSig,
+		AliceIdentityPub:       aliceID.Public(),
+		BobIdentity:            bobID,
+		BobSPKX25519Priv:       bobSPKX,
+		BobSPKMLKEM768DK:       bobSPKKEM,
+		Mode:                   &PQXDHRespondSignedPreKeyOnly{},
+		EphemeralX25519Pub:     initRes.EphemeralX25519Pub,
+		KEMCiphertext:          initRes.KEMCiphertext,
+	})
+	if err != nil {
+		t.Fatalf("PQXDHRespond(SignedPreKeyOnly): %v", err)
+	}
+	if respSK != initRes.SharedSecret {
+		t.Fatal("SignedPreKeyOnly shared secret mismatch")
+	}
+
+	// Rejects missing (nil) Mode and zero-ID WithOneTimePreKey mode.
+	_, err = PQXDHInitiate(PQXDHInitParams{
+		SuiteID:              SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:    aliceServer.keyID,
+		BobSigningKeyID:      bobServer.keyID,
+		BobServerPubKey:      bobServer.pubBytes,
+		BobBindingSigningKey: bobServer.keyID,
+		BobBindingSignature:  bobBindSig,
+		AliceIdentity:        aliceID,
+		BobIdentityPub:       bobID.Public(),
+		BobSPKX25519Pub:      bobSPKX.PublicKey().Bytes(),
+		BobSPKMLKEM768Pub:    bobSPKKEM.EncapsulationKey().Bytes(),
+		BobSPKSig:            spkSig,
+	})
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("init with nil mode: got %v, want ErrInvalidState", err)
+	}
+
+	_, err = PQXDHInitiate(PQXDHInitParams{
+		SuiteID:              SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:    aliceServer.keyID,
+		BobSigningKeyID:      bobServer.keyID,
+		BobServerPubKey:      bobServer.pubBytes,
+		BobBindingSigningKey: bobServer.keyID,
+		BobBindingSignature:  bobBindSig,
+		AliceIdentity:        aliceID,
+		BobIdentityPub:       bobID.Public(),
+		BobSPKX25519Pub:      bobSPKX.PublicKey().Bytes(),
+		BobSPKMLKEM768Pub:    bobSPKKEM.EncapsulationKey().Bytes(),
+		BobSPKSig:            spkSig,
+		Mode: &PQXDHInitWithOneTimePreKey{
+			ID:          0,
+			X25519Pub:   bobOPKX.PublicKey().Bytes(),
+			MLKEM768Pub: bobOPKKEM.EncapsulationKey().Bytes(),
+			Sig:         opkSig,
+		},
+	})
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("init with zero OPK ID: got %v, want ErrInvalidState", err)
+	}
+
+	_, err = PQXDHRespond(PQXDHRespondParams{
+		SuiteID:                SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:      aliceServer.keyID,
+		BobSigningKeyID:        bobServer.keyID,
+		AliceServerPubKey:      aliceServer.pubBytes,
+		AliceBindingSigningKey: aliceServer.keyID,
+		AliceBindingSignature:  aliceBindSig,
+		AliceIdentityPub:       aliceID.Public(),
+		BobIdentity:            bobID,
+		BobSPKX25519Priv:       bobSPKX,
+		BobSPKMLKEM768DK:       bobSPKKEM,
+		EphemeralX25519Pub:     initRes.EphemeralX25519Pub,
+		KEMCiphertext:          initRes.KEMCiphertext,
+	})
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("respond with nil mode: got %v, want ErrInvalidState", err)
+	}
+
+	_, err = PQXDHRespond(PQXDHRespondParams{
+		SuiteID:                SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:      aliceServer.keyID,
+		BobSigningKeyID:        bobServer.keyID,
+		AliceServerPubKey:      aliceServer.pubBytes,
+		AliceBindingSigningKey: aliceServer.keyID,
+		AliceBindingSignature:  aliceBindSig,
+		AliceIdentityPub:       aliceID.Public(),
+		BobIdentity:            bobID,
+		BobSPKX25519Priv:       bobSPKX,
+		BobSPKMLKEM768DK:       bobSPKKEM,
+		Mode: &PQXDHRespondWithOneTimePreKey{
+			ID:         0,
+			X25519Priv: bobOPKX,
+			MLKEM768DK: bobOPKKEM,
+		},
+		EphemeralX25519Pub: initRes.EphemeralX25519Pub,
+		KEMCiphertext:      initRes.KEMCiphertext,
+	})
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("respond with zero OPK ID: got %v, want ErrInvalidState", err)
+	}
+
+	// Explicit WithOneTimePreKey mode roundtrips cleanly.
+	opkInitRes, err := PQXDHInitiate(PQXDHInitParams{
+		SuiteID:              SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:    aliceServer.keyID,
+		BobSigningKeyID:      bobServer.keyID,
+		BobServerPubKey:      bobServer.pubBytes,
+		BobBindingSigningKey: bobServer.keyID,
+		BobBindingSignature:  bobBindSig,
+		AliceIdentity:        aliceID,
+		BobIdentityPub:       bobID.Public(),
+		BobSPKX25519Pub:      bobSPKX.PublicKey().Bytes(),
+		BobSPKMLKEM768Pub:    bobSPKKEM.EncapsulationKey().Bytes(),
+		BobSPKSig:            spkSig,
+		Mode: &PQXDHInitWithOneTimePreKey{
+			ID:          42,
+			X25519Pub:   bobOPKX.PublicKey().Bytes(),
+			MLKEM768Pub: bobOPKKEM.EncapsulationKey().Bytes(),
+			Sig:         opkSig,
+		},
+	})
+	if err != nil {
+		t.Fatalf("PQXDHInitiate(WithOneTimePreKey): %v", err)
+	}
+	opkRespSK, err := PQXDHRespond(PQXDHRespondParams{
+		SuiteID:                SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:      aliceServer.keyID,
+		BobSigningKeyID:        bobServer.keyID,
+		AliceServerPubKey:      aliceServer.pubBytes,
+		AliceBindingSigningKey: aliceServer.keyID,
+		AliceBindingSignature:  aliceBindSig,
+		AliceIdentityPub:       aliceID.Public(),
+		BobIdentity:            bobID,
+		BobSPKX25519Priv:       bobSPKX,
+		BobSPKMLKEM768DK:       bobSPKKEM,
+		Mode: &PQXDHRespondWithOneTimePreKey{
+			ID:         42,
+			X25519Priv: bobOPKX,
+			MLKEM768DK: bobOPKKEM,
+		},
+		EphemeralX25519Pub: opkInitRes.EphemeralX25519Pub,
+		KEMCiphertext:      opkInitRes.KEMCiphertext,
+	})
+	if err != nil {
+		t.Fatalf("PQXDHRespond(WithOneTimePreKey): %v", err)
+	}
+	if opkRespSK != opkInitRes.SharedSecret {
+		t.Fatal("WithOneTimePreKey shared secret mismatch")
+	}
+
+	// Typed nil mode pointers must be rejected with ErrInvalidState.
+	_, err = PQXDHInitiate(PQXDHInitParams{
+		SuiteID:              SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:    aliceServer.keyID,
+		BobSigningKeyID:      bobServer.keyID,
+		BobServerPubKey:      bobServer.pubBytes,
+		BobBindingSigningKey: bobServer.keyID,
+		BobBindingSignature:  bobBindSig,
+		AliceIdentity:        aliceID,
+		BobIdentityPub:       bobID.Public(),
+		BobSPKX25519Pub:      bobSPKX.PublicKey().Bytes(),
+		BobSPKMLKEM768Pub:    bobSPKKEM.EncapsulationKey().Bytes(),
+		BobSPKSig:            spkSig,
+		Mode:                 (*PQXDHInitWithOneTimePreKey)(nil),
+	})
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("typed nil init mode: got %v, want ErrInvalidState", err)
+	}
+
+	_, err = PQXDHRespond(PQXDHRespondParams{
+		SuiteID:                SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:      aliceServer.keyID,
+		BobSigningKeyID:        bobServer.keyID,
+		AliceServerPubKey:      aliceServer.pubBytes,
+		AliceBindingSigningKey: aliceServer.keyID,
+		AliceBindingSignature:  aliceBindSig,
+		AliceIdentityPub:       aliceID.Public(),
+		BobIdentity:            bobID,
+		BobSPKX25519Priv:       bobSPKX,
+		BobSPKMLKEM768DK:       bobSPKKEM,
+		Mode:                   (*PQXDHRespondSignedPreKeyOnly)(nil),
+		EphemeralX25519Pub:     opkInitRes.EphemeralX25519Pub,
+		KEMCiphertext:          opkInitRes.KEMCiphertext,
+	})
+	if !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("typed nil respond mode: got %v, want ErrInvalidState", err)
 	}
 }

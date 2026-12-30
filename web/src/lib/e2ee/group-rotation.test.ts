@@ -1509,3 +1509,696 @@ describe("Chunk 3.7: B14 ack permanently undecryptable Sender Key distributions"
     expect(sk4.lastRotatedServerKeyId).toBe(rotatedKeyId);
   });
 });
+
+describe("Tier 1 explicit state machines: #34 OPK replenishment, #35/#45 rotation persistence, #36 distribution lock", () => {
+  it("#34: persists replenished OPKs with uploaded=false before upload, retries the exact same batch on failure, and marks uploaded=true on success", async () => {
+    const mock = createMockClients({ serverKeySeed: 4101 });
+    const key = await mock.getServerKey();
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      rng: makeSeededRng(4101),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: key.keyId,
+    });
+    await mgr.initializeNewVault();
+
+    const mk = (await cache.load()) as Uint8Array;
+    const readPreKeys = async () => {
+      const rec = mock.ratchetStates.get("owner-prekeys");
+      if (!rec) {
+        throw new Error("missing owner-prekeys");
+      }
+      return JSON.parse(
+        utf8Decode(
+          await decryptRatchetState(mk, "owner-prekeys", rec.version, {
+            nonce: rec.nonce,
+            ciphertext: rec.ciphertext,
+          }),
+        ),
+      ) as {
+        oneTimePreKeys: Array<{
+          id: number;
+          uploaded?: boolean;
+          x25519: { pub: string; priv: string };
+          mlkem768: { pub: string; sec: string };
+        }>;
+      };
+    };
+
+    expect((await readPreKeys()).oneTimePreKeys.length).toBeGreaterThanOrEqual(
+      10,
+    );
+
+    // Consume 11 OPKs via internal helper; fail uploadPreKeyBundle on the first replenishment.
+    mock.client.uploadPreKeyBundle.mockClear();
+    mock.client.uploadPreKeyBundle.mockRejectedValueOnce(
+      new ConnectError("upload offline", Code.Unavailable),
+    );
+    const consume = (
+      mgr as unknown as {
+        markOneTimePreKeyConsumed: (id: number) => Promise<void>;
+      }
+    ).markOneTimePreKeyConsumed.bind(mgr);
+    for (let id = 1; id <= 11; id++) {
+      await consume(id);
+    }
+    expect(mock.client.uploadPreKeyBundle).toHaveBeenCalledTimes(1);
+
+    // The newly generated batch was persisted BEFORE upload with uploaded: false.
+    const afterFailed = await readPreKeys();
+    const uploadedAfterFail = afterFailed.oneTimePreKeys.filter(
+      (k) => k.uploaded !== false,
+    );
+    const unuploadedAfterFail = afterFailed.oneTimePreKeys.filter(
+      (k) => k.uploaded === false,
+    );
+    expect(uploadedAfterFail).toHaveLength(9);
+    expect(unuploadedAfterFail).toHaveLength(20);
+
+    const firstAttemptOpks =
+      mock.client.uploadPreKeyBundle.mock.calls[0]?.[0]?.onetimePrekeys ?? [];
+    expect(firstAttemptOpks).toHaveLength(20);
+
+    // Next consumption triggers replenishment again, uploads the EXACT same
+    // key IDs, public keys, and signatures, and marks them uploaded: true.
+    await consume(12);
+    expect(mock.client.uploadPreKeyBundle).toHaveBeenCalledTimes(2);
+    const retryAttemptOpks =
+      mock.client.uploadPreKeyBundle.mock.calls[1]?.[0]?.onetimePrekeys ?? [];
+    expect(retryAttemptOpks.map((k) => k.prekeyId)).toEqual(
+      firstAttemptOpks.map((k) => k.prekeyId),
+    );
+    expect(
+      retryAttemptOpks.map((k) =>
+        base64Encode(k.x25519Pub ?? new Uint8Array(0)),
+      ),
+    ).toEqual(
+      firstAttemptOpks.map((k) =>
+        base64Encode(k.x25519Pub ?? new Uint8Array(0)),
+      ),
+    );
+    expect(
+      retryAttemptOpks.map((k) =>
+        base64Encode(k.mlkem768Pub ?? new Uint8Array(0)),
+      ),
+    ).toEqual(
+      firstAttemptOpks.map((k) =>
+        base64Encode(k.mlkem768Pub ?? new Uint8Array(0)),
+      ),
+    );
+    expect(
+      retryAttemptOpks.map((k) => base64Encode(k.opkSig ?? new Uint8Array(0))),
+    ).toEqual(
+      firstAttemptOpks.map((k) => base64Encode(k.opkSig ?? new Uint8Array(0))),
+    );
+
+    const afterRetry = await readPreKeys();
+    expect(afterRetry.oneTimePreKeys).toHaveLength(28);
+    expect(
+      afterRetry.oneTimePreKeys.filter((k) => k.uploaded === false),
+    ).toHaveLength(0);
+    for (const opk of retryAttemptOpks) {
+      const stored = afterRetry.oneTimePreKeys.find(
+        (k) => k.id === opk.prekeyId,
+      );
+      expect(stored?.uploaded).toBe(true);
+    }
+  });
+
+  it("#34: preserves persisted private keys in owner-prekeys if signOut or post-upload CAS fails after uploadPreKeyBundle succeeds", async () => {
+    const mock = createMockClients({ serverKeySeed: 4103 });
+    const key = await mock.getServerKey();
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      rng: makeSeededRng(4103),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: key.keyId,
+    });
+    await mgr.initializeNewVault();
+    const mk = ((await cache.load()) as Uint8Array).slice();
+
+    mock.client.uploadPreKeyBundle.mockClear();
+    const consume = (
+      mgr as unknown as {
+        markOneTimePreKeyConsumed: (id: number) => Promise<void>;
+      }
+    ).markOneTimePreKeyConsumed.bind(mgr);
+    for (let id = 1; id <= 10; id++) {
+      await consume(id);
+    }
+
+    // Hold uploadPreKeyBundle in flight, then sign out before it resolves so
+    // the post-upload CAS is skipped.
+    let resolveUpload!: () => void;
+    mock.client.uploadPreKeyBundle.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveUpload = () => resolve({} as never);
+        }),
+    );
+
+    const consumePromise = consume(11);
+    await vi.waitFor(() => {
+      expect(mock.client.uploadPreKeyBundle).toHaveBeenCalledTimes(1);
+    });
+
+    const uploadedOpks =
+      mock.client.uploadPreKeyBundle.mock.calls[0]?.[0]?.onetimePrekeys ?? [];
+    expect(uploadedOpks).toHaveLength(20);
+
+    await mgr.signOut();
+    resolveUpload();
+    await consumePromise;
+
+    // Even though signOut aborted the post-upload CAS, every uploaded OPK's
+    // private key material is already persisted in owner-prekeys (no orphans).
+    const rec = mock.ratchetStates.get("owner-prekeys");
+    if (!rec) {
+      throw new Error("missing owner-prekeys");
+    }
+    const stored = JSON.parse(
+      utf8Decode(
+        await decryptRatchetState(mk, "owner-prekeys", rec.version, {
+          nonce: rec.nonce,
+          ciphertext: rec.ciphertext,
+        }),
+      ),
+    ) as {
+      oneTimePreKeys: Array<{
+        id: number;
+        uploaded?: boolean;
+        x25519: { pub: string; priv: string };
+        mlkem768: { pub: string; sec: string };
+      }>;
+    };
+    for (const opk of uploadedOpks) {
+      const local = stored.oneTimePreKeys.find((k) => k.id === opk.prekeyId);
+      expect(local).toBeDefined();
+      expect(local?.uploaded).toBe(false);
+      expect(local?.x25519.pub).toBe(
+        base64Encode(opk.x25519Pub ?? new Uint8Array(0)),
+      );
+      expect(local?.x25519.priv.length).toBeGreaterThan(0);
+      expect(local?.mlkem768.sec.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("#34: deduplicates concurrent replenishOneTimePreKeys calls so only one OPK batch is generated and uploaded", async () => {
+    const mock = createMockClients({ serverKeySeed: 4102 });
+    const key = await mock.getServerKey();
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      rng: makeSeededRng(4102),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: key.keyId,
+    });
+    await mgr.initializeNewVault();
+
+    // Trim pool below threshold (11 consumed -> 9 remaining) while blocking the first upload.
+    mock.client.uploadPreKeyBundle.mockClear();
+    let releaseUpload!: () => void;
+    mock.client.uploadPreKeyBundle.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseUpload = () => resolve({} as never);
+        }),
+    );
+
+    const consume = (
+      mgr as unknown as {
+        markOneTimePreKeyConsumed: (id: number) => Promise<void>;
+      }
+    ).markOneTimePreKeyConsumed.bind(mgr);
+    for (let id = 1; id <= 10; id++) {
+      await consume(id);
+    }
+
+    const replenish = (
+      mgr as unknown as {
+        replenishOneTimePreKeys: () => Promise<void>;
+      }
+    ).replenishOneTimePreKeys.bind(mgr);
+
+    // Trigger two concurrent replenishments after consuming OPK 11 (9 remaining < 10).
+    const p1 = consume(11);
+    const p2 = replenish();
+    await vi.waitFor(() => {
+      expect(mock.client.uploadPreKeyBundle).toHaveBeenCalledTimes(1);
+    });
+
+    releaseUpload();
+    await Promise.all([p1, p2]);
+
+    // Only a single batch was uploaded and committed.
+    expect(mock.client.uploadPreKeyBundle).toHaveBeenCalledTimes(1);
+    const uploadedIds =
+      mock.client.uploadPreKeyBundle.mock.calls[0]?.[0]?.onetimePrekeys?.map(
+        (k) => k.prekeyId,
+      ) ?? [];
+    const prekeysRec = mock.ratchetStates.get("owner-prekeys");
+    if (!prekeysRec) {
+      throw new Error("missing owner-prekeys");
+    }
+    const mk = (await cache.load()) as Uint8Array;
+    const decoded = JSON.parse(
+      utf8Decode(
+        await decryptRatchetState(mk, "owner-prekeys", prekeysRec.version, {
+          nonce: prekeysRec.nonce,
+          ciphertext: prekeysRec.ciphertext,
+        }),
+      ),
+    ) as { oneTimePreKeys: Array<{ id: number; x25519: { pub: string } }> };
+    const uploadedPubById = new Map(
+      (
+        mock.client.uploadPreKeyBundle.mock.calls[0]?.[0]?.onetimePrekeys ?? []
+      ).map((k) => [
+        k.prekeyId,
+        base64Encode(k.x25519Pub ?? new Uint8Array(0)),
+      ]),
+    );
+    for (const id of uploadedIds) {
+      const localKey = decoded.oneTimePreKeys.find((k) => k.id === id);
+      expect(localKey?.x25519.pub).toBe(uploadedPubById.get(id));
+    }
+  });
+
+  it("#36: serializes concurrent processing of the same distributionId across SSE push and sync", async () => {
+    const { aliceMock, bobMock, aliceKey, alice, bob, groupId, groupConv } =
+      await setupGroupPair({
+        aliceKeySeed: 4201,
+        bobKeySeed: 4202,
+      });
+    await alice.encryptAndSendMessage(groupConv, "hello-lock");
+    const distCall =
+      aliceMock.client.sendSenderKeyDistribution.mock.calls[0]?.[0];
+    const dist = create(PendingSenderKeyDistributionSchema, {
+      distributionId: distCall?.distributionId ?? "dist-lock-1",
+      groupId,
+      senderPeerId: "alice-peer",
+      senderKeyId: aliceKey.keyId,
+      payload: distCall?.payload,
+    });
+
+    bobMock.client.listPendingSenderKeyDistributions.mockResolvedValueOnce(
+      create(ListPendingSenderKeyDistributionsResponseSchema, {
+        distributions: [dist],
+        hasMore: false,
+      }),
+    );
+
+    const decryptSpy = vi.spyOn(
+      bob as unknown as {
+        decryptPairwisePayload: (...args: unknown[]) => Promise<unknown>;
+      },
+      "decryptPairwisePayload",
+    );
+
+    // Concurrently invoke SSE push handler and pending-distribution drain for the same distributionId.
+    const [pushApplied, drainCount] = await Promise.all([
+      bob.handleIncomingSenderKeyDistribution(dist),
+      bob.processPendingSenderKeyDistributions(),
+    ]);
+
+    expect(pushApplied).toBe(true);
+    expect(drainCount).toBe(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+    expect(bobMock.client.ackSenderKeyDistribution).toHaveBeenCalledTimes(1);
+  });
+
+  it("#36: skips already-completed distribution when SSE finishes d2 while list drain is processing d1", async () => {
+    const { aliceMock, bobMock, aliceKey, alice, bob, groupId, groupConv } =
+      await setupGroupPair({
+        aliceKeySeed: 4203,
+        bobKeySeed: 4204,
+      });
+
+    // Generate two distinct sender key distributions (d1, d2) from Alice to Bob.
+    await alice.encryptAndSendMessage(groupConv, "msg-d1");
+    await alice.rotateGroupKeys(groupId, { rotateMetaKey: false });
+    const distCalls = aliceMock.client.sendSenderKeyDistribution.mock.calls;
+    expect(distCalls.length).toBeGreaterThanOrEqual(2);
+    const d1Call = distCalls[0]?.[0];
+    const d2Call = distCalls[1]?.[0];
+    const d1 = create(PendingSenderKeyDistributionSchema, {
+      distributionId: d1Call?.distributionId ?? "dist-seq-1",
+      groupId,
+      senderPeerId: "alice-peer",
+      senderKeyId: aliceKey.keyId,
+      payload: d1Call?.payload,
+    });
+    const d2 = create(PendingSenderKeyDistributionSchema, {
+      distributionId: d2Call?.distributionId ?? "dist-seq-2",
+      groupId,
+      senderPeerId: "alice-peer",
+      senderKeyId: aliceKey.keyId,
+      payload: d2Call?.payload,
+    });
+
+    bobMock.client.listPendingSenderKeyDistributions.mockResolvedValueOnce(
+      create(ListPendingSenderKeyDistributionsResponseSchema, {
+        distributions: [d1, d2],
+        hasMore: false,
+      }),
+    );
+
+    // Pause d1's ack so SSE can arrive and complete d2 while d1 is still in flight.
+    let releaseD1Ack!: () => void;
+    let d1AckStarted!: () => void;
+    const d1AckStartedPromise = new Promise<void>((resolve) => {
+      d1AckStarted = resolve;
+    });
+    bobMock.client.ackSenderKeyDistribution.mockImplementation(async (req) => {
+      if (req?.distributionId === d1.distributionId) {
+        d1AckStarted();
+        await new Promise<void>((resolve) => {
+          releaseD1Ack = resolve;
+        });
+      }
+      return {} as never;
+    });
+
+    const decryptSpy = vi.spyOn(
+      bob as unknown as {
+        decryptPairwisePayload: (...args: unknown[]) => Promise<unknown>;
+      },
+      "decryptPairwisePayload",
+    );
+
+    const drainPromise = bob.processPendingSenderKeyDistributions();
+    await d1AckStartedPromise;
+
+    // SSE delivers and finishes d2 while d1 is still in flight.
+    const sseApplied = await bob.handleIncomingSenderKeyDistribution(d2);
+    expect(sseApplied).toBe(true);
+
+    // Resume d1; the list drain moves on to d2 and must skip it cleanly.
+    releaseD1Ack();
+    const drainCount = await drainPromise;
+    expect(drainCount).toBe(2);
+    expect(bob.getDecryptErrorCount()).toBe(0);
+    // Each of d1 and d2 was decrypted exactly once.
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("#35/#45: retains pending rotation flags and persisted rotationWarning on partial distribution failure, and clears them on retry", async () => {
+    const { aliceMock, aliceCache, aliceKey, bobKey, alice, groupId } =
+      await setupGroupPair({
+        aliceKeySeed: 4301,
+        bobKeySeed: 4302,
+      });
+
+    // Fail sending distribution to bob-peer during rotation.
+    aliceMock.client.sendSenderKeyDistribution.mockRejectedValueOnce(
+      new ConnectError("bob offline", Code.Unavailable),
+    );
+    await expect(
+      alice.rotateGroupKeys(groupId, { rotateMetaKey: true }),
+    ).rejects.toThrow(/failed to distribute/i);
+
+    expect(alice.getGroupRotationWarning(groupId)).toMatch(
+      /could not distribute rotated group keys/i,
+    );
+
+    // Reload a fresh E2EEManager to verify both pending flags and warning persisted.
+    const aliceVault = await aliceMock.client.getKeyVault();
+    const reloaded = new E2EEManager({
+      client: aliceMock.client as unknown as ClientApiClient,
+      keyCache: aliceCache,
+      rng: makeSeededRng(4303),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: aliceKey.keyId,
+    });
+    expect(await reloaded.tryUnlockFromCache(aliceVault.identityBinding)).toBe(
+      true,
+    );
+    const persistedWarning = await reloaded.loadGroupRotationWarning(groupId);
+    expect(persistedWarning).toMatch(
+      /could not distribute rotated group keys/i,
+    );
+
+    // Retrying rotation when bob-peer is reachable succeeds and clears warning + pending flags.
+    aliceMock.client.listGroupMembers.mockResolvedValue(
+      create(ListGroupMembersResponseSchema, {
+        members: [
+          {
+            peerId: "bob-peer",
+            keyId: bobKey.keyId,
+            publicKey: bobKey.publicKey,
+            suiteId: bobKey.suiteId,
+            isSelf: false,
+          },
+          { peerId: "", keyId: aliceKey.keyId, isSelf: true },
+        ],
+      }),
+    );
+    await reloaded.rotateGroupKeys(groupId, { rotateMetaKey: true });
+    expect(reloaded.getGroupRotationWarning(groupId)).toBeNull();
+    expect(await reloaded.loadGroupRotationWarning(groupId)).toBeNull();
+  });
+
+  it("#35: expires or invalidates handledSelfRemovals when a peer is re-added or TTL elapses", async () => {
+    const clock = makeCountingClock(1_700_000_000_000);
+    const { aliceMock, alice, groupId } = await setupGroupPair({
+      clock: clock.now,
+      aliceKeySeed: 4401,
+      bobKeySeed: 4402,
+    });
+
+    // Local removal records echo suppression entry, but SSE echo is missed.
+    await alice.removeGroupMemberAndRotate(groupId, "charlie-peer");
+    const callsAfterFirst =
+      aliceMock.client.sendSenderKeyDistribution.mock.calls.length;
+
+    // Peer is re-added -> clears stale echo suppression entry.
+    await alice.handleMembershipChangeMessage(
+      create(MessageSchema, {
+        id: "ev-readd-charlie",
+        conversationId: groupId,
+        isSystem: true,
+        systemEvent: create(SystemEventSchema, {
+          type: "MEMBER_JOINED",
+          targetPeerId: "charlie-peer",
+          targetIsSelf: false,
+        }),
+      }),
+    );
+
+    // Subsequent removal of the re-added peer is NOT suppressed and triggers rotation!
+    const rotated = await alice.handleMembershipChangeMessage(
+      create(MessageSchema, {
+        id: "ev-remove-charlie-2",
+        conversationId: groupId,
+        isSystem: true,
+        systemEvent: create(SystemEventSchema, {
+          type: "MEMBER_REMOVED",
+          actorIsSelf: true,
+          targetPeerId: "charlie-peer",
+          targetIsSelf: false,
+        }),
+      }),
+    );
+    expect(rotated).toBe(true);
+    expect(
+      aliceMock.client.sendSenderKeyDistribution.mock.calls.length,
+    ).toBeGreaterThan(callsAfterFirst);
+
+    // Also verify TTL expiry without a re-add event.
+    await alice.removeGroupMemberAndRotate(groupId, "dave-peer");
+    const callsAfterSecond =
+      aliceMock.client.sendSenderKeyDistribution.mock.calls.length;
+    clock.advance(61_000);
+    const rotatedAfterTtl = await alice.handleMembershipChangeMessage(
+      create(MessageSchema, {
+        id: "ev-remove-dave-after-ttl",
+        conversationId: groupId,
+        isSystem: true,
+        systemEvent: create(SystemEventSchema, {
+          type: "MEMBER_REMOVED",
+          actorIsSelf: true,
+          targetPeerId: "dave-peer",
+          targetIsSelf: false,
+        }),
+      }),
+    );
+    expect(rotatedAfterTtl).toBe(true);
+    expect(
+      aliceMock.client.sendSenderKeyDistribution.mock.calls.length,
+    ).toBeGreaterThan(callsAfterSecond);
+  });
+});
+
+describe("Group rotation warning ownership", () => {
+  it("preserves the in-memory warning when setGroupRotationWarning(groupId, null) fails to persist", async () => {
+    const { aliceMock, alice, groupId } = await setupGroupPair({
+      aliceKeySeed: 4501,
+      bobKeySeed: 4502,
+    });
+
+    await alice.setGroupRotationWarning(groupId, "offline");
+    const expectedWarning =
+      "Group keys could not be rotated (offline). Retry to revoke access.";
+    expect(alice.getGroupRotationWarning(groupId)).toBe(expectedWarning);
+
+    const listener = vi.fn();
+    alice.subscribe(listener);
+
+    aliceMock.client.putRatchetState.mockRejectedValueOnce(
+      new ConnectError("storage unavailable", Code.Unavailable),
+    );
+    await expect(alice.setGroupRotationWarning(groupId, null)).rejects.toThrow(
+      /storage unavailable/i,
+    );
+
+    expect(alice.getGroupRotationWarning(groupId)).toBe(expectedWarning);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("emits a subscriber notification when loadGroupRotationWarning hydrates a persisted warning", async () => {
+    const { aliceMock, aliceCache, aliceKey, alice, groupId } =
+      await setupGroupPair({
+        aliceKeySeed: 4503,
+        bobKeySeed: 4504,
+      });
+
+    await alice.setGroupRotationWarning(groupId, "network down");
+    const expectedWarning =
+      "Group keys could not be rotated (network down). Retry to revoke access.";
+
+    const aliceVault = await aliceMock.client.getKeyVault();
+    const reloaded = new E2EEManager({
+      client: aliceMock.client as unknown as ClientApiClient,
+      keyCache: aliceCache,
+      rng: makeSeededRng(4505),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: aliceKey.keyId,
+    });
+    expect(await reloaded.tryUnlockFromCache(aliceVault.identityBinding)).toBe(
+      true,
+    );
+    expect(reloaded.getGroupRotationWarning(groupId)).toBeNull();
+
+    const listener = vi.fn();
+    reloaded.subscribe(listener);
+
+    const hydrated = await reloaded.loadGroupRotationWarning(groupId);
+    expect(hydrated).toBe(expectedWarning);
+    expect(reloaded.getGroupRotationWarning(groupId)).toBe(expectedWarning);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Hydrating the same value again does not emit a duplicate notification.
+    expect(await reloaded.loadGroupRotationWarning(groupId)).toBe(
+      expectedWarning,
+    );
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves PARTIAL_ROTATION_WARNING on partial distribution failure during removeGroupMemberAndRotate", async () => {
+    const { aliceMock, aliceCache, aliceKey, alice, groupId } =
+      await setupGroupPair({
+        aliceKeySeed: 4506,
+        bobKeySeed: 4507,
+      });
+
+    const listener = vi.fn();
+    alice.subscribe(listener);
+
+    aliceMock.client.sendSenderKeyDistribution.mockRejectedValueOnce(
+      new ConnectError("bob offline", Code.Unavailable),
+    );
+
+    const result = await alice.removeGroupMemberAndRotate(
+      groupId,
+      "charlie-peer",
+    );
+    expect(result.rotationError?.message).toMatch(/failed to distribute/i);
+
+    const expectedPartialWarning =
+      "Could not distribute rotated group keys to all members. Retry rotation to finish.";
+    expect(alice.getGroupRotationWarning(groupId)).toBe(expectedPartialWarning);
+    expect(listener).toHaveBeenCalled();
+
+    const aliceVault = await aliceMock.client.getKeyVault();
+    const reloaded = new E2EEManager({
+      client: aliceMock.client as unknown as ClientApiClient,
+      keyCache: aliceCache,
+      rng: makeSeededRng(4508),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: aliceKey.keyId,
+    });
+    expect(await reloaded.tryUnlockFromCache(aliceVault.identityBinding)).toBe(
+      true,
+    );
+    expect(await reloaded.loadGroupRotationWarning(groupId)).toBe(
+      expectedPartialWarning,
+    );
+  });
+
+  it("persists a non-empty fallback warning when removeGroupMemberAndRotate fails with an empty error message", async () => {
+    const { aliceMock, aliceCache, aliceKey, alice, groupId } =
+      await setupGroupPair({
+        aliceKeySeed: 4509,
+        bobKeySeed: 4510,
+      });
+
+    aliceMock.client.listGroupMembers.mockRejectedValueOnce(new Error(""));
+
+    const result = await alice.removeGroupMemberAndRotate(
+      groupId,
+      "charlie-peer",
+    );
+    expect(result.rotationError).toBeInstanceOf(Error);
+
+    const expectedFallback =
+      "Could not rotate group keys. Retry to revoke access.";
+    expect(alice.getGroupRotationWarning(groupId)).toBe(expectedFallback);
+
+    // Passing an empty string never erases the warning; only null clears it.
+    await alice.setGroupRotationWarning(groupId, "");
+    expect(alice.getGroupRotationWarning(groupId)).toBe(expectedFallback);
+
+    const aliceVault = await aliceMock.client.getKeyVault();
+    const reloaded = new E2EEManager({
+      client: aliceMock.client as unknown as ClientApiClient,
+      keyCache: aliceCache,
+      rng: makeSeededRng(4511),
+      clock: () => 1_700_000_000_000,
+      localSigningKeyId: aliceKey.keyId,
+    });
+    expect(await reloaded.tryUnlockFromCache(aliceVault.identityBinding)).toBe(
+      true,
+    );
+    expect(await reloaded.loadGroupRotationWarning(groupId)).toBe(
+      expectedFallback,
+    );
+  });
+
+  it("still updates the in-memory warning and notifies subscribers when putRatchetState rejects during removeGroupMemberAndRotate", async () => {
+    const { aliceMock, alice, groupId } = await setupGroupPair({
+      aliceKeySeed: 4512,
+      bobKeySeed: 4513,
+    });
+
+    const listener = vi.fn();
+    alice.subscribe(listener);
+
+    aliceMock.client.putRatchetState.mockRejectedValue(
+      new ConnectError("storage unavailable", Code.Unavailable),
+    );
+
+    const result = await alice.removeGroupMemberAndRotate(
+      groupId,
+      "charlie-peer",
+    );
+    expect(result.rotationError?.message).toMatch(/storage unavailable/i);
+    expect(alice.getGroupRotationWarning(groupId)).toMatch(
+      /Group keys could not be rotated \(.*storage unavailable.*\)\. Retry to revoke access\./,
+    );
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});

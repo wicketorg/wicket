@@ -133,6 +133,8 @@ var (
 	ErrKeyIDMismatch = errors.New("e2ee: signing key id mismatch")
 	// ErrReplayRejected is returned when an OPK=0 INIT header tries to re-initialize an established session.
 	ErrReplayRejected = errors.New("e2ee: init replay rejected")
+	// ErrInvalidState is returned when a state transition or deserialized state violates phase invariants.
+	ErrInvalidState = errors.New("e2ee: invalid state")
 )
 
 // EncryptedPayload mirrors wicket.v1.EncryptedPayload without importing generated protobufs.

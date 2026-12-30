@@ -1,4 +1,3 @@
-import { Code, ConnectError } from "@connectrpc/connect";
 import {
   createContext,
   type ReactNode,
@@ -6,8 +5,8 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type {
   GetKeyVaultResponse,
@@ -18,19 +17,24 @@ import { useWicketClients } from "../api";
 import { evaluateWebAuthnPrf } from "../webauthn";
 import type { Clock, Rng } from "./bytes";
 import { defaultRng } from "./bytes";
-import { E2EEManager, type RecoveryKitBundle } from "./manager";
+import {
+  E2EEManager,
+  type PairingClientState,
+  type VaultState,
+} from "./manager";
 import type { PairingSessionInfo } from "./pairing";
 import type { KeyCache } from "./storage";
 
-export type E2EEStatus = "checking" | "needs_setup" | "locked" | "unlocked";
+export type { PairingClientState, VaultState };
+
+export type E2EEStatus = VaultState["phase"];
 
 export interface E2EEContextValue {
+  vaultState: VaultState;
+  pairingState: PairingClientState;
   status: E2EEStatus;
   manager: E2EEManager;
   vault: GetKeyVaultResponse | null;
-  setupKit: RecoveryKitBundle | null;
-  setupError: string | null;
-  pairingError: string | null;
   version: number;
   decryptErrorCount: number;
   prfAvailableOnVault: boolean;
@@ -64,6 +68,7 @@ export interface E2EEProviderOptions {
   skipAutoInit?: boolean;
 }
 
+const IDLE_PAIRING_STATE: PairingClientState = { phase: "idle" };
 const E2EEContext = createContext<E2EEContextValue | null>(null);
 
 export function E2EEProvider({
@@ -75,8 +80,8 @@ export function E2EEProvider({
 }) {
   const { auth, client, webauthn } = useWicketClients();
 
-  const [manager] = useState<E2EEManager>(
-    () =>
+  const [manager] = useState<E2EEManager>(() => {
+    const mgr =
       options?.manager ??
       new E2EEManager({
         client,
@@ -85,166 +90,40 @@ export function E2EEProvider({
         clock: options?.clock,
         generateId: options?.generateId,
         yieldFn: options?.yieldFn,
-      }),
-  );
+      });
+    if (options?.initialStatus) {
+      mgr.setInitialStatus(options.initialStatus);
+    } else if (mgr.isUnlocked() && mgr.getVaultState().phase === "checking") {
+      mgr.setInitialStatus("unlocked");
+    }
+    return mgr;
+  });
 
-  const [status, setStatus] = useState<E2EEStatus>(
-    options?.initialStatus ?? (manager.isUnlocked() ? "unlocked" : "checking"),
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => manager.subscribe(onStoreChange),
+    [manager],
   );
-  const [vault, setVault] = useState<GetKeyVaultResponse | null>(null);
-  const [setupKit, setSetupKit] = useState<RecoveryKitBundle | null>(null);
-  const [setupError, setSetupError] = useState<string | null>(null);
-  const [pairingError, setPairingError] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
-  const [decryptErrorCount, setDecryptErrorCount] = useState(() =>
-    manager.getDecryptErrorCount(),
-  );
-  const [retryCount, setRetryCount] = useState(0);
-  const inflightBootRef = useRef<Promise<void> | null>(null);
-  const mountedRef = useRef(true);
+  const getSnapshot = useCallback(() => manager.getSnapshot(), [manager]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot);
 
-  const syncAfterUnlock = useCallback(() => {
-    void manager.processPendingSenderKeyDistributions().catch(() => {});
-    void manager.retryPendingRotations().catch(() => {});
-  }, [manager]);
-
-  const boot = useCallback(async () => {
+  useEffect(() => {
     if (options?.skipAutoInit) {
       return;
     }
-    if (inflightBootRef.current) {
-      return inflightBootRef.current;
-    }
-
-    const run = (async () => {
-      if (mountedRef.current) {
-        setSetupError(null);
-      }
-      try {
-        const vaultResp = await client.getKeyVault({});
-        if (vaultResp.identityBinding?.signingKeyId) {
-          manager.setLocalSigningKeyId(vaultResp.identityBinding.signingKeyId);
-        }
-        if (mountedRef.current) {
-          setVault(vaultResp);
-        }
-
-        if (!vaultResp.exists) {
-          if (mountedRef.current) {
-            setStatus("needs_setup");
-          }
-          let kit: RecoveryKitBundle;
-          try {
-            kit = await manager.initializeNewVault();
-          } catch (initErr) {
-            if (
-              initErr instanceof ConnectError &&
-              initErr.code === Code.FailedPrecondition
-            ) {
-              const refreshed = await client.getKeyVault({});
-              if (refreshed.identityBinding?.signingKeyId) {
-                manager.setLocalSigningKeyId(
-                  refreshed.identityBinding.signingKeyId,
-                );
-              }
-              if (mountedRef.current) {
-                setVault(refreshed);
-                setSetupKit(null);
-                setSetupError(null);
-                setStatus("locked");
-              }
-              return;
-            }
-            throw initErr;
-          }
-          if (mountedRef.current) {
-            setSetupKit(kit);
-          }
-          const refreshed = await client.getKeyVault({});
-          if (mountedRef.current) {
-            setVault(refreshed);
-          }
-          return;
-        }
-
-        if (manager.isUnlocked()) {
-          if (!manager.isSetupKitConfirmed()) {
-            if (mountedRef.current) {
-              setStatus("needs_setup");
-            }
-            const kit = await manager.completePendingSetup();
-            if (mountedRef.current) {
-              setSetupKit(kit);
-            }
-            return;
-          }
-          if (mountedRef.current) {
-            setStatus("unlocked");
-          }
-          syncAfterUnlock();
-          return;
-        }
-
-        const unlockedFromCache = await manager.tryUnlockFromCache(
-          vaultResp.identityBinding,
-        );
-        if (mountedRef.current) {
-          if (unlockedFromCache) {
-            setStatus("unlocked");
-            syncAfterUnlock();
-          } else {
-            setStatus("locked");
-          }
-        }
-      } catch (err) {
-        if (mountedRef.current) {
-          setSetupError(
-            err instanceof Error
-              ? err.message
-              : "Could not initialize encryption keys.",
-          );
-          setStatus((prev) => (prev === "checking" ? "locked" : prev));
-        }
-      }
-    })().finally(() => {
-      inflightBootRef.current = null;
-    });
-
-    inflightBootRef.current = run;
-    return run;
-  }, [client, manager, options?.skipAutoInit, syncAfterUnlock]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    if (retryCount >= 0) {
-      void boot();
-    }
-    return () => {
-      mountedRef.current = false;
-    };
-  }, [boot, retryCount]);
-
-  useEffect(() => {
-    return manager.subscribe(() => {
-      setVersion((v) => v + 1);
-      setDecryptErrorCount(manager.getDecryptErrorCount());
-    });
-  }, [manager]);
+    void manager.boot();
+  }, [manager, options?.skipAutoInit]);
 
   const confirmRecoveryKit = useCallback(() => {
     manager.confirmSetupKit();
-    setSetupKit(null);
-    setStatus("unlocked");
-    syncAfterUnlock();
-  }, [manager, syncAfterUnlock]);
+  }, [manager]);
 
   const retrySetup = useCallback(() => {
-    setRetryCount((n) => n + 1);
-  }, []);
+    void manager.retrySetup();
+  }, [manager]);
 
   const unlockWithPrf = useCallback(async () => {
-    const activeVault = vault ?? (await client.getKeyVault({}));
-    setVault(activeVault);
+    const activeVault = manager.getVault() ?? (await client.getKeyVault({}));
+    manager.setVault(activeVault);
     if (
       !activeVault.exists ||
       activeVault.prfWrappedMasterKey.byteLength === 0 ||
@@ -274,9 +153,8 @@ export function E2EEProvider({
       },
       prfResult.prfOutput,
     );
-    setStatus("unlocked");
-    syncAfterUnlock();
-  }, [auth, client, manager, syncAfterUnlock, vault, webauthn]);
+    manager.syncAfterUnlock();
+  }, [auth, client, manager, webauthn]);
 
   const enablePrfUnlock = useCallback(async (): Promise<boolean> => {
     const salt = (options?.rng ?? defaultRng)(32);
@@ -290,41 +168,37 @@ export function E2EEProvider({
       salt,
     );
     const refreshed = await client.getKeyVault({});
-    setVault(refreshed);
+    manager.setVault(refreshed);
     return true;
   }, [auth, client, manager, options?.rng, webauthn]);
 
   const startPairingSession = useCallback(async () => {
-    setPairingError(null);
     return manager.startPairingSession();
   }, [manager]);
 
   const cancelPairingSession = useCallback(() => {
-    setPairingError(null);
     manager.cancelPairingSession();
   }, [manager]);
 
   const clearPairingError = useCallback(() => {
-    setPairingError(null);
-  }, []);
+    manager.clearPairingError();
+  }, [manager]);
 
   const claimPairingSession = useCallback(async (): Promise<boolean> => {
-    setPairingError(null);
-    const activeVault = vault ?? (await client.getKeyVault({}));
-    setVault(activeVault);
+    const activeVault = manager.getVault() ?? (await client.getKeyVault({}));
+    manager.setVault(activeVault);
     const unlocked = await manager.claimActivePairingSession(
       activeVault.identityBinding,
     );
     if (unlocked) {
-      setStatus("unlocked");
-      syncAfterUnlock();
+      manager.syncAfterUnlock();
     }
     return unlocked;
-  }, [client, manager, syncAfterUnlock, vault]);
+  }, [client, manager]);
 
   const handlePairingPayloadSubmitted = useCallback(
     async (payload: PairingPayloadSubmitted): Promise<boolean> => {
-      if (status !== "locked") {
+      if (manager.getVaultState().phase !== "locked") {
         return false;
       }
       const active = manager.getActivePairingSession();
@@ -332,42 +206,34 @@ export function E2EEProvider({
         return false;
       }
       try {
-        const activeVault = vault ?? (await client.getKeyVault({}));
-        if (mountedRef.current) {
-          setVault(activeVault);
-        }
+        const activeVault =
+          manager.getVault() ?? (await client.getKeyVault({}));
+        manager.setVault(activeVault);
         const unlocked = await manager.completePairingWithPayload(
           payload.sessionId,
           payload.sealedMkPayload,
           activeVault.identityBinding,
         );
-        if (unlocked && mountedRef.current) {
-          setPairingError(null);
-          setStatus("unlocked");
-          syncAfterUnlock();
+        if (unlocked) {
+          manager.syncAfterUnlock();
         }
         return unlocked;
-      } catch (err) {
-        if (mountedRef.current) {
-          setPairingError(
-            err instanceof Error
-              ? err.message
-              : "Could not complete device pairing.",
-          );
-        }
+      } catch {
         return false;
       }
     },
-    [client, manager, status, syncAfterUnlock, vault],
+    [client, manager],
   );
 
   const unlockFromRecoveryInput = useCallback(
     async (input: string) => {
-      await manager.unlockFromRecoveryInput(input, vault?.identityBinding);
-      setStatus("unlocked");
-      syncAfterUnlock();
+      await manager.unlockFromRecoveryInput(
+        input,
+        manager.getVault()?.identityBinding,
+      );
+      manager.syncAfterUnlock();
     },
-    [manager, syncAfterUnlock, vault?.identityBinding],
+    [manager],
   );
 
   const handleSenderKeyDistribution = useCallback(
@@ -378,12 +244,16 @@ export function E2EEProvider({
 
   const signOut = useCallback(async () => {
     await manager.signOut();
-    setStatus("locked");
   }, [manager]);
 
   const resetLocalFreshnessMarks = useCallback(async () => {
     await manager.resetLocalFreshnessMarks();
   }, [manager]);
+
+  const { vaultState, vault, version, decryptErrorCount } = snapshot;
+  const status: E2EEStatus = vaultState.phase;
+  const pairingState: PairingClientState =
+    vaultState.phase === "locked" ? vaultState.pairing : IDLE_PAIRING_STATE;
 
   const prfAvailableOnVault =
     Boolean(vault?.exists) &&
@@ -392,12 +262,11 @@ export function E2EEProvider({
 
   const value = useMemo<E2EEContextValue>(
     () => ({
+      vaultState,
+      pairingState,
       status,
       manager,
       vault,
-      setupKit,
-      setupError,
-      pairingError,
       version,
       decryptErrorCount,
       prfAvailableOnVault,
@@ -416,12 +285,11 @@ export function E2EEProvider({
       signOut,
     }),
     [
+      vaultState,
+      pairingState,
       status,
       manager,
       vault,
-      setupKit,
-      setupError,
-      pairingError,
       version,
       decryptErrorCount,
       prfAvailableOnVault,

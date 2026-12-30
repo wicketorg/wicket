@@ -1326,9 +1326,10 @@ func TestRotateServerKeyConflictOnConcurrentVaultUpdate(t *testing.T) {
 				return nil, mErr
 			}
 			if txErr := alice.app.Store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-				_, uErr := q.UpsertOwnerKeyVault(ctx, sqlcgen.UpsertOwnerKeyVaultParams{
-					IdentityBindingProto: blob,
-					UpdatedAt:            now.UnixMilli() + 1,
+				_, uErr := q.UpdateOwnerKeyVaultBindingIfMatches(ctx, sqlcgen.UpdateOwnerKeyVaultBindingIfMatchesParams{
+					IdentityBindingProto:   blob,
+					UpdatedAt:              now.UnixMilli() + 1,
+					IdentityBindingProto_2: existing,
 				})
 				return uErr
 			}); txErr != nil {
@@ -1507,9 +1508,14 @@ func TestFetchPeerPreKeyBundleRejectsInvalidBinding(t *testing.T) {
 			t.Fatal(mErr)
 		}
 		if txErr := bob.app.Store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
-			_, uErr := q.UpsertOwnerKeyVault(t.Context(), sqlcgen.UpsertOwnerKeyVaultParams{
-				IdentityBindingProto: blob,
-				UpdatedAt:            now.UnixMilli(),
+			cur, gErr := q.GetOwnerKeyVault(t.Context())
+			if gErr != nil {
+				return gErr
+			}
+			_, uErr := q.UpdateOwnerKeyVaultBindingIfMatches(t.Context(), sqlcgen.UpdateOwnerKeyVaultBindingIfMatchesParams{
+				IdentityBindingProto:   blob,
+				UpdatedAt:              now.UnixMilli(),
+				IdentityBindingProto_2: cur.IdentityBindingProto,
 			})
 			return uErr
 		}); txErr != nil {
@@ -1867,7 +1873,7 @@ func TestPutKeyVaultCASAndPRFBounds(t *testing.T) {
 		_, insErr := q.InsertOwnerOneTimePreKey(t.Context(), sqlcgen.InsertOwnerOneTimePreKeyParams{
 			PrekeyID:     99,
 			PublicBundle: []byte("stale"),
-			OpkSig:       []byte{},
+			OpkSig:       bytes.Repeat([]byte{0xab}, 64),
 			CreatedAt:    now.UnixMilli(),
 		})
 		return insErr
@@ -2125,5 +2131,303 @@ func TestRatchetStatesCascadeDeletePreservesPeerPins(t *testing.T) {
 	pinResp, err := alice.app.E2EE.GetRatchetState(t.Context(), &wicketv1.GetRatchetStateRequest{SessionId: "peer-pin:" + bobIDOnAlice})
 	if err != nil || !pinResp.GetExists() {
 		t.Fatalf("peer-pin row after DeletePeer: exists=%v err=%v, want true/nil", pinResp.GetExists(), err)
+	}
+}
+
+func TestSaveMessageVaultCiphertextCASGuard(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	transport := &handlerTransport{handlers: make(map[string]http.Handler)}
+	alice := newTestNode(t, transport, "https://alice.wicket.test", func() time.Time { return now })
+
+	var convPublicID string
+	var convID int64
+	msgID := uuid.NewV7().String()
+	sysMsgID := uuid.NewV7().String()
+
+	if err := alice.app.Store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		c, cErr := q.InsertConversation(t.Context(), sqlcgen.InsertConversationParams{
+			PublicID:  uuid.NewV7().String(),
+			Kind:      "dm",
+			CreatedAt: now.UnixMilli(),
+			UpdatedAt: now.UnixMilli(),
+		})
+		if cErr != nil {
+			return cErr
+		}
+		convPublicID = c.PublicID
+		convID = c.ID
+		if _, mErr := q.InsertMessage(t.Context(), sqlcgen.InsertMessageParams{
+			PublicID:       msgID,
+			ConversationID: c.ID,
+			Direction:      "incoming",
+			Status:         "received",
+			CreatedAt:      now.UnixMilli(),
+			UpdatedAt:      now.UnixMilli(),
+		}); mErr != nil {
+			return mErr
+		}
+		_, sErr := q.InsertSystemMessage(t.Context(), sqlcgen.InsertSystemMessageParams{
+			PublicID:        sysMsgID,
+			ConversationID:  c.ID,
+			CreatedAt:       now.UnixMilli() + 1,
+			UpdatedAt:       now.UnixMilli() + 1,
+			SystemEventJson: `{"type":"MEMBER_JOINED"}`,
+		})
+		return sErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	firstNonce := bytes.Repeat([]byte{0x11}, 12)
+	firstCT := bytes.Repeat([]byte{0x22}, 32)
+	secondNonce := bytes.Repeat([]byte{0x33}, 12)
+	secondCT := bytes.Repeat([]byte{0x44}, 32)
+
+	// First backfill succeeds and persists firstNonce/firstCT.
+	if _, err := alice.app.E2EE.SaveMessageVaultCiphertext(t.Context(), &wicketv1.SaveMessageVaultCiphertextRequest{
+		ConversationId:  convPublicID,
+		MessageId:       msgID,
+		VaultNonce:      firstNonce,
+		VaultCiphertext: firstCT,
+	}); err != nil {
+		t.Fatalf("first SaveMessageVaultCiphertext: %v", err)
+	}
+
+	// Second backfill with different bytes must NOT overwrite (CAS guard).
+	if _, err := alice.app.E2EE.SaveMessageVaultCiphertext(t.Context(), &wicketv1.SaveMessageVaultCiphertextRequest{
+		ConversationId:  convPublicID,
+		MessageId:       msgID,
+		VaultNonce:      secondNonce,
+		VaultCiphertext: secondCT,
+	}); err != nil {
+		t.Fatalf("second SaveMessageVaultCiphertext: %v", err)
+	}
+
+	got, err := alice.app.Store.Reader().GetMessageByConversationAndPublicID(t.Context(), sqlcgen.GetMessageByConversationAndPublicIDParams{
+		ConversationID: convID,
+		PublicID:       msgID,
+	})
+	if err != nil {
+		t.Fatalf("GetMessageByConversationAndPublicID: %v", err)
+	}
+	if !bytes.Equal(got.VaultNonce, firstNonce) || !bytes.Equal(got.VaultCiphertext, firstCT) {
+		t.Fatalf("CAS guard failed: vault ciphertext was overwritten")
+	}
+
+	// System messages must be rejected with FailedPrecondition.
+	if _, err = alice.app.E2EE.SaveMessageVaultCiphertext(t.Context(), &wicketv1.SaveMessageVaultCiphertextRequest{
+		ConversationId:  convPublicID,
+		MessageId:       sysMsgID,
+		VaultNonce:      firstNonce,
+		VaultCiphertext: firstCT,
+	}); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("system message vault backfill code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+}
+
+func TestAckSenderKeyDistributionFirstVsRepeatAndReplayWindow(t *testing.T) {
+	t.Parallel()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		now = now.Add(d)
+	}
+
+	transport := &handlerTransport{handlers: make(map[string]http.Handler)}
+	alice := newTestNode(t, transport, "https://alice.wicket.test", nowFn)
+	bob := newTestNode(t, transport, "https://bob.wicket.test", nowFn)
+	_, bobIDOnAlice := linkPeers(t, alice, bob, nowFn().UnixMilli())
+
+	groupID := uuid.NewV7().String()
+	if err := alice.app.Store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		bobRow, bErr := q.GetPeerByPublicID(t.Context(), bobIDOnAlice)
+		if bErr != nil {
+			return bErr
+		}
+		c, cErr := q.InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
+			PublicID:  groupID,
+			OwnRole:   "owner",
+			CreatedAt: nowFn().UnixMilli(),
+			UpdatedAt: nowFn().UnixMilli(),
+		})
+		if cErr != nil {
+			return cErr
+		}
+		return q.UpsertConversationMemberRole(t.Context(), sqlcgen.UpsertConversationMemberRoleParams{
+			ConversationID: c.ID,
+			PeerID:         bobRow.ID,
+			Role:           "member",
+			CreatedAt:      nowFn().UnixMilli(),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bobKey := activeKey(t, bob.app.Store)
+	coder := peercrypto.NewEnvelopeCoder(peercrypto.WithClock(nowFn))
+
+	// 1. Stale distribution at the replay window boundary (14d - 5m) must be rejected.
+	const replayWindow = store.DefaultAckedSKDistRetention - 5*time.Minute
+	staleEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverSenderKeyDistributionProcedure,
+		peercrypto.DirectionRequest,
+		bobKey.SuiteID,
+		bobKey.KeyID,
+		bobKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverSenderKeyDistributionRequest{
+			GroupId:        groupID,
+			DistributionId: uuid.NewV7().String(),
+			Payload:        makeEncryptedPayload(peercrypto.CipherSuiteSKDist, 1),
+			SentAtUnixMs:   nowFn().Add(-replayWindow).UnixMilli(),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = alice.app.E2EE.DeliverSenderKeyDistribution(t.Context(), staleEnv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("stale DeliverSenderKeyDistribution code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+
+	// 1a. Distribution slightly newer than the replay window (14d - 5m - 1s) must be accepted.
+	nearEdgeEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverSenderKeyDistributionProcedure,
+		peercrypto.DirectionRequest,
+		bobKey.SuiteID,
+		bobKey.KeyID,
+		bobKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverSenderKeyDistributionRequest{
+			GroupId:        groupID,
+			DistributionId: uuid.NewV7().String(),
+			Payload:        makeEncryptedPayload(peercrypto.CipherSuiteSKDist, 1),
+			SentAtUnixMs:   nowFn().Add(-(replayWindow - time.Second)).UnixMilli(),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = alice.app.E2EE.DeliverSenderKeyDistribution(t.Context(), nearEdgeEnv); err != nil {
+		t.Fatalf("near-edge DeliverSenderKeyDistribution: %v", err)
+	}
+
+	// 1b. Far-future sent_at_unix_ms (> 5m ahead) must also be rejected.
+	futureEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverSenderKeyDistributionProcedure,
+		peercrypto.DirectionRequest,
+		bobKey.SuiteID,
+		bobKey.KeyID,
+		bobKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverSenderKeyDistributionRequest{
+			GroupId:        groupID,
+			DistributionId: uuid.NewV7().String(),
+			Payload:        makeEncryptedPayload(peercrypto.CipherSuiteSKDist, 1),
+			SentAtUnixMs:   nowFn().Add(5*time.Minute + time.Millisecond).UnixMilli(),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = alice.app.E2EE.DeliverSenderKeyDistribution(t.Context(), futureEnv); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("future DeliverSenderKeyDistribution code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+
+	// 2. Fresh distribution succeeds; first ack sets acked_at, repeat ack preserves original acked_at.
+	distID := uuid.NewV7().String()
+	freshEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverSenderKeyDistributionProcedure,
+		peercrypto.DirectionRequest,
+		bobKey.SuiteID,
+		bobKey.KeyID,
+		bobKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverSenderKeyDistributionRequest{
+			GroupId:        groupID,
+			DistributionId: distID,
+			Payload:        makeEncryptedPayload(peercrypto.CipherSuiteSKDist, 2),
+			SentAtUnixMs:   nowFn().UnixMilli(),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = alice.app.E2EE.DeliverSenderKeyDistribution(t.Context(), freshEnv); err != nil {
+		t.Fatalf("fresh DeliverSenderKeyDistribution: %v", err)
+	}
+
+	advance(5 * time.Second)
+	firstAckAt := nowFn().UnixMilli()
+	if _, err = alice.app.E2EE.AckSenderKeyDistribution(t.Context(), &wicketv1.AckSenderKeyDistributionRequest{
+		DistributionId: distID,
+	}); err != nil {
+		t.Fatalf("first AckSenderKeyDistribution: %v", err)
+	}
+
+	advance(10 * time.Second)
+	if _, err = alice.app.E2EE.AckSenderKeyDistribution(t.Context(), &wicketv1.AckSenderKeyDistributionRequest{
+		DistributionId: distID,
+	}); err != nil {
+		t.Fatalf("repeat AckSenderKeyDistribution: %v", err)
+	}
+
+	row, err := alice.app.Store.Reader().GetPendingSenderKeyDistribution(t.Context(), distID)
+	if err != nil {
+		t.Fatalf("GetPendingSenderKeyDistribution: %v", err)
+	}
+	if !row.AckedAt.Valid || row.AckedAt.Int64 != firstAckAt {
+		t.Fatalf("acked_at = %+v, want %d (must not be overwritten on repeat ack)", row.AckedAt, firstAckAt)
+	}
+
+	// 3. Backward NTP wall-clock step (now < created_at) must clamp acked_at to created_at instead of failing CHECK.
+	skewDistID := uuid.NewV7().String()
+	skewCreatedAt := nowFn().UnixMilli()
+	skewEnv, err := coder.SignMessage(
+		wicketv1connect.PeerServiceDeliverSenderKeyDistributionProcedure,
+		peercrypto.DirectionRequest,
+		bobKey.SuiteID,
+		bobKey.KeyID,
+		bobKey.PrivateKey,
+		alice.baseURL,
+		nil,
+		&wicketv1.DeliverSenderKeyDistributionRequest{
+			GroupId:        groupID,
+			DistributionId: skewDistID,
+			Payload:        makeEncryptedPayload(peercrypto.CipherSuiteSKDist, 3),
+			SentAtUnixMs:   skewCreatedAt,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = alice.app.E2EE.DeliverSenderKeyDistribution(t.Context(), skewEnv); err != nil {
+		t.Fatalf("skew DeliverSenderKeyDistribution: %v", err)
+	}
+	advance(-30 * time.Second)
+	if _, err = alice.app.E2EE.AckSenderKeyDistribution(t.Context(), &wicketv1.AckSenderKeyDistributionRequest{
+		DistributionId: skewDistID,
+	}); err != nil {
+		t.Fatalf("backward clock AckSenderKeyDistribution: %v", err)
+	}
+	skewRow, err := alice.app.Store.Reader().GetPendingSenderKeyDistribution(t.Context(), skewDistID)
+	if err != nil {
+		t.Fatalf("GetPendingSenderKeyDistribution(skew): %v", err)
+	}
+	if !skewRow.AckedAt.Valid || skewRow.AckedAt.Int64 != skewCreatedAt {
+		t.Fatalf("clamped acked_at = %+v, want %d", skewRow.AckedAt, skewCreatedAt)
 	}
 }

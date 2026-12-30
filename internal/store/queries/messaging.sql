@@ -1,6 +1,12 @@
 -- name: InsertConversation :one
-INSERT INTO conversations (public_id, kind, created_at, updated_at)
-VALUES (?, ?, ?, ?)
+INSERT INTO conversations (public_id, kind, own_role, created_at, updated_at)
+VALUES (
+    sqlc.arg(public_id),
+    sqlc.arg(kind),
+    CASE WHEN sqlc.arg(kind) = 'group' THEN 'member' ELSE '' END,
+    sqlc.arg(created_at),
+    sqlc.arg(updated_at)
+)
 RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name;
 
 -- name: InsertConversationMember :exec
@@ -139,8 +145,8 @@ WHERE id = ?;
 
 -- name: MarkConversationLeft :exec
 UPDATE conversations
-SET left_at = ?, updated_at = ?
-WHERE id = ?;
+SET left_at = ?, own_role = '', updated_at = ?
+WHERE id = ? AND kind = 'group';
 
 -- name: DeleteConversationByID :execrows
 DELETE FROM conversations
@@ -332,8 +338,8 @@ LIMIT 1;
 
 -- name: UpdateMessageStatus :one
 UPDATE messages
-SET status = ?, error_message = ?, updated_at = ?
-WHERE id = ?
+SET status = sqlc.arg(status), error_message = sqlc.arg(error_message), updated_at = sqlc.arg(updated_at)
+WHERE id = sqlc.arg(id) AND status = sqlc.arg(from_status)
 RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
 
 -- name: UpdatePendingMessageStatus :one

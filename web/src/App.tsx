@@ -251,8 +251,10 @@ function AuthenticatedAppInner({
     }
   }, [e2ee]);
 
+  const { vaultState } = e2ee;
+
   const eventStreamStatus = useEventStream({
-    enabled: true,
+    enabled: vaultState.phase === "locked" || vaultState.phase === "unlocked",
     onUnauthenticated,
     onSenderKeyDistribution,
     onPairingPayloadSubmitted,
@@ -262,7 +264,55 @@ function AuthenticatedAppInner({
     ...eventStreamOptions,
   });
 
-  if (e2ee.status === "needs_setup") {
+  if (vaultState.phase === "needs_setup") {
+    let setupContent: ReactNode;
+    switch (vaultState.substate) {
+      case "awaiting_kit_confirm":
+        setupContent = (
+          <RecoveryKitView
+            recoveryText={vaultState.kit.recoveryText}
+            recoveryUri={vaultState.kit.recoveryUri}
+            requireConfirmation
+            onContinue={e2ee.confirmRecoveryKit}
+          />
+        );
+        break;
+      case "error":
+        setupContent = (
+          <div role="alert" className="space-y-3 text-sm">
+            <p className="text-red-700 dark:text-red-400">
+              {vaultState.error.message}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={e2ee.retrySetup}
+                disabled={signingOut}
+                className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text disabled:opacity-60"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSetupSignOut()}
+                disabled={signingOut}
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised disabled:opacity-60"
+              >
+                {signingOut ? "Signing out…" : "Sign out"}
+              </button>
+            </div>
+          </div>
+        );
+        break;
+      case "generating":
+        setupContent = (
+          <p role="status" className="text-sm text-wk-muted">
+            Generating encryption keys…
+          </p>
+        );
+        break;
+    }
+
     return (
       <div className="flex min-h-dvh items-center justify-center bg-wk-side px-4 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))]">
         <main className="w-full max-w-lg rounded-2xl border border-wk-line bg-wk-bg p-6 shadow-sm sm:p-8">
@@ -275,42 +325,7 @@ function AuthenticatedAppInner({
               wicket
             </span>
           </div>
-          {e2ee.setupKit ? (
-            <RecoveryKitView
-              recoveryText={e2ee.setupKit.recoveryText}
-              recoveryUri={e2ee.setupKit.recoveryUri}
-              requireConfirmation
-              onContinue={e2ee.confirmRecoveryKit}
-            />
-          ) : e2ee.setupError ? (
-            <div role="alert" className="space-y-3 text-sm">
-              <p className="text-red-700 dark:text-red-400">
-                {e2ee.setupError}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={e2ee.retrySetup}
-                  disabled={signingOut}
-                  className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-sm font-semibold text-wk-own-text disabled:opacity-60"
-                >
-                  Try again
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSetupSignOut()}
-                  disabled={signingOut}
-                  className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised disabled:opacity-60"
-                >
-                  {signingOut ? "Signing out…" : "Sign out"}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <p role="status" className="text-sm text-wk-muted">
-              Generating encryption keys…
-            </p>
-          )}
+          {setupContent}
         </main>
       </div>
     );

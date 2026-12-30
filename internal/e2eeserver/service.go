@@ -43,6 +43,8 @@ const (
 	defaultLowPreKeyThreshold      = 10
 	defaultLowPreKeyLogInterval    = 5 * time.Minute
 	defaultOPKFetchCooldown        = 24 * time.Hour
+	defaultSKDistReplayWindow      = store.DefaultAckedSKDistRetention - maxSKDistFutureSkew
+	maxSKDistFutureSkew            = 5 * time.Minute
 	maxOPKCooldownEntries          = 4096
 	prfWrappedMasterKeySize        = aeadNonceSize + e2ee.MasterKeySize + aeadTagSize
 	prfSaltSize                    = e2ee.MasterKeySize
@@ -73,6 +75,25 @@ type Config struct {
 	Logger             *slog.Logger
 }
 
+type stepUpVerification uint8
+
+const (
+	stepUpNotRequired stepUpVerification = iota
+	stepUpVerified
+)
+
+type opkQuotaPhase uint8
+
+const (
+	opkQuotaClaimed opkQuotaPhase = iota
+	opkQuotaCooldown
+)
+
+type opkQuotaEntry struct {
+	phase opkQuotaPhase
+	at    time.Time
+}
+
 // Service implements E2EE key-vault, pre-key bundle, CAS ratchet-state,
 // message vault, sender-key distribution, and encrypted contact-name RPCs.
 type Service struct {
@@ -85,11 +106,12 @@ type Service struct {
 	isOwnAudience      peertransport.AudienceMatcher
 	requireStepUp      func(ctx context.Context) error
 	lowPreKeyThreshold int
+	skDistReplayWindow time.Duration
 	now                func() time.Time
 	logger             *slog.Logger
 
 	opkMu            sync.Mutex
-	opkLastFetch     map[int64]time.Time
+	opkQuota         map[int64]opkQuotaEntry
 	lastLowPreKeyLog time.Time
 
 	pairingMu       sync.Mutex
@@ -146,9 +168,10 @@ func NewService(cfg Config) (*Service, error) {
 		isOwnAudience:      cfg.IsOwnAudience,
 		requireStepUp:      cfg.RequireStepUp,
 		lowPreKeyThreshold: threshold,
+		skDistReplayWindow: defaultSKDistReplayWindow,
 		now:                nowFn,
 		logger:             logger,
-		opkLastFetch:       make(map[int64]time.Time),
+		opkQuota:           make(map[int64]opkQuotaEntry),
 		pairingSessions:    make(map[string]*pairingSession),
 	}
 	if s.controlOutbox != nil {
@@ -221,17 +244,20 @@ func (s *Service) PutKeyVault(
 	if len(req.GetIdentityEd25519Pub()) != ed25519PubSize {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "identity_ed25519_pub must be %d bytes", ed25519PubSize)
 	}
-	if err := validatePRFVaultFields(req.GetPrfWrappedMasterKey(), req.GetPrfSalt(), req.GetPrfCredentialId()); err != nil {
+	prfWrapped := nilIfEmpty(req.GetPrfWrappedMasterKey())
+	prfSalt := nilIfEmpty(req.GetPrfSalt())
+	prfCredID := nilIfEmpty(req.GetPrfCredentialId())
+	if err := validatePRFVaultFields(prfWrapped, prfSalt, prfCredID); err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error())
 	}
 
-	stepUpChecked := false
+	stepUpState := stepUpNotRequired
 	if existingPre, preErr := s.store.Reader().GetOwnerKeyVault(ctx); preErr == nil {
-		if prfFieldsChanged(existingPre, req) {
+		if prfFieldsChanged(existingPre, prfWrapped, prfSalt, prfCredID) {
 			if stepErr := s.checkStepUp(ctx); stepErr != nil {
 				return nil, stepErr
 			}
-			stepUpChecked = true
+			stepUpState = stepUpVerified
 		}
 	} else if !errors.Is(preErr, sql.ErrNoRows) {
 		return nil, connect.Errorf(connect.CodeInternal, "load existing owner key vault: %v", preErr).WithCause(preErr)
@@ -278,9 +304,9 @@ func (s *Service) PutKeyVault(
 			}
 			inserted, insErr := q.InsertOwnerKeyVaultIfAbsent(ctx, sqlcgen.InsertOwnerKeyVaultIfAbsentParams{
 				IdentityBindingProto: bindingProto,
-				PrfWrappedMasterKey:  req.GetPrfWrappedMasterKey(),
-				PrfSalt:              req.GetPrfSalt(),
-				PrfCredentialID:      req.GetPrfCredentialId(),
+				PrfWrappedMasterKey:  prfWrapped,
+				PrfSalt:              prfSalt,
+				PrfCredentialID:      prfCredID,
 				UpdatedAt:            nowMs,
 			})
 			if insErr != nil {
@@ -299,9 +325,10 @@ func (s *Service) PutKeyVault(
 				return fmt.Errorf("unmarshal existing owner E2EE binding: %w", uErr)
 			}
 			if !sameOwnerIdentity(&existingBinding, binding) {
+				s.logWarn("owner_key_vault_identity_mismatch_rejected")
 				return connect.NewError(connect.CodeFailedPrecondition, "owner key vault already exists with different identity keys")
 			}
-			if prfFieldsChanged(existing, req) && !stepUpChecked {
+			if prfFieldsChanged(existing, prfWrapped, prfSalt, prfCredID) && stepUpState != stepUpVerified {
 				if stepErr := s.checkStepUp(ctx); stepErr != nil {
 					return stepErr
 				}
@@ -314,12 +341,17 @@ func (s *Service) PutKeyVault(
 			}
 			var updErr error
 			saved, updErr = q.UpdateOwnerKeyVaultPRF(ctx, sqlcgen.UpdateOwnerKeyVaultPRFParams{
-				IdentityBindingProto: updBindingProto,
-				PrfWrappedMasterKey:  req.GetPrfWrappedMasterKey(),
-				PrfSalt:              req.GetPrfSalt(),
-				PrfCredentialID:      req.GetPrfCredentialId(),
-				UpdatedAt:            nowMs,
+				IdentityBindingProto:         updBindingProto,
+				PrfWrappedMasterKey:          prfWrapped,
+				PrfSalt:                      prfSalt,
+				PrfCredentialID:              prfCredID,
+				UpdatedAt:                    nowMs,
+				ExpectedIdentityBindingProto: existing.IdentityBindingProto,
 			})
+			if errors.Is(updErr, sql.ErrNoRows) {
+				s.logWarn("owner_key_vault_cas_conflict")
+				return connect.NewError(connect.CodeAborted, "owner key vault changed concurrently; retry")
+			}
 			return updErr
 		}
 	}); txErr != nil {
@@ -430,7 +462,12 @@ func (s *Service) UploadPreKeyBundle(
 		if vErr := e2ee.VerifyOneTimePreKey(binding.GetIdentityEd25519Pub(), opk.GetPrekeyId(), opk.GetX25519Pub(), opk.GetMlkem768Pub(), opkSig); vErr != nil {
 			return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid onetime prekey %d opk_sig", opk.GetPrekeyId()).WithCause(vErr)
 		}
-		blob, mErr := proto.Marshal(opk)
+		// Store opk_sig exclusively in the opk_sig column (single source of truth).
+		blob, mErr := proto.Marshal(&wicketv1.OneTimePreKey{
+			PrekeyId:    opk.GetPrekeyId(),
+			X25519Pub:   opk.GetX25519Pub(),
+			Mlkem768Pub: opk.GetMlkem768Pub(),
+		})
 		if mErr != nil {
 			return nil, connect.Errorf(connect.CodeInternal, "marshal onetime prekey: %v", mErr).WithCause(mErr)
 		}
@@ -518,6 +555,14 @@ func (s *Service) FetchPreKeyBundle(
 	now := s.now()
 	nowMs := now.UnixMilli()
 	allowOPK := s.tryClaimOPKQuota(sender.PeerID, now)
+	quotaCommitted := false
+	if allowOPK {
+		defer func() {
+			if !quotaCommitted {
+				s.releaseOPKQuota(sender.PeerID, now)
+			}
+		}()
+	}
 	var vaultRow sqlcgen.OwnerKeyVault
 	var signedRow sqlcgen.OwnerPrekey
 	var opkRow sqlcgen.OwnerPrekey
@@ -563,16 +608,14 @@ func (s *Service) FetchPreKeyBundle(
 		return loadErr
 	})
 	if txErr != nil {
-		if allowOPK {
-			s.releaseOPKQuota(sender.PeerID, now)
-		}
 		if _, ok := errors.AsType[*connect.Error](txErr); ok {
 			return nil, txErr
 		}
 		return nil, connect.Errorf(connect.CodeInternal, "fetch prekey bundle: %v", txErr).WithCause(txErr)
 	}
-	if allowOPK && !hasOPK {
-		s.releaseOPKQuota(sender.PeerID, now)
+	if allowOPK && hasOPK {
+		s.commitOPKQuota(sender.PeerID, now)
+		quotaCommitted = true
 	}
 
 	if remaining < int64(s.lowPreKeyThreshold) && s.shouldLogLowPreKey(now) {
@@ -605,11 +648,7 @@ func (s *Service) FetchPreKeyBundle(
 		bundle.OnetimePrekeyId = opk.GetPrekeyId()
 		bundle.OnetimePrekeyX25519Pub = opk.GetX25519Pub()
 		bundle.OnetimePrekeyMlkem768Pub = opk.GetMlkem768Pub()
-		if len(opkRow.OpkSig) > 0 {
-			bundle.OnetimePrekeySig = opkRow.OpkSig
-		} else if len(opk.GetOpkSig()) > 0 {
-			bundle.OnetimePrekeySig = opk.GetOpkSig()
-		}
+		bundle.OnetimePrekeySig = opkRow.OpkSig
 	}
 
 	reqHash, err := peercrypto.RequestHash(env, wicketv1connect.PeerServiceFetchPreKeyBundleProcedure)
@@ -912,6 +951,7 @@ func (s *Service) SaveMessageVaultCiphertext(
 
 	nowMs := s.now().UnixMilli()
 	var updated int64
+	var alreadyVaulted bool
 	if txErr := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		conv, convErr := q.GetConversationByPublicID(ctx, convPublicID)
 		if convErr != nil {
@@ -928,15 +968,42 @@ func (s *Service) SaveMessageVaultCiphertext(
 			ConversationID:  conv.ID,
 			PublicID:        msgID,
 		})
-		return updErr
+		if updErr != nil {
+			return updErr
+		}
+		if updated == 0 {
+			existing, getErr := q.GetMessageByConversationAndPublicID(ctx, sqlcgen.GetMessageByConversationAndPublicIDParams{
+				ConversationID: conv.ID,
+				PublicID:       msgID,
+			})
+			if getErr != nil {
+				if errors.Is(getErr, sql.ErrNoRows) {
+					return connect.NewError(connect.CodeNotFound, "message not found")
+				}
+				return fmt.Errorf("lookup message for vault backfill: %w", getErr)
+			}
+			if existing.IsSystem != 0 {
+				s.logWarn("message_vault_backfill_rejected",
+					"reason", "system_message",
+					"conversation_id", convPublicID,
+					"message_id", msgID,
+				)
+				return connect.NewError(connect.CodeFailedPrecondition, "system messages cannot store vault ciphertext")
+			}
+			alreadyVaulted = true
+		}
+		return nil
 	}); txErr != nil {
 		if _, ok := errors.AsType[*connect.Error](txErr); ok {
 			return nil, txErr
 		}
 		return nil, connect.Errorf(connect.CodeInternal, "save message vault ciphertext: %v", txErr).WithCause(txErr)
 	}
-	if updated == 0 {
-		return nil, connect.NewError(connect.CodeNotFound, "message not found")
+	if alreadyVaulted {
+		s.logWarn("message_vault_backfill_already_exists",
+			"conversation_id", convPublicID,
+			"message_id", msgID,
+		)
 	}
 	return &wicketv1.SaveMessageVaultCiphertextResponse{}, nil
 }
@@ -1092,6 +1159,16 @@ func (s *Service) DeliverSenderKeyDistribution(
 	}
 
 	nowMs := s.now().UnixMilli()
+	sentAtMs := req.GetSentAtUnixMs()
+	if sentAtMs <= 0 || nowMs-sentAtMs >= s.skDistReplayWindow.Milliseconds() || sentAtMs-nowMs > maxSKDistFutureSkew.Milliseconds() {
+		s.logWarn("sender_key_distribution_stale_rejected",
+			"group_id", groupID,
+			"distribution_id", distributionID,
+			"sent_at_unix_ms", sentAtMs,
+			"now_unix_ms", nowMs,
+		)
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "sender key distribution is outside the replay window")
+	}
 	acceptedAtMs := nowMs
 	var eventID int64
 
@@ -1269,19 +1346,40 @@ func (s *Service) AckSenderKeyDistribution(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "distribution_id is required")
 	}
 	nowMs := s.now().UnixMilli()
-	var updated int64
+	var repeatAckedAt int64
+	var isRepeatAck bool
 	if txErr := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		var updErr error
-		updated, updErr = q.AckPendingSenderKeyDistribution(ctx, sqlcgen.AckPendingSenderKeyDistributionParams{
-			AckedAt:        sql.NullInt64{Int64: nowMs, Valid: true},
+		updated, updErr := q.AckPendingSenderKeyDistribution(ctx, sqlcgen.AckPendingSenderKeyDistributionParams{
+			AckedAt:        nowMs,
 			DistributionID: distID,
 		})
-		return updErr
+		if updErr != nil {
+			return updErr
+		}
+		if updated > 0 {
+			return nil
+		}
+		existing, getErr := q.GetPendingSenderKeyDistribution(ctx, distID)
+		if getErr != nil {
+			if errors.Is(getErr, sql.ErrNoRows) {
+				return connect.NewError(connect.CodeNotFound, "sender key distribution not found")
+			}
+			return fmt.Errorf("lookup pending sender key distribution: %w", getErr)
+		}
+		isRepeatAck = true
+		repeatAckedAt = existing.AckedAt.Int64
+		return nil
 	}); txErr != nil {
+		if _, ok := errors.AsType[*connect.Error](txErr); ok {
+			return nil, txErr
+		}
 		return nil, connect.Errorf(connect.CodeInternal, "ack sender key distribution: %v", txErr).WithCause(txErr)
 	}
-	if updated == 0 {
-		return nil, connect.NewError(connect.CodeNotFound, "sender key distribution not found")
+	if isRepeatAck {
+		s.logWarn("sender_key_distribution_repeat_ack",
+			"distribution_id", distID,
+			"acked_at_unix_ms", repeatAckedAt,
+		)
 	}
 	return &wicketv1.AckSenderKeyDistributionResponse{}, nil
 }
@@ -1443,10 +1541,17 @@ func (s *Service) checkStepUp(ctx context.Context) error {
 	return s.requireStepUp(ctx)
 }
 
-func prfFieldsChanged(existing sqlcgen.OwnerKeyVault, req *wicketv1.PutKeyVaultRequest) bool {
-	return !bytes.Equal(existing.PrfWrappedMasterKey, req.GetPrfWrappedMasterKey()) ||
-		!bytes.Equal(existing.PrfSalt, req.GetPrfSalt()) ||
-		!bytes.Equal(existing.PrfCredentialID, req.GetPrfCredentialId())
+func nilIfEmpty(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+func prfFieldsChanged(existing sqlcgen.OwnerKeyVault, wrapped, salt, credID []byte) bool {
+	return !bytes.Equal(existing.PrfWrappedMasterKey, wrapped) ||
+		!bytes.Equal(existing.PrfSalt, salt) ||
+		!bytes.Equal(existing.PrfCredentialID, credID)
 }
 
 func sameOwnerIdentity(a, b *wicketv1.OwnerE2EEBinding) bool {
@@ -1459,38 +1564,57 @@ func (s *Service) tryClaimOPKQuota(peerID int64, now time.Time) bool {
 	s.opkMu.Lock()
 	defer s.opkMu.Unlock()
 
-	if last, ok := s.opkLastFetch[peerID]; ok && now.Sub(last) < defaultOPKFetchCooldown {
-		return false
-	}
-	for id, ts := range s.opkLastFetch {
-		if now.Sub(ts) >= defaultOPKFetchCooldown {
-			delete(s.opkLastFetch, id)
+	if entry, ok := s.opkQuota[peerID]; ok {
+		if entry.phase == opkQuotaClaimed || now.Sub(entry.at) < defaultOPKFetchCooldown {
+			return false
 		}
 	}
-	if _, exists := s.opkLastFetch[peerID]; !exists && len(s.opkLastFetch) >= maxOPKCooldownEntries {
+	for id, entry := range s.opkQuota {
+		if entry.phase == opkQuotaCooldown && now.Sub(entry.at) >= defaultOPKFetchCooldown {
+			delete(s.opkQuota, id)
+		}
+	}
+	if _, exists := s.opkQuota[peerID]; !exists && len(s.opkQuota) >= maxOPKCooldownEntries {
 		var oldestID int64
 		var oldestTS time.Time
 		first := true
-		for id, ts := range s.opkLastFetch {
-			if first || ts.Before(oldestTS) {
+		for id, entry := range s.opkQuota {
+			if entry.phase == opkQuotaClaimed {
+				continue
+			}
+			if first || entry.at.Before(oldestTS) {
 				oldestID = id
-				oldestTS = ts
+				oldestTS = entry.at
 				first = false
 			}
 		}
 		if !first {
-			delete(s.opkLastFetch, oldestID)
+			delete(s.opkQuota, oldestID)
 		}
 	}
-	s.opkLastFetch[peerID] = now
+	s.opkQuota[peerID] = opkQuotaEntry{
+		phase: opkQuotaClaimed,
+		at:    now,
+	}
 	return true
+}
+
+func (s *Service) commitOPKQuota(peerID int64, claimedAt time.Time) {
+	s.opkMu.Lock()
+	defer s.opkMu.Unlock()
+	if entry, ok := s.opkQuota[peerID]; ok && entry.phase == opkQuotaClaimed && entry.at.Equal(claimedAt) {
+		s.opkQuota[peerID] = opkQuotaEntry{
+			phase: opkQuotaCooldown,
+			at:    claimedAt,
+		}
+	}
 }
 
 func (s *Service) releaseOPKQuota(peerID int64, claimedAt time.Time) {
 	s.opkMu.Lock()
 	defer s.opkMu.Unlock()
-	if last, ok := s.opkLastFetch[peerID]; ok && last.Equal(claimedAt) {
-		delete(s.opkLastFetch, peerID)
+	if entry, ok := s.opkQuota[peerID]; ok && entry.phase == opkQuotaClaimed && entry.at.Equal(claimedAt) {
+		delete(s.opkQuota, peerID)
 	}
 }
 

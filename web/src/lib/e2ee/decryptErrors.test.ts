@@ -41,6 +41,15 @@ describe("isPermanentDecryptError", () => {
     expect(isPermanentDecryptError(null)).toBe(false);
   });
 
+  it("classifies any ProtoError:-prefixed WASM error as permanent and ignores unprefixed errors", () => {
+    expect(isPermanentDecryptError("ProtoError:InvalidState")).toBe(true);
+    expect(isPermanentDecryptError(new Error("ProtoError:InvalidState"))).toBe(
+      true,
+    );
+    expect(isPermanentDecryptError("InvalidState")).toBe(false);
+    expect(isPermanentDecryptError(new Error("InvalidState"))).toBe(false);
+  });
+
   it("matches actual errors thrown by the WASM and crypto wrappers", async () => {
     const rng = makeSeededRng(5101);
     const clock = makeCountingClock().now;

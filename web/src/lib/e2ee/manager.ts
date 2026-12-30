@@ -3,6 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import {
   type Contact,
   type Conversation,
+  type GetKeyVaultResponse,
   type GroupInvite,
   type Message,
   MessageDirection,
@@ -140,6 +141,37 @@ const GROUP_SENDER_PEER_PREFIX = "group-sk-peer:";
 const PENDING_DIST_CACHE_PREFIX = "sk-dist-cache:";
 const DELIVER_MESSAGE_PROCEDURE = "/wicket.v1.PeerService/DeliverMessage";
 const MAX_CAS_RETRIES = 8;
+const MAX_COMPLETED_DISTRIBUTIONS = 1024;
+const SELF_REMOVAL_ECHO_TTL_MS = 60_000;
+const PARTIAL_ROTATION_WARNING =
+  "Could not distribute rotated group keys to all members. Retry rotation to finish.";
+const DEFAULT_ROTATION_WARNING =
+  "Could not rotate group keys. Retry to revoke access.";
+
+class PartialGroupRotationError extends Error {
+  constructor(failedCount: number) {
+    super(
+      `Failed to distribute rotated group keys to ${failedCount} member(s).`,
+    );
+    this.name = "PartialGroupRotationError";
+  }
+}
+
+function formatGroupRotationWarning(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return DEFAULT_ROTATION_WARNING;
+  }
+  if (
+    trimmed === PARTIAL_ROTATION_WARNING ||
+    trimmed === DEFAULT_ROTATION_WARNING ||
+    /could not be rotated/i.test(trimmed) ||
+    /could not distribute rotated group keys/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return `Group keys could not be rotated (${trimmed}). Retry to revoke access.`;
+}
 
 function dmSessionId(peerId: string): string {
   return `${DM_SESSION_PREFIX}${peerId}`;
@@ -191,6 +223,7 @@ interface SerializedOneTimePreKey {
   x25519: SerializedRawKeyPair;
   mlkem768: SerializedKemKeyPair;
   consumed?: boolean;
+  uploaded?: boolean;
 }
 
 interface SerializedOwnerPreKeys {
@@ -211,6 +244,8 @@ interface SerializedGroupMetaState {
   /** Maps peerId -> metadata key version distributed to that peer. */
   distributedTo?: Record<string, number>;
   pendingMetaKeyRotation?: boolean;
+  pendingSenderKeyRotation?: boolean;
+  rotationWarning?: string;
 }
 
 interface SerializedSelfSenderKeyRecord {
@@ -253,6 +288,33 @@ interface PeerPinEntry {
 export interface RecoveryKitBundle {
   recoveryText: string;
   recoveryUri: string;
+}
+
+export type PairingClientState =
+  | { phase: "idle" }
+  | { phase: "starting"; seq: number }
+  | { phase: "active"; seq: number; session: PairingSessionInfo }
+  | { phase: "unlocking"; seq: number; session: PairingSessionInfo }
+  | { phase: "expired"; seq: number }
+  | { phase: "error"; seq: number; message: string };
+
+export type VaultState =
+  | { phase: "checking" }
+  | { phase: "needs_setup"; substate: "generating" }
+  | {
+      phase: "needs_setup";
+      substate: "awaiting_kit_confirm";
+      kit: RecoveryKitBundle;
+    }
+  | { phase: "needs_setup"; substate: "error"; error: Error }
+  | { phase: "locked"; pairing: PairingClientState }
+  | { phase: "unlocked" };
+
+export interface E2EESnapshot {
+  vaultState: VaultState;
+  vault: GetKeyVaultResponse | null;
+  decryptErrorCount: number;
+  version: number;
 }
 
 export interface DecryptedMessageResult {
@@ -332,6 +394,14 @@ function messageCacheKey(conversationId: string, messageId: string): string {
   return `${conversationId}:${messageId}`;
 }
 
+const IDLE_PAIRING_STATE: PairingClientState = { phase: "idle" };
+
+function zeroizeIdentity(identity: OwnerIdentity): void {
+  zeroize(identity.x25519.privateKey);
+  zeroize(identity.mlkem768.secretKey);
+  zeroize(identity.ed25519.privateKey);
+}
+
 export class E2EEManager {
   private readonly client: ClientApiClient;
   readonly keyCache: KeyCache;
@@ -345,7 +415,22 @@ export class E2EEManager {
   private localSigningKeyId = "";
   private localBindingProto: Uint8Array | null = null;
   private setupKitConfirmed = true;
-  private inflightInit: Promise<RecoveryKitBundle> | null = null;
+  private authEpoch = 0;
+  private vaultState: VaultState = { phase: "checking" };
+  private vault: GetKeyVaultResponse | null = null;
+  private snapshotVersion = 0;
+  private snapshot: E2EESnapshot = {
+    vaultState: { phase: "checking" },
+    vault: null,
+    decryptErrorCount: 0,
+    version: 0,
+  };
+  private inflightBoot: { epoch: number; promise: Promise<void> } | null = null;
+  private inflightInit: {
+    epoch: number;
+    promise: Promise<RecoveryKitBundle>;
+  } | null = null;
+  private inflightOpkReplenish: Promise<void> | null = null;
   private activePairingSession: {
     sessionId: string;
     ephemeralPriv: Uint8Array;
@@ -402,9 +487,18 @@ export class E2EEManager {
   private readonly contactNicknames = new Map<string, string>();
   private readonly pendingSenderKeyRotation = new Set<string>();
   private readonly pendingMetaKeyRotation = new Set<string>();
+  private readonly groupRotationWarnings = new Map<string, string>();
   private readonly pendingOpkConsumes = new Set<number>();
   private readonly processedMembershipEventIds = new Set<string>();
-  private readonly handledSelfRemovalCounts = new Map<string, number>();
+  private readonly handledSelfRemovals = new Map<string, number[]>();
+  private readonly inflightDistributions = new Map<
+    string,
+    Promise<"applied" | "discarded" | "retry">
+  >();
+  private readonly completedDistributions = new Map<
+    string,
+    "applied" | "discarded"
+  >();
   private readonly localRatchetVersions = new Map<string, bigint>();
   private readonly listeners = new Set<() => void>();
 
@@ -416,6 +510,12 @@ export class E2EEManager {
     this.generateId = options.generateId ?? defaultGenerateId;
     this.yieldFn = options.yieldFn ?? defaultYield;
     this.localSigningKeyId = options.localSigningKeyId ?? "";
+    this.snapshot = {
+      vaultState: this.vaultState,
+      vault: this.vault,
+      decryptErrorCount: this.decryptErrorCount,
+      version: this.snapshotVersion,
+    };
   }
 
   subscribe(listener: () => void): () => void {
@@ -425,7 +525,72 @@ export class E2EEManager {
     };
   }
 
-  private emit(): void {
+  getSnapshot(): E2EESnapshot {
+    return this.snapshot;
+  }
+
+  getVaultState(): VaultState {
+    return this.vaultState;
+  }
+
+  getPairingState(): PairingClientState {
+    return this.vaultState.phase === "locked"
+      ? this.vaultState.pairing
+      : IDLE_PAIRING_STATE;
+  }
+
+  getVault(): GetKeyVaultResponse | null {
+    return this.vault;
+  }
+
+  setVault(vault: GetKeyVaultResponse): void {
+    if (this.vault === vault) {
+      return;
+    }
+    this.vault = vault;
+    this.emit();
+  }
+
+  setInitialStatus(status: VaultState["phase"]): void {
+    if (status === "checking") {
+      this.vaultState = { phase: "checking" };
+    } else if (status === "locked") {
+      this.vaultState = { phase: "locked", pairing: this.getPairingState() };
+    } else if (status === "unlocked") {
+      this.vaultState = { phase: "unlocked" };
+    } else {
+      this.vaultState = { phase: "needs_setup", substate: "generating" };
+    }
+    this.rebuildSnapshot();
+  }
+
+  private rebuildSnapshot(bumpVersion = true): void {
+    if (bumpVersion) {
+      this.snapshotVersion += 1;
+    }
+    this.snapshot = {
+      vaultState: this.vaultState,
+      vault: this.vault,
+      decryptErrorCount: this.decryptErrorCount,
+      version: this.snapshotVersion,
+    };
+  }
+
+  private setVaultState(next: VaultState): void {
+    this.vaultState = next;
+    this.emit();
+  }
+
+  private setPairingState(next: PairingClientState): void {
+    if (this.vaultState.phase !== "locked") {
+      return;
+    }
+    this.vaultState = { phase: "locked", pairing: next };
+    this.emit();
+  }
+
+  private emit(bumpVersion = true): void {
+    this.rebuildSnapshot(bumpVersion);
     for (const listener of this.listeners) {
       listener();
     }
@@ -472,6 +637,9 @@ export class E2EEManager {
         continue;
       }
       this.pendingSenderKeyRotation.add(conv.id);
+      await this.markGroupRotationPending(conv.id, {
+        senderKey: true,
+      }).catch(() => {});
       try {
         await this.rotateGroupKeys(conv.id, { rotateMetaKey: false });
       } catch {
@@ -491,6 +659,150 @@ export class E2EEManager {
 
   confirmSetupKit(): void {
     this.setupKitConfirmed = true;
+    if (this.isUnlocked()) {
+      this.setVaultState({ phase: "unlocked" });
+      this.syncAfterUnlock();
+    } else {
+      this.emit();
+    }
+  }
+
+  syncAfterUnlock(): void {
+    void this.processPendingSenderKeyDistributions().catch(() => {});
+    void this.retryPendingRotations().catch(() => {});
+  }
+
+  async boot(): Promise<void> {
+    const epoch = this.authEpoch;
+    if (this.inflightBoot && this.inflightBoot.epoch === epoch) {
+      return this.inflightBoot.promise;
+    }
+
+    const isCurrentEpoch = () => this.authEpoch === epoch;
+
+    const run = (async () => {
+      try {
+        const vaultResp = await this.client.getKeyVault({});
+        if (!isCurrentEpoch()) {
+          return;
+        }
+        if (vaultResp.identityBinding?.signingKeyId) {
+          this.setLocalSigningKeyId(vaultResp.identityBinding.signingKeyId);
+        }
+        this.vault = vaultResp;
+        this.emit();
+
+        if (!vaultResp.exists) {
+          this.setVaultState({ phase: "needs_setup", substate: "generating" });
+          let kit: RecoveryKitBundle;
+          try {
+            kit = await this.initializeNewVault();
+          } catch (initErr) {
+            if (!isCurrentEpoch()) {
+              return;
+            }
+            if (
+              initErr instanceof ConnectError &&
+              initErr.code === Code.FailedPrecondition
+            ) {
+              const refreshed = await this.client.getKeyVault({});
+              if (!isCurrentEpoch()) {
+                return;
+              }
+              if (refreshed.identityBinding?.signingKeyId) {
+                this.setLocalSigningKeyId(
+                  refreshed.identityBinding.signingKeyId,
+                );
+              }
+              this.vault = refreshed;
+              this.setVaultState({
+                phase: "locked",
+                pairing: { phase: "idle" },
+              });
+              return;
+            }
+            throw initErr;
+          }
+          if (!isCurrentEpoch()) {
+            return;
+          }
+          const refreshed = await this.client.getKeyVault({});
+          if (!isCurrentEpoch()) {
+            return;
+          }
+          this.vault = refreshed;
+          this.setVaultState({
+            phase: "needs_setup",
+            substate: "awaiting_kit_confirm",
+            kit,
+          });
+          return;
+        }
+
+        if (this.isUnlocked()) {
+          if (!this.isSetupKitConfirmed()) {
+            this.setVaultState({
+              phase: "needs_setup",
+              substate: "generating",
+            });
+            const kit = await this.completePendingSetup();
+            if (!isCurrentEpoch()) {
+              return;
+            }
+            this.setVaultState({
+              phase: "needs_setup",
+              substate: "awaiting_kit_confirm",
+              kit,
+            });
+            return;
+          }
+          this.setVaultState({ phase: "unlocked" });
+          this.syncAfterUnlock();
+          return;
+        }
+
+        const unlockedFromCache = await this.tryUnlockFromCache(
+          vaultResp.identityBinding,
+        );
+        if (!isCurrentEpoch()) {
+          return;
+        }
+        if (unlockedFromCache) {
+          this.setVaultState({ phase: "unlocked" });
+          this.syncAfterUnlock();
+        } else {
+          this.setVaultState({ phase: "locked", pairing: { phase: "idle" } });
+        }
+      } catch (err) {
+        if (!isCurrentEpoch()) {
+          return;
+        }
+        const error =
+          err instanceof Error
+            ? err
+            : new Error("Could not initialize encryption keys.");
+        if (this.vaultState.phase === "needs_setup") {
+          this.setVaultState({
+            phase: "needs_setup",
+            substate: "error",
+            error,
+          });
+        } else if (this.vaultState.phase === "checking") {
+          this.setVaultState({ phase: "locked", pairing: { phase: "idle" } });
+        }
+      }
+    })().finally(() => {
+      if (this.inflightBoot?.promise === run) {
+        this.inflightBoot = null;
+      }
+    });
+
+    this.inflightBoot = { epoch, promise: run };
+    return run;
+  }
+
+  retrySetup(): Promise<void> {
+    return this.boot();
   }
 
   getDecryptErrorCount(): number {
@@ -542,7 +854,7 @@ export class E2EEManager {
         messageCacheKey(conversationId, messageId),
       );
     }
-    this.emit();
+    this.emit(false);
   }
 
   private async ensureLocalSigningKeyId(): Promise<string> {
@@ -802,6 +1114,42 @@ export class E2EEManager {
     return { records, protos };
   }
 
+  private async signOneTimePreKeyProtos(
+    records: SerializedOneTimePreKey[],
+    identity: OwnerIdentity,
+  ): Promise<
+    Array<{
+      prekeyId: number;
+      x25519Pub: Uint8Array;
+      mlkem768Pub: Uint8Array;
+      opkSig: Uint8Array;
+    }>
+  > {
+    const protos: Array<{
+      prekeyId: number;
+      x25519Pub: Uint8Array;
+      mlkem768Pub: Uint8Array;
+      opkSig: Uint8Array;
+    }> = [];
+    for (const opk of records) {
+      const xPub = base64Decode(opk.x25519.pub);
+      const kemPub = base64Decode(opk.mlkem768.pub);
+      const opkSig = await signOneTimePreKey(
+        identity.ed25519.privateKey,
+        opk.id,
+        xPub,
+        kemPub,
+      );
+      protos.push({
+        prekeyId: opk.id,
+        x25519Pub: xPub,
+        mlkem768Pub: kemPub,
+        opkSig,
+      });
+    }
+    return protos;
+  }
+
   private async ensureSetupPreKeysUploaded(): Promise<void> {
     const { identity } = this.requireKeys();
     const preKeyState = await this.updateRatchetState<
@@ -843,31 +1191,10 @@ export class E2EEManager {
       return { next: created, result: created };
     });
 
-    const opkProtos: Array<{
-      prekeyId: number;
-      x25519Pub: Uint8Array;
-      mlkem768Pub: Uint8Array;
-      opkSig: Uint8Array;
-    }> = [];
-    for (const opk of preKeyState.oneTimePreKeys) {
-      if (opk.consumed) {
-        continue;
-      }
-      const xPub = base64Decode(opk.x25519.pub);
-      const kemPub = base64Decode(opk.mlkem768.pub);
-      const opkSig = await signOneTimePreKey(
-        identity.ed25519.privateKey,
-        opk.id,
-        xPub,
-        kemPub,
-      );
-      opkProtos.push({
-        prekeyId: opk.id,
-        x25519Pub: xPub,
-        mlkem768Pub: kemPub,
-        opkSig,
-      });
-    }
+    const opkProtos = await this.signOneTimePreKeyProtos(
+      preKeyState.oneTimePreKeys.filter((opk) => !opk.consumed),
+      identity,
+    );
 
     await this.client.uploadPreKeyBundle({
       signedPrekeyX25519Pub: base64Decode(preKeyState.signedPreKey.x25519.pub),
@@ -893,13 +1220,16 @@ export class E2EEManager {
     prfCredentialId?: Uint8Array;
     prfSalt?: Uint8Array;
   }): Promise<RecoveryKitBundle> {
-    if (this.inflightInit) {
-      return this.inflightInit;
+    const epoch = this.authEpoch;
+    if (this.inflightInit && this.inflightInit.epoch === epoch) {
+      return this.inflightInit.promise;
     }
     const run = this.runInitializeNewVault(options).finally(() => {
-      this.inflightInit = null;
+      if (this.inflightInit?.promise === run) {
+        this.inflightInit = null;
+      }
     });
-    this.inflightInit = run;
+    this.inflightInit = { epoch, promise: run };
     return run;
   }
 
@@ -908,6 +1238,7 @@ export class E2EEManager {
     prfCredentialId?: Uint8Array;
     prfSalt?: Uint8Array;
   }): Promise<RecoveryKitBundle> {
+    const epoch = this.authEpoch;
     const masterKey = generateMasterKey(this.rng);
     const identity = await deriveOwnerIdentity(masterKey);
 
@@ -927,6 +1258,12 @@ export class E2EEManager {
       prfCredentialId = options.prfCredentialId.slice();
     }
 
+    if (this.authEpoch !== epoch) {
+      zeroize(masterKey);
+      zeroizeIdentity(identity);
+      throw new Error("Vault initialization was cancelled.");
+    }
+
     const existingCachedKey = await this.keyCache.load();
     let savedEarly = false;
     if (!existingCachedKey) {
@@ -937,6 +1274,23 @@ export class E2EEManager {
     } else {
       zeroize(existingCachedKey);
     }
+
+    const cleanupEarlyKey = async () => {
+      if (savedEarly) {
+        const cached = await this.keyCache.load();
+        if (cached) {
+          try {
+            if (equalBytes(cached, masterKey)) {
+              await this.keyCache.clear();
+            }
+          } finally {
+            zeroize(cached);
+          }
+        }
+      }
+      zeroize(masterKey);
+      zeroizeIdentity(identity);
+    };
 
     let vaultResp: Awaited<ReturnType<ClientApiClient["putKeyVault"]>>;
     try {
@@ -949,29 +1303,13 @@ export class E2EEManager {
         prfCredentialId,
       });
     } catch (err) {
-      if (err instanceof ConnectError && err.code === Code.FailedPrecondition) {
-        if (savedEarly) {
-          const cached = await this.keyCache.load();
-          if (cached) {
-            try {
-              if (equalBytes(cached, masterKey)) {
-                await this.keyCache.clear();
-              }
-            } finally {
-              zeroize(cached);
-            }
-          }
-        }
-        zeroize(masterKey);
-        zeroize(identity.x25519.privateKey);
-        zeroize(identity.mlkem768.secretKey);
-        zeroize(identity.ed25519.privateKey);
-        this.masterKey = null;
-        this.identity = null;
-        this.localBindingProto = null;
-        this.setupKitConfirmed = true;
-      }
+      await cleanupEarlyKey();
       throw err;
+    }
+
+    if (this.authEpoch !== epoch) {
+      await cleanupEarlyKey();
+      throw new Error("Vault initialization was cancelled.");
     }
 
     if (vaultResp.identityBinding) {
@@ -998,11 +1336,17 @@ export class E2EEManager {
     masterKey: Uint8Array,
     expectedBinding?: OwnerE2EEBinding,
   ): Promise<void> {
+    const epoch = this.authEpoch;
     if (masterKey.byteLength !== KEY_BYTES) {
       throw new Error("Invalid master key length.");
     }
     const identity = await deriveOwnerIdentity(masterKey);
+    if (this.authEpoch !== epoch) {
+      zeroizeIdentity(identity);
+      throw new Error("Unlock was cancelled.");
+    }
     if (!bindingMatchesIdentity(expectedBinding, identity)) {
+      zeroizeIdentity(identity);
       throw new Error(
         "This Recovery Kit or pairing code does not match this server.",
       );
@@ -1010,9 +1354,20 @@ export class E2EEManager {
     if (expectedBinding?.signingKeyId) {
       this.localSigningKeyId = expectedBinding.signingKeyId;
     }
-    this.masterKey = masterKey.slice();
+    const mkCopy = masterKey.slice();
+    await this.keyCache.save(mkCopy);
+    if (this.authEpoch !== epoch) {
+      zeroize(mkCopy);
+      zeroizeIdentity(identity);
+      if (!this.isUnlocked()) {
+        await this.keyCache.clear().catch(() => {});
+      }
+      throw new Error("Unlock was cancelled.");
+    }
+    this.masterKey = mkCopy;
     this.identity = identity;
-    await this.keyCache.save(this.masterKey);
+    this.clearActivePairingSessionLocal();
+    this.vaultState = { phase: "unlocked" };
     await this.flushPendingOpkConsumes();
     this.emit();
   }
@@ -1020,15 +1375,26 @@ export class E2EEManager {
   async tryUnlockFromCache(
     expectedBinding?: OwnerE2EEBinding,
   ): Promise<boolean> {
+    const epoch = this.authEpoch;
     const cached = await this.keyCache.load();
     if (!cached) {
       return false;
     }
+    if (this.authEpoch !== epoch) {
+      zeroize(cached);
+      return false;
+    }
     try {
       const identity = await deriveOwnerIdentity(cached);
+      if (this.authEpoch !== epoch) {
+        zeroize(cached);
+        zeroizeIdentity(identity);
+        return false;
+      }
       if (!bindingMatchesIdentity(expectedBinding, identity)) {
         await this.keyCache.clear();
         zeroize(cached);
+        zeroizeIdentity(identity);
         return false;
       }
       if (expectedBinding?.signingKeyId) {
@@ -1036,6 +1402,8 @@ export class E2EEManager {
       }
       this.masterKey = cached;
       this.identity = identity;
+      this.clearActivePairingSessionLocal();
+      this.vaultState = { phase: "unlocked" };
       await this.flushPendingOpkConsumes();
       this.emit();
       return true;
@@ -1092,55 +1460,7 @@ export class E2EEManager {
     }
   }
 
-  async startPairingSession(): Promise<PairingSessionInfo> {
-    this.cancelPairingSession();
-    const seq = ++this.pairingStartSeq;
-    const resp = await this.client.createPairingSession({});
-    if (seq !== this.pairingStartSeq) {
-      if (resp.sessionId) {
-        void this.client
-          .cancelPairingSession({ sessionId: resp.sessionId })
-          .catch(() => {});
-      }
-      throw new Error("Pairing session start was superseded or cancelled.");
-    }
-    if (!resp.sessionId) {
-      throw new Error("Server returned an empty pairing session ID.");
-    }
-    const expiresAtMs = Number(resp.expiresAtUnixMs);
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) {
-      throw new Error("Server returned an invalid pairing expiry.");
-    }
-    const kp = await generatePairingEphemeralKeyPair();
-    try {
-      const uri = await encodePairingV2Uri({
-        sessionId: resp.sessionId,
-        ephemeralPub: kp.publicKey,
-        expiresAtMs,
-      });
-      const sas = await derivePairingSas(resp.sessionId, kp.publicKey);
-      if (seq !== this.pairingStartSeq) {
-        void this.client
-          .cancelPairingSession({ sessionId: resp.sessionId })
-          .catch(() => {});
-        throw new Error("Pairing session start was superseded or cancelled.");
-      }
-      this.activePairingSession = {
-        sessionId: resp.sessionId,
-        ephemeralPriv: kp.privateKey,
-        ephemeralPub: kp.publicKey,
-        expiresAtMs,
-        uri,
-        sas,
-      };
-      return { sessionId: resp.sessionId, uri, sas, expiresAtMs };
-    } catch (err) {
-      zeroize(kp.privateKey);
-      throw err;
-    }
-  }
-
-  cancelPairingSession(): void {
+  private clearActivePairingSessionLocal(): void {
     this.pairingStartSeq += 1;
     if (this.activePairingSession) {
       const sessionId = this.activePairingSession.sessionId;
@@ -1150,7 +1470,121 @@ export class E2EEManager {
     }
   }
 
+  async startPairingSession(): Promise<PairingSessionInfo> {
+    this.cancelPairingSession();
+    const seq = ++this.pairingStartSeq;
+    const epoch = this.authEpoch;
+    this.setPairingState({ phase: "starting", seq });
+    try {
+      const resp = await this.client.createPairingSession({});
+      if (seq !== this.pairingStartSeq || epoch !== this.authEpoch) {
+        if (resp.sessionId) {
+          void this.client
+            .cancelPairingSession({ sessionId: resp.sessionId })
+            .catch(() => {});
+        }
+        throw new Error("Pairing session start was superseded or cancelled.");
+      }
+      if (!resp.sessionId) {
+        throw new Error("Server returned an empty pairing session ID.");
+      }
+      const expiresAtMs = Number(resp.expiresAtUnixMs);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= 0) {
+        throw new Error("Server returned an invalid pairing expiry.");
+      }
+      const kp = await generatePairingEphemeralKeyPair();
+      try {
+        const uri = await encodePairingV2Uri({
+          sessionId: resp.sessionId,
+          ephemeralPub: kp.publicKey,
+          expiresAtMs,
+        });
+        const sas = await derivePairingSas(resp.sessionId, kp.publicKey);
+        if (seq !== this.pairingStartSeq || epoch !== this.authEpoch) {
+          void this.client
+            .cancelPairingSession({ sessionId: resp.sessionId })
+            .catch(() => {});
+          throw new Error("Pairing session start was superseded or cancelled.");
+        }
+        const session: PairingSessionInfo = {
+          sessionId: resp.sessionId,
+          uri,
+          sas,
+          expiresAtMs,
+        };
+        this.activePairingSession = {
+          ...session,
+          ephemeralPriv: kp.privateKey,
+          ephemeralPub: kp.publicKey,
+        };
+        this.setPairingState({ phase: "active", seq, session });
+        return session;
+      } catch (err) {
+        zeroize(kp.privateKey);
+        throw err;
+      }
+    } catch (err) {
+      if (seq === this.pairingStartSeq && epoch === this.authEpoch) {
+        this.setPairingState({
+          phase: "error",
+          seq,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not start pairing session.",
+        });
+      }
+      throw err;
+    }
+  }
+
+  cancelPairingSession(reason: "cancelled" | "expired" = "cancelled"): void {
+    const seq = ++this.pairingStartSeq;
+    if (this.activePairingSession) {
+      const sessionId = this.activePairingSession.sessionId;
+      zeroize(this.activePairingSession.ephemeralPriv);
+      this.activePairingSession = null;
+      void this.client.cancelPairingSession({ sessionId }).catch(() => {});
+    }
+    if (reason === "expired") {
+      this.setPairingState({ phase: "expired", seq });
+    } else if (this.getPairingState().phase !== "idle") {
+      this.setPairingState({ phase: "idle" });
+    }
+  }
+
+  expirePairingSessionIfNeeded(): boolean {
+    const active = this.activePairingSession;
+    if (!active) {
+      return false;
+    }
+    if (this.clock() >= active.expiresAtMs) {
+      this.cancelPairingSession("expired");
+      return true;
+    }
+    return false;
+  }
+
+  clearPairingError(): void {
+    if (this.getPairingState().phase !== "error") {
+      return;
+    }
+    const active = this.getActivePairingSession();
+    if (active) {
+      this.setPairingState({
+        phase: "active",
+        seq: this.pairingStartSeq,
+        session: active,
+      });
+    } else {
+      this.setPairingState({ phase: "idle" });
+    }
+  }
+
   getActivePairingSession(): PairingSessionInfo | null {
+    if (this.expirePairingSessionIfNeeded()) {
+      return null;
+    }
     const active = this.activePairingSession;
     if (!active) {
       return null;
@@ -1163,40 +1597,103 @@ export class E2EEManager {
     };
   }
 
+  private async unsealAndUnlockActivePairing(
+    active: NonNullable<E2EEManager["activePairingSession"]>,
+    seq: number,
+    epoch: number,
+    sealedMkPayload: Uint8Array,
+    expectedBinding?: OwnerE2EEBinding,
+  ): Promise<boolean> {
+    if (this.clock() >= active.expiresAtMs) {
+      this.cancelPairingSession("expired");
+      throw new Error(
+        "This pairing code has expired. Generate a new code to try again.",
+      );
+    }
+    const masterKey = await unsealPairingMasterKey(
+      active.ephemeralPriv,
+      active.ephemeralPub,
+      active.sessionId,
+      sealedMkPayload,
+    );
+    try {
+      if (seq !== this.pairingStartSeq || epoch !== this.authEpoch) {
+        return false;
+      }
+      await this.unlockWithMasterKey(masterKey, expectedBinding);
+    } finally {
+      zeroize(masterKey);
+    }
+    return true;
+  }
+
   async completePairingWithPayload(
     sessionId: string,
     sealedMkPayload: Uint8Array,
     expectedBinding?: OwnerE2EEBinding,
   ): Promise<boolean> {
-    const active = this.activePairingSession;
+    let active = this.activePairingSession;
     if (!active || active.sessionId !== sessionId) {
       return false;
     }
-    if (this.inflightPairingUnlock) {
-      return this.inflightPairingUnlock;
-    }
-    const run = (async () => {
-      if (this.clock() >= active.expiresAtMs) {
-        this.cancelPairingSession();
-        throw new Error(
-          "This pairing code has expired. Generate a new code to try again.",
-        );
-      }
-      const masterKey = await unsealPairingMasterKey(
-        active.ephemeralPriv,
-        active.ephemeralPub,
-        active.sessionId,
-        sealedMkPayload,
-      );
+    while (this.inflightPairingUnlock) {
       try {
-        await this.unlockWithMasterKey(masterKey, expectedBinding);
-      } finally {
-        zeroize(masterKey);
+        const unlocked = await this.inflightPairingUnlock;
+        if (unlocked) {
+          return true;
+        }
+      } catch {
+        // Re-check session state below and proceed with sealedMkPayload if still active.
       }
-      this.cancelPairingSession();
-      return true;
+      if (this.isUnlocked()) {
+        return true;
+      }
+      active = this.activePairingSession;
+      if (!active || active.sessionId !== sessionId) {
+        return false;
+      }
+    }
+    if (this.clock() >= active.expiresAtMs) {
+      this.cancelPairingSession("expired");
+      throw new Error(
+        "This pairing code has expired. Generate a new code to try again.",
+      );
+    }
+    const seq = this.pairingStartSeq;
+    const epoch = this.authEpoch;
+    const session: PairingSessionInfo = {
+      sessionId: active.sessionId,
+      uri: active.uri,
+      sas: active.sas,
+      expiresAtMs: active.expiresAtMs,
+    };
+    this.setPairingState({ phase: "unlocking", seq, session });
+    const run = (async () => {
+      try {
+        return await this.unsealAndUnlockActivePairing(
+          active,
+          seq,
+          epoch,
+          sealedMkPayload,
+          expectedBinding,
+        );
+      } catch (err) {
+        if (seq === this.pairingStartSeq && epoch === this.authEpoch) {
+          this.setPairingState({
+            phase: "error",
+            seq,
+            message:
+              err instanceof Error
+                ? err.message
+                : "Could not complete device pairing.",
+          });
+        }
+        throw err;
+      }
     })().finally(() => {
-      this.inflightPairingUnlock = null;
+      if (this.inflightPairingUnlock === run) {
+        this.inflightPairingUnlock = null;
+      }
     });
     this.inflightPairingUnlock = run;
     return run;
@@ -1205,32 +1702,79 @@ export class E2EEManager {
   async claimActivePairingSession(
     expectedBinding?: OwnerE2EEBinding,
   ): Promise<boolean> {
+    if (this.inflightPairingUnlock) {
+      return this.inflightPairingUnlock;
+    }
     const active = this.activePairingSession;
     if (!active) {
       throw new Error("No active pairing session.");
     }
     if (this.clock() >= active.expiresAtMs) {
-      this.cancelPairingSession();
+      this.cancelPairingSession("expired");
       throw new Error(
         "This pairing code has expired. Generate a new code to try again.",
       );
     }
-    let resp: Awaited<ReturnType<ClientApiClient["claimPairingSession"]>>;
-    try {
-      resp = await this.client.claimPairingSession({
-        sessionId: active.sessionId,
-      });
-    } catch (err) {
-      if (err instanceof ConnectError && err.code === Code.FailedPrecondition) {
+    const seq = this.pairingStartSeq;
+    const epoch = this.authEpoch;
+    const session: PairingSessionInfo = {
+      sessionId: active.sessionId,
+      uri: active.uri,
+      sas: active.sas,
+      expiresAtMs: active.expiresAtMs,
+    };
+    this.setPairingState({ phase: "unlocking", seq, session });
+
+    const run = (async () => {
+      let resp: Awaited<ReturnType<ClientApiClient["claimPairingSession"]>>;
+      try {
+        resp = await this.client.claimPairingSession({
+          sessionId: active.sessionId,
+        });
+      } catch (err) {
+        if (
+          seq === this.pairingStartSeq &&
+          epoch === this.authEpoch &&
+          this.activePairingSession?.sessionId === active.sessionId
+        ) {
+          this.setPairingState({ phase: "active", seq, session });
+        }
+        if (
+          err instanceof ConnectError &&
+          err.code === Code.FailedPrecondition
+        ) {
+          return false;
+        }
+        throw err;
+      }
+      if (seq !== this.pairingStartSeq || epoch !== this.authEpoch) {
         return false;
       }
-      throw err;
-    }
-    return this.completePairingWithPayload(
-      active.sessionId,
-      resp.sealedMkPayload,
-      expectedBinding,
-    );
+      try {
+        return await this.unsealAndUnlockActivePairing(
+          active,
+          seq,
+          epoch,
+          resp.sealedMkPayload,
+          expectedBinding,
+        );
+      } catch (err) {
+        if (
+          seq === this.pairingStartSeq &&
+          epoch === this.authEpoch &&
+          this.activePairingSession?.sessionId === active.sessionId
+        ) {
+          this.setPairingState({ phase: "active", seq, session });
+        }
+        throw err;
+      }
+    })().finally(() => {
+      if (this.inflightPairingUnlock === run) {
+        this.inflightPairingUnlock = null;
+      }
+    });
+    this.inflightPairingUnlock = run;
+    return run;
   }
 
   async preparePairingApproval(uri: string): Promise<PairingApprovalPreview> {
@@ -1279,12 +1823,15 @@ export class E2EEManager {
   }
 
   lock(): void {
-    this.cancelPairingSession();
+    this.authEpoch += 1;
+    this.inflightBoot = null;
+    this.inflightInit = null;
+    this.inflightPairingUnlock = null;
+    this.inflightOpkReplenish = null;
+    this.clearActivePairingSessionLocal();
     zeroize(this.masterKey ?? undefined);
     if (this.identity) {
-      zeroize(this.identity.x25519.privateKey);
-      zeroize(this.identity.mlkem768.secretKey);
-      zeroize(this.identity.ed25519.privateKey);
+      zeroizeIdentity(this.identity);
     }
     this.masterKey = null;
     this.identity = null;
@@ -1296,11 +1843,15 @@ export class E2EEManager {
     this.undecryptableMessages.clear();
     this.inflightDecrypts.clear();
     this.inflightVaultRechecks.clear();
+    this.inflightDistributions.clear();
+    this.completedDistributions.clear();
     this.sealedPendingDistributions.clear();
     this.pendingVaultSaves.clear();
     this.groupNames.clear();
     this.groupMetaKeys.clear();
+    this.groupRotationWarnings.clear();
     this.contactNicknames.clear();
+    this.vaultState = { phase: "locked", pairing: IDLE_PAIRING_STATE };
     this.emit();
   }
 
@@ -1314,9 +1865,10 @@ export class E2EEManager {
   async signOut(): Promise<void> {
     this.pendingSenderKeyRotation.clear();
     this.pendingMetaKeyRotation.clear();
+    this.groupRotationWarnings.clear();
     this.pendingOpkConsumes.clear();
     this.processedMembershipEventIds.clear();
-    this.handledSelfRemovalCounts.clear();
+    this.handledSelfRemovals.clear();
     this.pinnedPeers.clear();
     this.localRatchetVersions.clear();
     this.lock();
@@ -2205,7 +2757,7 @@ export class E2EEManager {
   private async markOneTimePreKeyConsumed(preKeyId: number): Promise<void> {
     const remaining = await this.updateRatchetState<
       SerializedOwnerPreKeys,
-      number | null
+      { uploadedRemaining: number; hasUnuploaded: boolean } | null
     >(OWNER_PREKEYS_SESSION_ID, async (current) => {
       if (!current) {
         return { next: null, result: null };
@@ -2223,17 +2775,25 @@ export class E2EEManager {
       const nextPreKeys = current.oneTimePreKeys.filter(
         (k) => k.id !== preKeyId && !k.consumed,
       );
+      const uploadedRemaining = nextPreKeys.filter(
+        (k) => k.uploaded !== false,
+      ).length;
+      const hasUnuploaded = nextPreKeys.some((k) => k.uploaded === false);
       return {
         next: {
           ...current,
           nextOneTimePreKeyId: nextId,
           oneTimePreKeys: nextPreKeys,
         },
-        result: nextPreKeys.length,
+        result: { uploadedRemaining, hasUnuploaded },
       };
     });
 
-    if (remaining !== null && remaining < PREKEY_REPLENISH_THRESHOLD) {
+    if (
+      remaining !== null &&
+      (remaining.uploadedRemaining < PREKEY_REPLENISH_THRESHOLD ||
+        remaining.hasUnuploaded)
+    ) {
       try {
         await this.replenishOneTimePreKeys();
       } catch {
@@ -2243,54 +2803,183 @@ export class E2EEManager {
   }
 
   private async replenishOneTimePreKeys(): Promise<void> {
-    const upload = await this.updateRatchetState<
+    if (this.inflightOpkReplenish) {
+      return this.inflightOpkReplenish;
+    }
+    const run = this.runReplenishOneTimePreKeys().finally(() => {
+      if (this.inflightOpkReplenish === run) {
+        this.inflightOpkReplenish = null;
+      }
+    });
+    this.inflightOpkReplenish = run;
+    return run;
+  }
+
+  private async runReplenishOneTimePreKeys(): Promise<void> {
+    const epoch = this.authEpoch;
+    const { identity } = this.requireKeys();
+
+    // Persist new OPKs with `uploaded: false` BEFORE calling uploadPreKeyBundle
+    // so the server never receives an OPK whose private key was not persisted,
+    // and retries upload the exact same key IDs and public keys.
+    const prepared = await this.updateRatchetState<
       SerializedOwnerPreKeys,
       {
         signedPreKey: SerializedOwnerPreKeys["signedPreKey"];
-        protos: Array<{
-          prekeyId: number;
-          x25519Pub: Uint8Array;
-          mlkem768Pub: Uint8Array;
-          opkSig: Uint8Array;
-        }>;
+        toUpload: SerializedOneTimePreKey[];
       } | null
-    >(OWNER_PREKEYS_SESSION_ID, async (current) => {
-      if (!current) {
+    >(OWNER_PREKEYS_SESSION_ID, async (latest) => {
+      if (!latest) {
         return { next: null, result: null };
       }
-      const active = current.oneTimePreKeys.filter((k) => !k.consumed);
-      if (active.length >= PREKEY_REPLENISH_THRESHOLD) {
+      const active = latest.oneTimePreKeys.filter((k) => !k.consumed);
+      const unuploaded = active.filter((k) => k.uploaded === false);
+      const uploadedActiveCount = active.length - unuploaded.length;
+
+      if (
+        uploadedActiveCount >= PREKEY_REPLENISH_THRESHOLD &&
+        unuploaded.length === 0
+      ) {
         return { next: null, result: null };
       }
-      let startId = current.nextOneTimePreKeyId ?? 1;
+
+      if (
+        uploadedActiveCount + unuploaded.length >= PREKEY_REPLENISH_THRESHOLD &&
+        unuploaded.length > 0
+      ) {
+        return {
+          next: null,
+          result: {
+            signedPreKey: latest.signedPreKey,
+            toUpload: unuploaded,
+          },
+        };
+      }
+
+      let startId = latest.nextOneTimePreKeyId ?? 1;
       for (const k of active) {
         if (k.id + 1 > startId) {
           startId = k.id + 1;
         }
       }
-      const { records, protos } = await this.generateOneTimePreKeys(
+      const { records } = await this.generateOneTimePreKeys(
         startId,
         PREKEY_BATCH_SIZE,
       );
+      const markedRecords: SerializedOneTimePreKey[] = records.map((r) => ({
+        ...r,
+        uploaded: false,
+      }));
+      const nextId = Math.max(
+        latest.nextOneTimePreKeyId ?? 1,
+        startId + PREKEY_BATCH_SIZE,
+      );
       return {
         next: {
-          ...current,
-          nextOneTimePreKeyId: startId + PREKEY_BATCH_SIZE,
-          oneTimePreKeys: [...active, ...records],
+          ...latest,
+          nextOneTimePreKeyId: nextId,
+          oneTimePreKeys: [...active, ...markedRecords],
         },
-        result: { signedPreKey: current.signedPreKey, protos },
+        result: {
+          signedPreKey: latest.signedPreKey,
+          toUpload: [...unuploaded, ...markedRecords],
+        },
       };
     });
 
-    if (!upload) {
+    if (
+      this.authEpoch !== epoch ||
+      !prepared ||
+      prepared.toUpload.length === 0
+    ) {
       return;
     }
+
+    const protos = await this.signOneTimePreKeyProtos(
+      prepared.toUpload,
+      identity,
+    );
+    if (this.authEpoch !== epoch) {
+      return;
+    }
+
     await this.client.uploadPreKeyBundle({
-      signedPrekeyX25519Pub: base64Decode(upload.signedPreKey.x25519.pub),
-      signedPrekeyMlkem768Pub: base64Decode(upload.signedPreKey.mlkem768.pub),
-      signedPrekeySig: base64Decode(upload.signedPreKey.sig),
-      onetimePrekeys: upload.protos,
+      signedPrekeyX25519Pub: base64Decode(prepared.signedPreKey.x25519.pub),
+      signedPrekeyMlkem768Pub: base64Decode(prepared.signedPreKey.mlkem768.pub),
+      signedPrekeySig: base64Decode(prepared.signedPreKey.sig),
+      onetimePrekeys: protos,
     });
+    if (this.authEpoch !== epoch) {
+      return;
+    }
+
+    const uploadedIds = new Set(prepared.toUpload.map((k) => k.id));
+    await this.updateRatchetState<SerializedOwnerPreKeys, void>(
+      OWNER_PREKEYS_SESSION_ID,
+      async (latest) => {
+        if (!latest) {
+          return { next: null, result: undefined };
+        }
+        let changed = false;
+        const nextPreKeys = latest.oneTimePreKeys
+          .filter((k) => !k.consumed)
+          .map((k) => {
+            if (uploadedIds.has(k.id) && k.uploaded === false) {
+              changed = true;
+              return { ...k, uploaded: true };
+            }
+            return k;
+          });
+        if (!changed) {
+          return { next: null, result: undefined };
+        }
+        return {
+          next: {
+            ...latest,
+            oneTimePreKeys: nextPreKeys,
+          },
+          result: undefined,
+        };
+      },
+    );
+  }
+
+  private applyGroupRotationWarningCache(
+    groupId: string,
+    warning: string | null,
+  ): boolean {
+    const prev = this.groupRotationWarnings.get(groupId) ?? null;
+    if (prev === warning) {
+      return false;
+    }
+    if (warning !== null) {
+      this.groupRotationWarnings.set(groupId, warning);
+    } else {
+      this.groupRotationWarnings.delete(groupId);
+    }
+    this.emit();
+    return true;
+  }
+
+  getGroupRotationWarning(groupId: string): string | null {
+    return this.groupRotationWarnings.get(groupId) ?? null;
+  }
+
+  async loadGroupRotationWarning(groupId: string): Promise<string | null> {
+    if (!this.isUnlocked()) {
+      return null;
+    }
+    const loaded = await this.loadGroupMetaKeys(groupId);
+    return loaded.rotationWarning;
+  }
+
+  async setGroupRotationWarning(
+    groupId: string,
+    warning: string | null,
+  ): Promise<void> {
+    const normalized =
+      warning === null ? null : formatGroupRotationWarning(warning);
+    await this.markGroupRotationPending(groupId, { warning: normalized });
   }
 
   private cacheGroupMetaKey(groupId: string, meta: GroupMetaKey): void {
@@ -2308,7 +2997,6 @@ export class E2EEManager {
     options?: {
       distributedPeerIds?: readonly string[];
       replaceRecipients?: boolean;
-      clearPendingRotation?: boolean;
     },
   ): Promise<void> {
     // B9 never-overwrite guard: reject conflicting bytes for an existing
@@ -2342,12 +3030,6 @@ export class E2EEManager {
             changed = true;
           }
         }
-        const pendingMetaKeyRotation = options?.clearPendingRotation
-          ? undefined
-          : current?.pendingMetaKeyRotation;
-        if (options?.clearPendingRotation && current?.pendingMetaKeyRotation) {
-          changed = true;
-        }
         if (!changed) {
           return { next: null, result: undefined };
         }
@@ -2361,7 +3043,15 @@ export class E2EEManager {
             currentVersion,
             keys,
             distributedTo,
-            ...(pendingMetaKeyRotation ? { pendingMetaKeyRotation: true } : {}),
+            ...(current?.pendingMetaKeyRotation
+              ? { pendingMetaKeyRotation: true }
+              : {}),
+            ...(current?.pendingSenderKeyRotation
+              ? { pendingSenderKeyRotation: true }
+              : {}),
+            ...(current?.rotationWarning
+              ? { rotationWarning: current.rotationWarning }
+              : {}),
           },
           result: undefined,
         };
@@ -2370,16 +3060,44 @@ export class E2EEManager {
     this.cacheGroupMetaKey(groupId, meta);
   }
 
-  private async markGroupMetaKeyRotationPending(
+  private async markGroupRotationPending(
     groupId: string,
+    flags: {
+      metaKey?: boolean;
+      senderKey?: boolean;
+      warning?: string | null;
+    },
   ): Promise<void> {
     if (!this.isUnlocked()) {
       return;
     }
+    const epoch = this.authEpoch;
+    const normalizedWarning =
+      flags.warning === undefined
+        ? undefined
+        : flags.warning === null
+          ? null
+          : formatGroupRotationWarning(flags.warning);
     await this.updateRatchetState<SerializedGroupMetaState, void>(
       groupMetaSessionId(groupId),
       async (current) => {
-        if (current?.pendingMetaKeyRotation) {
+        const nextMeta =
+          flags.metaKey !== undefined
+            ? flags.metaKey
+            : current?.pendingMetaKeyRotation === true;
+        const nextSender =
+          flags.senderKey !== undefined
+            ? flags.senderKey
+            : current?.pendingSenderKeyRotation === true;
+        const nextWarning =
+          normalizedWarning !== undefined
+            ? (normalizedWarning ?? undefined)
+            : current?.rotationWarning;
+        if (
+          nextMeta === (current?.pendingMetaKeyRotation === true) &&
+          nextSender === (current?.pendingSenderKeyRotation === true) &&
+          nextWarning === current?.rotationWarning
+        ) {
           return { next: null, result: undefined };
         }
         return {
@@ -2388,12 +3106,21 @@ export class E2EEManager {
             currentVersion: current?.currentVersion ?? 0,
             keys: { ...(current?.keys ?? {}) },
             distributedTo: { ...(current?.distributedTo ?? {}) },
-            pendingMetaKeyRotation: true,
+            ...(nextMeta ? { pendingMetaKeyRotation: true } : {}),
+            ...(nextSender ? { pendingSenderKeyRotation: true } : {}),
+            ...(nextWarning ? { rotationWarning: nextWarning } : {}),
           },
           result: undefined,
         };
       },
     );
+    if (
+      normalizedWarning !== undefined &&
+      this.authEpoch === epoch &&
+      this.isUnlocked()
+    ) {
+      this.applyGroupRotationWarningCache(groupId, normalizedWarning);
+    }
   }
 
   private async loadGroupMetaKeys(groupId: string): Promise<{
@@ -2401,7 +3128,10 @@ export class E2EEManager {
     byVersion: Map<number, Uint8Array>;
     distributedTo: Record<string, number>;
     pendingMetaKeyRotation: boolean;
+    pendingSenderKeyRotation: boolean;
+    rotationWarning: string | null;
   }> {
+    const epoch = this.authEpoch;
     const loaded = await this.loadRatchetStateJson<SerializedGroupMetaState>(
       groupMetaSessionId(groupId),
     );
@@ -2416,6 +3146,10 @@ export class E2EEManager {
     const distributedTo: Record<string, number> = {
       ...(loaded.value?.distributedTo ?? {}),
     };
+    const sameSession = this.authEpoch === epoch && this.isUnlocked();
+    const persistedWarning = loaded.value?.rotationWarning
+      ? formatGroupRotationWarning(loaded.value.rotationWarning)
+      : null;
     if (loaded.value) {
       currentVersion = loaded.value.currentVersion;
       for (const [verStr, keyB64] of Object.entries(loaded.value.keys)) {
@@ -2423,9 +3157,22 @@ export class E2EEManager {
         if (Number.isInteger(ver) && ver >= 1) {
           const key = base64Decode(keyB64);
           byVersion.set(ver, key);
-          this.cacheGroupMetaKey(groupId, { version: ver, key });
+          if (sameSession) {
+            this.cacheGroupMetaKey(groupId, { version: ver, key });
+          }
         }
       }
+      if (sameSession) {
+        if (loaded.value.pendingMetaKeyRotation) {
+          this.pendingMetaKeyRotation.add(groupId);
+        }
+        if (loaded.value.pendingSenderKeyRotation) {
+          this.pendingSenderKeyRotation.add(groupId);
+        }
+      }
+    }
+    if (sameSession) {
+      this.applyGroupRotationWarningCache(groupId, persistedWarning);
     }
     const currentKey =
       currentVersion > 0 ? byVersion.get(currentVersion) : undefined;
@@ -2434,6 +3181,8 @@ export class E2EEManager {
       byVersion,
       distributedTo,
       pendingMetaKeyRotation: loaded.value?.pendingMetaKeyRotation === true,
+      pendingSenderKeyRotation: loaded.value?.pendingSenderKeyRotation === true,
+      rotationWarning: persistedWarning,
     };
   }
 
@@ -2505,7 +3254,7 @@ export class E2EEManager {
     prefetchedMembers?: Awaited<
       ReturnType<ClientApiClient["listGroupMembers"]>
     >["members"],
-  ): Promise<void> {
+  ): Promise<{ sentPeerIds: string[]; failedPeerIds: string[] }> {
     const members =
       prefetchedMembers ??
       (await this.client.listGroupMembers({ conversationId: groupId })).members;
@@ -2519,6 +3268,7 @@ export class E2EEManager {
     });
 
     const newlySent: string[] = [];
+    const failedPeerIds: string[] = [];
     for (const member of members) {
       if (member.isSelf || !member.peerId) {
         continue;
@@ -2544,7 +3294,9 @@ export class E2EEManager {
         });
         newlySent.push(member.peerId);
       } catch {
-        // Continue distributing to remaining members even if one peer fails.
+        // Continue distributing to remaining members even if one peer fails,
+        // and report failed peers so callers retain pending rotation flags.
+        failedPeerIds.push(member.peerId);
       }
     }
 
@@ -2571,6 +3323,8 @@ export class E2EEManager {
         },
       );
     }
+
+    return { sentPeerIds: newlySent, failedPeerIds };
   }
 
   async encryptAndSendMessage(
@@ -2598,11 +3352,14 @@ export class E2EEManager {
       const {
         current: existingMeta,
         pendingMetaKeyRotation: persistedPendingMeta,
+        pendingSenderKeyRotation: persistedPendingSender,
       } = await this.loadGroupMetaKeys(groupId);
       const rotateMeta =
         this.pendingMetaKeyRotation.has(groupId) || persistedPendingMeta;
       const rotateSender =
-        rotateMeta || this.pendingSenderKeyRotation.has(groupId);
+        rotateMeta ||
+        this.pendingSenderKeyRotation.has(groupId) ||
+        persistedPendingSender;
       const metaKey = rotateMeta
         ? existingMeta
           ? rotateGroupMetaKey(existingMeta, this.rng)
@@ -2614,11 +3371,7 @@ export class E2EEManager {
             ? [...currentMemberPeerIds]
             : undefined,
           replaceRecipients: rotateMeta,
-          clearPendingRotation: rotateMeta,
         });
-        if (rotateMeta) {
-          this.pendingMetaKeyRotation.delete(groupId);
-        }
       }
 
       const skInfo = await this.ensureLocalSenderKey(
@@ -2626,16 +3379,38 @@ export class E2EEManager {
         rotateSender,
         currentMemberPeerIds,
       );
-      if (skInfo.rotated) {
-        this.pendingSenderKeyRotation.delete(groupId);
-      }
-      await this.distributeSenderKeyToMembers(
+      const distResult = await this.distributeSenderKeyToMembers(
         groupId,
         skInfo.state,
         metaKey,
         skInfo.distributedTo,
         membersResp.members,
       );
+      if (distResult.failedPeerIds.length === 0) {
+        if (rotateMeta) {
+          this.pendingMetaKeyRotation.delete(groupId);
+        }
+        if (skInfo.rotated || rotateSender) {
+          this.pendingSenderKeyRotation.delete(groupId);
+        }
+        if (rotateMeta || rotateSender) {
+          await this.markGroupRotationPending(groupId, {
+            ...(rotateMeta ? { metaKey: false } : {}),
+            senderKey: false,
+            warning: null,
+          });
+        }
+      } else if (rotateMeta || rotateSender) {
+        this.pendingSenderKeyRotation.add(groupId);
+        if (rotateMeta) {
+          this.pendingMetaKeyRotation.add(groupId);
+        }
+        await this.markGroupRotationPending(groupId, {
+          ...(rotateMeta ? { metaKey: true } : {}),
+          senderKey: true,
+          warning: PARTIAL_ROTATION_WARNING,
+        });
+      }
 
       const { identity } = this.requireKeys();
       const localKeyId = this.localSigningKeyId || undefined;
@@ -3091,7 +3866,57 @@ export class E2EEManager {
     await this.keyCache.deletePendingDistribution?.(distributionId);
   }
 
+  private markDistributionCompleted(
+    distributionId: string,
+    outcome: "applied" | "discarded",
+  ): void {
+    if (this.completedDistributions.has(distributionId)) {
+      return;
+    }
+    this.completedDistributions.set(distributionId, outcome);
+    if (this.completedDistributions.size > MAX_COMPLETED_DISTRIBUTIONS) {
+      const oldest = this.completedDistributions.keys().next().value;
+      if (oldest !== undefined) {
+        this.completedDistributions.delete(oldest);
+      }
+    }
+  }
+
   private async processOneSenderKeyDistribution(
+    dist: PendingSenderKeyDistribution,
+  ): Promise<"applied" | "discarded" | "retry"> {
+    if (!this.isUnlocked()) {
+      return "retry";
+    }
+    const cachedOutcome = this.completedDistributions.get(dist.distributionId);
+    if (cachedOutcome !== undefined) {
+      return cachedOutcome;
+    }
+    const existing = this.inflightDistributions.get(dist.distributionId);
+    if (existing) {
+      return existing;
+    }
+    const epoch = this.authEpoch;
+    const run = this.runProcessOneSenderKeyDistribution(dist)
+      .then((outcome) => {
+        if (
+          this.authEpoch === epoch &&
+          (outcome === "applied" || outcome === "discarded")
+        ) {
+          this.markDistributionCompleted(dist.distributionId, outcome);
+        }
+        return outcome;
+      })
+      .finally(() => {
+        if (this.inflightDistributions.get(dist.distributionId) === run) {
+          this.inflightDistributions.delete(dist.distributionId);
+        }
+      });
+    this.inflightDistributions.set(dist.distributionId, run);
+    return run;
+  }
+
+  private async runProcessOneSenderKeyDistribution(
     dist: PendingSenderKeyDistribution,
   ): Promise<"applied" | "discarded" | "retry"> {
     if (!this.isUnlocked()) {
@@ -3380,50 +4205,91 @@ export class E2EEManager {
     this.emit();
   }
 
+  private pruneExpiredSelfRemovals(
+    removalKey: string,
+    nowMs: number,
+  ): number[] {
+    const entries = this.handledSelfRemovals.get(removalKey);
+    if (!entries || entries.length === 0) {
+      return [];
+    }
+    const fresh = entries.filter(
+      (ts) => nowMs - ts >= 0 && nowMs - ts <= SELF_REMOVAL_ECHO_TTL_MS,
+    );
+    if (fresh.length === 0) {
+      this.handledSelfRemovals.delete(removalKey);
+    } else if (fresh.length !== entries.length) {
+      this.handledSelfRemovals.set(removalKey, fresh);
+    }
+    return fresh;
+  }
+
   async removeGroupMemberAndRotate(
     groupId: string,
     peerId: string,
   ): Promise<{ rotationError: Error | null }> {
+    const epoch = this.authEpoch;
     const removalKey = `${groupId}:${peerId}`;
-    this.handledSelfRemovalCounts.set(
-      removalKey,
-      (this.handledSelfRemovalCounts.get(removalKey) ?? 0) + 1,
-    );
+    const nowMs = this.clock();
+    const existing = this.pruneExpiredSelfRemovals(removalKey, nowMs);
+    existing.push(nowMs);
+    this.handledSelfRemovals.set(removalKey, existing);
     try {
       await this.client.removeGroupMember({
         conversationId: groupId,
         peerId,
       });
     } catch (err) {
-      const remaining =
-        (this.handledSelfRemovalCounts.get(removalKey) ?? 1) - 1;
-      if (remaining <= 0) {
-        this.handledSelfRemovalCounts.delete(removalKey);
-      } else {
-        this.handledSelfRemovalCounts.set(removalKey, remaining);
+      const current = this.handledSelfRemovals.get(removalKey);
+      if (current && current.length > 0) {
+        current.pop();
+        if (current.length === 0) {
+          this.handledSelfRemovals.delete(removalKey);
+        }
       }
       throw err;
     }
 
     this.pendingSenderKeyRotation.add(groupId);
     this.pendingMetaKeyRotation.add(groupId);
-    await this.markGroupMetaKeyRotationPending(groupId).catch(() => {});
+    await this.markGroupRotationPending(groupId, {
+      senderKey: true,
+      metaKey: true,
+    }).catch(() => {});
     try {
       await this.rotateGroupKeys(groupId, { rotateMetaKey: true });
       return { rotationError: null };
     } catch (err) {
-      return {
-        rotationError:
-          err instanceof Error
-            ? err
-            : new Error("Could not rotate group keys."),
-      };
+      const error =
+        err instanceof Error ? err : new Error("Could not rotate group keys.");
+      const warning =
+        err instanceof PartialGroupRotationError
+          ? PARTIAL_ROTATION_WARNING
+          : formatGroupRotationWarning(error.message);
+      await this.markGroupRotationPending(groupId, {
+        senderKey: true,
+        metaKey: true,
+        warning,
+      }).catch(() => {
+        if (this.authEpoch === epoch && this.isUnlocked()) {
+          this.applyGroupRotationWarningCache(groupId, warning);
+        }
+      });
+      return { rotationError: error };
     }
   }
 
   async handleMembershipChangeMessage(msg: Message): Promise<boolean> {
     const ev = msg.systemEvent;
     if (!msg.isSystem || !ev || !msg.conversationId) {
+      return false;
+    }
+    // Re-adding a previously removed peer invalidates any stale echo-suppression
+    // entry so a future removal of the re-added peer is never suppressed.
+    if (ev.type === "MEMBER_JOINED" && ev.targetPeerId) {
+      this.handledSelfRemovals.delete(
+        `${msg.conversationId}:${ev.targetPeerId}`,
+      );
       return false;
     }
     const isRemoval = ev.type === "MEMBER_REMOVED" && !ev.targetIsSelf;
@@ -3436,12 +4302,13 @@ export class E2EEManager {
     }
     if (isRemoval && ev.actorIsSelf && ev.targetPeerId) {
       const removalKey = `${msg.conversationId}:${ev.targetPeerId}`;
-      const count = this.handledSelfRemovalCounts.get(removalKey) ?? 0;
-      if (count > 0) {
-        if (count === 1) {
-          this.handledSelfRemovalCounts.delete(removalKey);
+      const fresh = this.pruneExpiredSelfRemovals(removalKey, this.clock());
+      if (fresh.length > 0) {
+        fresh.shift();
+        if (fresh.length === 0) {
+          this.handledSelfRemovals.delete(removalKey);
         } else {
-          this.handledSelfRemovalCounts.set(removalKey, count - 1);
+          this.handledSelfRemovals.set(removalKey, fresh);
         }
         if (msg.id) {
           this.processedMembershipEventIds.add(msg.id);
@@ -3462,11 +4329,10 @@ export class E2EEManager {
     if (!this.isUnlocked()) {
       return true;
     }
-    if (shouldRotateMetaKey) {
-      await this.markGroupMetaKeyRotationPending(msg.conversationId).catch(
-        () => {},
-      );
-    }
+    await this.markGroupRotationPending(msg.conversationId, {
+      senderKey: true,
+      ...(shouldRotateMetaKey ? { metaKey: true } : {}),
+    }).catch(() => {});
     try {
       await this.rotateGroupKeys(msg.conversationId, {
         rotateMetaKey: shouldRotateMetaKey,
@@ -3501,6 +4367,7 @@ export class E2EEManager {
     options?: { rotateMetaKey?: boolean },
   ): Promise<void> {
     this.requireKeys();
+    const epoch = this.authEpoch;
     // Fetch members first so an offline failure does not burn a MetaKey version
     // or clear pending rotation flags before distribution can run.
     const membersResp = await this.client.listGroupMembers({
@@ -3520,22 +4387,46 @@ export class E2EEManager {
       await this.saveGroupMetaKey(groupId, nextMeta, {
         distributedPeerIds: activePeerIds,
         replaceRecipients: shouldRotateMetaKey,
-        clearPendingRotation: shouldRotateMetaKey,
       });
     }
 
     const skInfo = await this.ensureLocalSenderKey(groupId, true);
-    await this.distributeSenderKeyToMembers(
+    const distResult = await this.distributeSenderKeyToMembers(
       groupId,
       skInfo.state,
       nextMeta,
       {},
       membersResp.members,
     );
+    if (distResult.failedPeerIds.length > 0) {
+      this.pendingSenderKeyRotation.add(groupId);
+      if (shouldRotateMetaKey) {
+        this.pendingMetaKeyRotation.add(groupId);
+      }
+      await this.markGroupRotationPending(groupId, {
+        senderKey: true,
+        ...(shouldRotateMetaKey ? { metaKey: true } : {}),
+        warning: PARTIAL_ROTATION_WARNING,
+      }).catch(() => {
+        if (this.authEpoch === epoch && this.isUnlocked()) {
+          this.applyGroupRotationWarningCache(
+            groupId,
+            PARTIAL_ROTATION_WARNING,
+          );
+        }
+      });
+      throw new PartialGroupRotationError(distResult.failedPeerIds.length);
+    }
+
     if (shouldRotateMetaKey) {
       this.pendingMetaKeyRotation.delete(groupId);
     }
     this.pendingSenderKeyRotation.delete(groupId);
+    await this.markGroupRotationPending(groupId, {
+      ...(shouldRotateMetaKey ? { metaKey: false } : {}),
+      senderKey: false,
+      warning: null,
+    });
     this.emit();
   }
 

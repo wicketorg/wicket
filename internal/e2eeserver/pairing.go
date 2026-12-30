@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"time"
 
@@ -17,17 +18,56 @@ import (
 
 const (
 	pairingSessionTTL        = 2 * time.Minute
+	pairingSweepInterval     = 30 * time.Second
 	pairingSessionIDEntropy  = 16
 	maxActivePairingSessions = 16
 	maxPairingSessionIDLen   = 128
 	maxPairingPayloadBytes   = 256
 )
 
+var (
+	errPairingAlreadySubmitted = errors.New("pairing payload already submitted")
+	errPairingNotSubmitted     = errors.New("pairing payload not yet submitted")
+)
+
+type pairingSessionPhase uint8
+
+const (
+	pairingAwaitingPayload pairingSessionPhase = iota
+	pairingPayloadSubmitted
+)
+
 type pairingSession struct {
+	phase            pairingSessionPhase
 	expiresAt        time.Time
 	creatorSessionID int64
-	submitted        bool
-	payload          []byte
+	payload          []byte // non-empty iff phase == pairingPayloadSubmitted
+}
+
+func (p *pairingSession) submit(payload []byte) error {
+	if p.phase != pairingAwaitingPayload {
+		return errPairingAlreadySubmitted
+	}
+	p.payload = bytes.Clone(payload)
+	p.phase = pairingPayloadSubmitted
+	return nil
+}
+
+func (p *pairingSession) claim() ([]byte, error) {
+	if p.phase != pairingPayloadSubmitted || len(p.payload) == 0 {
+		return nil, errPairingNotSubmitted
+	}
+	out := bytes.Clone(p.payload)
+	p.clearPayload()
+	return out, nil
+}
+
+func (p *pairingSession) clearPayload() {
+	if len(p.payload) > 0 {
+		clear(p.payload)
+		p.payload = nil
+	}
+	p.phase = pairingAwaitingPayload
 }
 
 // CreatePairingSession creates a single-use, 2-minute ephemeral pairing session
@@ -37,9 +77,14 @@ func (s *Service) CreatePairingSession(
 	ctx context.Context,
 	_ *wicketv1.CreatePairingSessionRequest,
 ) (*wicketv1.CreatePairingSessionResponse, error) {
+	creatorSessionID, ok := auth.SessionIDFromContext(ctx)
+	if !ok || creatorSessionID <= 0 {
+		s.logWarn("pairing_session_transition_rejected", "op", "create", "reason", "missing_session_id")
+		return nil, connect.NewError(connect.CodeUnauthenticated, "authenticated session required")
+	}
+
 	now := s.now()
 	expiresAt := now.Add(pairingSessionTTL)
-	creatorSessionID, _ := auth.SessionIDFromContext(ctx)
 
 	var rawID [pairingSessionIDEntropy]byte
 	if _, err := rand.Read(rawID[:]); err != nil {
@@ -54,6 +99,7 @@ func (s *Service) CreatePairingSession(
 		return nil, connect.NewError(connect.CodeResourceExhausted, "too many active pairing sessions")
 	}
 	s.pairingSessions[sessionID] = &pairingSession{
+		phase:            pairingAwaitingPayload,
 		expiresAt:        expiresAt,
 		creatorSessionID: creatorSessionID,
 	}
@@ -80,7 +126,6 @@ func (s *Service) SubmitPairingPayload(
 	if len(rawPayload) == 0 || len(rawPayload) > maxPairingPayloadBytes {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "sealed_mk_payload must be 1..%d bytes", maxPairingPayloadBytes)
 	}
-	payloadCopy := bytes.Clone(rawPayload)
 
 	now := s.now()
 	s.pairingMu.Lock()
@@ -90,16 +135,15 @@ func (s *Service) SubmitPairingPayload(
 		s.pairingMu.Unlock()
 		return nil, connect.NewError(connect.CodeNotFound, "pairing session not found or expired")
 	}
-	if sess.submitted {
+	if err := sess.submit(rawPayload); err != nil {
 		s.pairingMu.Unlock()
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "pairing payload already submitted")
+		s.logWarn("pairing_session_transition_rejected", "op", "submit", "reason", "already_submitted")
+		return nil, connect.NewError(connect.CodeFailedPrecondition, err.Error())
 	}
-	sess.payload = payloadCopy
-	sess.submitted = true
 	s.pairingMu.Unlock()
 
 	if broker, ok := s.store.Broker().(*events.Broker); ok {
-		broker.PublishEphemeral(events.PairingPayloadSubmitted(sessionID, bytes.Clone(payloadCopy)))
+		broker.PublishEphemeral(events.PairingPayloadSubmitted(sessionID, bytes.Clone(rawPayload)))
 	}
 
 	return &wicketv1.SubmitPairingPayloadResponse{}, nil
@@ -116,25 +160,31 @@ func (s *Service) ClaimPairingSession(
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "session_id must be 1..%d bytes", maxPairingSessionIDLen)
 	}
 
-	callerSessionID, _ := auth.SessionIDFromContext(ctx)
+	callerSessionID, ok := auth.SessionIDFromContext(ctx)
+	if !ok || callerSessionID <= 0 {
+		s.logWarn("pairing_session_transition_rejected", "op", "claim", "reason", "missing_session_id")
+		return nil, connect.NewError(connect.CodeUnauthenticated, "authenticated session required")
+	}
+
 	now := s.now()
 	s.pairingMu.Lock()
 	s.pruneExpiredPairingSessionsLocked(now)
-	sess, ok := s.pairingSessions[sessionID]
-	if !ok {
+	sess, exists := s.pairingSessions[sessionID]
+	if !exists {
 		s.pairingMu.Unlock()
 		return nil, connect.NewError(connect.CodeNotFound, "pairing session not found or expired")
 	}
-	if sess.creatorSessionID > 0 && callerSessionID != sess.creatorSessionID {
+	if callerSessionID != sess.creatorSessionID {
 		s.pairingMu.Unlock()
+		s.logWarn("pairing_session_transition_rejected", "op", "claim", "reason", "session_owner_mismatch")
 		return nil, connect.NewError(connect.CodePermissionDenied, "pairing session can only be claimed by the creating session")
 	}
-	if !sess.submitted {
+	payload, err := sess.claim()
+	if err != nil {
 		s.pairingMu.Unlock()
-		return nil, connect.NewError(connect.CodeFailedPrecondition, "pairing payload not yet submitted")
+		s.logWarn("pairing_session_transition_rejected", "op", "claim", "reason", "not_submitted")
+		return nil, connect.NewError(connect.CodeFailedPrecondition, err.Error())
 	}
-	payload := bytes.Clone(sess.payload)
-	clearPairingSessionPayload(sess)
 	delete(s.pairingSessions, sessionID)
 	s.pairingMu.Unlock()
 
@@ -154,16 +204,22 @@ func (s *Service) CancelPairingSession(
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "session_id must be 1..%d bytes", maxPairingSessionIDLen)
 	}
 
-	callerSessionID, _ := auth.SessionIDFromContext(ctx)
+	callerSessionID, ok := auth.SessionIDFromContext(ctx)
+	if !ok || callerSessionID <= 0 {
+		s.logWarn("pairing_session_transition_rejected", "op", "cancel", "reason", "missing_session_id")
+		return nil, connect.NewError(connect.CodeUnauthenticated, "authenticated session required")
+	}
+
 	now := s.now()
 	s.pairingMu.Lock()
 	s.pruneExpiredPairingSessionsLocked(now)
-	if sess, ok := s.pairingSessions[sessionID]; ok {
-		if sess.creatorSessionID > 0 && callerSessionID != sess.creatorSessionID {
+	if sess, exists := s.pairingSessions[sessionID]; exists {
+		if callerSessionID != sess.creatorSessionID {
 			s.pairingMu.Unlock()
+			s.logWarn("pairing_session_transition_rejected", "op", "cancel", "reason", "session_owner_mismatch")
 			return nil, connect.NewError(connect.CodePermissionDenied, "pairing session can only be cancelled by the creating session")
 		}
-		clearPairingSessionPayload(sess)
+		sess.clearPayload()
 		delete(s.pairingSessions, sessionID)
 	}
 	s.pairingMu.Unlock()
@@ -171,18 +227,41 @@ func (s *Service) CancelPairingSession(
 	return &wicketv1.CancelPairingSessionResponse{}, nil
 }
 
-func clearPairingSessionPayload(sess *pairingSession) {
-	if len(sess.payload) > 0 {
-		clear(sess.payload)
-		sess.payload = nil
+// SweepExpiredPairingSessions zeroizes and removes all expired pairing sessions
+// as of now, returning the number of swept sessions.
+func (s *Service) SweepExpiredPairingSessions(now time.Time) int {
+	s.pairingMu.Lock()
+	defer s.pairingMu.Unlock()
+	return s.pruneExpiredPairingSessionsLocked(now)
+}
+
+// RunPairingSweeper periodically sweeps expired pairing sessions until ctx is
+// cancelled. If interval <= 0, pairingSweepInterval is used.
+func (s *Service) RunPairingSweeper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = pairingSweepInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.SweepExpiredPairingSessions(s.now())
+		}
 	}
 }
 
-func (s *Service) pruneExpiredPairingSessionsLocked(now time.Time) {
+func (s *Service) pruneExpiredPairingSessionsLocked(now time.Time) int {
+	swept := 0
 	for id, sess := range s.pairingSessions {
 		if !now.Before(sess.expiresAt) {
-			clearPairingSessionPayload(sess)
+			sess.clearPayload()
 			delete(s.pairingSessions, id)
+			swept++
 		}
 	}
+	return swept
 }

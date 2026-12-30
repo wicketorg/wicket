@@ -102,7 +102,6 @@ interface ManagerGroupInternals {
     options?: {
       distributedPeerIds?: readonly string[];
       replaceRecipients?: boolean;
-      clearPendingRotation?: boolean;
     },
   ) => Promise<void>;
   encryptPairwisePayload: (
@@ -1610,6 +1609,51 @@ describe("Stateful model-based property tests (fast-check)", () => {
 
           const senderA = await makeSender("alice-admin", "admin", 11000);
           const senderB = await makeSender("carol-member", "member", 13000);
+
+          const senderBundleByPeerId = new Map<
+            string,
+            ReturnType<
+              typeof create<typeof FetchPeerPreKeyBundleResponseSchema>
+            >
+          >();
+          for (const sender of [senderA, senderB]) {
+            const upload =
+              sender.mock.client.uploadPreKeyBundle.mock.calls[0]?.[0];
+            const vault = await sender.mock.client.getKeyVault();
+            const binding = vault.identityBinding;
+            if (!binding) {
+              throw new Error(`missing identityBinding for ${sender.peerId}`);
+            }
+            senderBundleByPeerId.set(
+              sender.peerId,
+              create(FetchPeerPreKeyBundleResponseSchema, {
+                bundle: {
+                  identityBinding: {
+                    identityX25519Pub: binding.identityX25519Pub,
+                    identityMlkem768Pub: binding.identityMlkem768Pub,
+                    identityEd25519Pub: binding.identityEd25519Pub,
+                    signingKeyId: binding.signingKeyId,
+                    serverSignature: binding.serverSignature,
+                  },
+                  signedPrekeyX25519Pub:
+                    upload?.signedPrekeyX25519Pub ?? new Uint8Array(0),
+                  signedPrekeyMlkem768Pub:
+                    upload?.signedPrekeyMlkem768Pub ?? new Uint8Array(0),
+                  signedPrekeySig: upload?.signedPrekeySig ?? new Uint8Array(0),
+                  onetimePrekeyId: 0,
+                },
+              }),
+            );
+          }
+          mgrMock.client.fetchPeerPreKeyBundle.mockImplementation(
+            async (req) => {
+              const resp = senderBundleByPeerId.get(req?.peerId ?? "");
+              if (!resp) {
+                return create(FetchPeerPreKeyBundleResponseSchema, {});
+              }
+              return resp;
+            },
+          );
 
           mgrMock.client.listContacts.mockResolvedValue(
             create(ListContactsResponseSchema, {

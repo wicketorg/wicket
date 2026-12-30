@@ -1695,34 +1695,8 @@ func (s *Service) reconcileAdminSnapshot(
 		// Preserve our own MEMBER_JOINED row while newly discovered peers are still
 		// awaiting key verification so materializePromotedPeerTx can fan it out.
 		if preserveOwnJoin != nil {
-			pending, pendErr := q.ListGroupPendingPeersByConversationID(dbCtx, conv.ID)
-			if pendErr != nil {
-				return pendErr
-			}
-			if len(pending) > 0 {
-				if _, existsErr := q.GetGroupEventByEventID(dbCtx, preserveOwnJoin.EventID); errors.Is(existsErr, sql.ErrNoRows) {
-					if _, insErr := q.InsertGroupEvent(dbCtx, sqlcgen.InsertGroupEventParams{
-						EventID:                     preserveOwnJoin.EventID,
-						GroupID:                     preserveOwnJoin.GroupID,
-						EventType:                   preserveOwnJoin.EventType,
-						ActorKeyID:                  preserveOwnJoin.ActorKeyID,
-						TargetKeyID:                 preserveOwnJoin.TargetKeyID,
-						TargetBaseUrlCiphertext:     preserveOwnJoin.TargetBaseUrlCiphertext,
-						TargetBaseUrlNonce:          preserveOwnJoin.TargetBaseUrlNonce,
-						TargetDisplayNameCiphertext: preserveOwnJoin.TargetDisplayNameCiphertext,
-						TargetDisplayNameNonce:      preserveOwnJoin.TargetDisplayNameNonce,
-						EncryptedName:               preserveOwnJoin.EncryptedName,
-						SuccessorKeyID:              preserveOwnJoin.SuccessorKeyID,
-						InviteID:                    preserveOwnJoin.InviteID,
-						InviteProofCiphertext:       preserveOwnJoin.InviteProofCiphertext,
-						InviteProofNonce:            preserveOwnJoin.InviteProofNonce,
-						EventSignature:              preserveOwnJoin.EventSignature,
-						TimestampUnixMs:             preserveOwnJoin.TimestampUnixMs,
-						ReceivedAt:                  preserveOwnJoin.ReceivedAt,
-					}); insErr != nil {
-						return insErr
-					}
-				}
+			if err := preserveOwnJoinForPendingPeersTx(dbCtx, q, conv.ID, *preserveOwnJoin); err != nil {
+				return err
 			}
 		}
 
@@ -1864,4 +1838,44 @@ func (s *Service) findMemberPeerID(ctx context.Context, q *sqlcgen.Queries, memb
 		}
 	}
 	return ""
+}
+
+func preserveOwnJoinForPendingPeersTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	convID int64,
+	ownJoin sqlcgen.GroupEvent,
+) error {
+	pending, err := q.ListGroupPendingPeersByConversationID(ctx, convID)
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	if _, getErr := q.GetGroupEventByEventID(ctx, ownJoin.EventID); getErr == nil {
+		return nil
+	} else if !errors.Is(getErr, sql.ErrNoRows) {
+		return getErr
+	}
+	_, err = q.InsertGroupEvent(ctx, sqlcgen.InsertGroupEventParams{
+		EventID:                     ownJoin.EventID,
+		GroupID:                     ownJoin.GroupID,
+		EventType:                   ownJoin.EventType,
+		ActorKeyID:                  ownJoin.ActorKeyID,
+		TargetKeyID:                 ownJoin.TargetKeyID,
+		TargetBaseUrlCiphertext:     ownJoin.TargetBaseUrlCiphertext,
+		TargetBaseUrlNonce:          ownJoin.TargetBaseUrlNonce,
+		TargetDisplayNameCiphertext: ownJoin.TargetDisplayNameCiphertext,
+		TargetDisplayNameNonce:      ownJoin.TargetDisplayNameNonce,
+		EncryptedName:               ownJoin.EncryptedName,
+		SuccessorKeyID:              ownJoin.SuccessorKeyID,
+		InviteID:                    ownJoin.InviteID,
+		InviteProofCiphertext:       ownJoin.InviteProofCiphertext,
+		InviteProofNonce:            ownJoin.InviteProofNonce,
+		EventSignature:              ownJoin.EventSignature,
+		TimestampUnixMs:             ownJoin.TimestampUnixMs,
+		ReceivedAt:                  ownJoin.ReceivedAt,
+	})
+	return err
 }

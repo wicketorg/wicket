@@ -217,6 +217,15 @@ func e2eeEncryptPairwise(
 			Ed25519Pub:  bind.GetIdentityEd25519Pub(),
 		}
 		recvServerKey := activeServerKey(t, receiver)
+		var initMode e2ee.PQXDHInitMode = &e2ee.PQXDHInitSignedPreKeyOnly{}
+		if b.GetOnetimePrekeyId() != 0 {
+			initMode = &e2ee.PQXDHInitWithOneTimePreKey{
+				ID:          b.GetOnetimePrekeyId(),
+				X25519Pub:   b.GetOnetimePrekeyX25519Pub(),
+				MLKEM768Pub: b.GetOnetimePrekeyMlkem768Pub(),
+				Sig:         b.GetOnetimePrekeySig(),
+			}
+		}
 		initRes, err := e2ee.PQXDHInitiate(e2ee.PQXDHInitParams{
 			SuiteID:              recvServerKey.SuiteID,
 			AliceSigningKeyID:    senderKeyID,
@@ -229,10 +238,7 @@ func e2eeEncryptPairwise(
 			BobSPKX25519Pub:      b.GetSignedPrekeyX25519Pub(),
 			BobSPKMLKEM768Pub:    b.GetSignedPrekeyMlkem768Pub(),
 			BobSPKSig:            b.GetSignedPrekeySig(),
-			OneTimePreKeyID:      b.GetOnetimePrekeyId(),
-			BobOPKX25519Pub:      b.GetOnetimePrekeyX25519Pub(),
-			BobOPKMLKEM768Pub:    b.GetOnetimePrekeyMlkem768Pub(),
-			BobOPKSig:            b.GetOnetimePrekeySig(),
+			Mode:                 initMode,
 		})
 		if err != nil {
 			t.Fatalf("PQXDHInitiate(%s -> %s): %v", sender.host, receiver.host, err)
@@ -307,15 +313,17 @@ func e2eeDecryptPairwise(
 				senderServerKey.PublicKey = row.PublicKey
 			}
 		}
-		var opkX *ecdh.PrivateKey
-		var opkKEM *mlkem.DecapsulationKey768
+		var respMode e2ee.PQXDHRespondMode = &e2ee.PQXDHRespondSignedPreKeyOnly{}
 		if hdr.InitExt.OneTimePreKeyID != 0 {
 			sec, ok := receiver.e2ee.opks[hdr.InitExt.OneTimePreKeyID]
 			if !ok {
 				t.Fatalf("unknown OPK ID %d on %s", hdr.InitExt.OneTimePreKeyID, receiver.host)
 			}
-			opkX = sec.xPriv
-			opkKEM = sec.kemDK
+			respMode = &e2ee.PQXDHRespondWithOneTimePreKey{
+				ID:         hdr.InitExt.OneTimePreKeyID,
+				X25519Priv: sec.xPriv,
+				MLKEM768DK: sec.kemDK,
+			}
 		}
 		sk, err := e2ee.PQXDHRespond(e2ee.PQXDHRespondParams{
 			SuiteID:                senderServerKey.SuiteID,
@@ -328,9 +336,7 @@ func e2eeDecryptPairwise(
 			BobIdentity:            receiver.e2ee.identity,
 			BobSPKX25519Priv:       receiver.e2ee.spkXPriv,
 			BobSPKMLKEM768DK:       receiver.e2ee.spkKEMDK,
-			OneTimePreKeyID:        hdr.InitExt.OneTimePreKeyID,
-			BobOPKX25519Priv:       opkX,
-			BobOPKMLKEM768DK:       opkKEM,
+			Mode:                   respMode,
 			EphemeralX25519Pub:     hdr.InitExt.EphemeralX25519Pub,
 			KEMCiphertext:          hdr.InitExt.KEMCiphertext,
 		})

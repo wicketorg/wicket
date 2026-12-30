@@ -12,12 +12,15 @@ import (
 
 const ackPendingSenderKeyDistribution = `-- name: AckPendingSenderKeyDistribution :execrows
 UPDATE pending_sender_key_distributions
-SET acked_at = COALESCE(acked_at, ?)
-WHERE distribution_id = ?
+SET acked_at = CASE
+    WHEN CAST(?1 AS INTEGER) < created_at THEN created_at
+    ELSE CAST(?1 AS INTEGER)
+END
+WHERE distribution_id = ?2 AND acked_at IS NULL
 `
 
 type AckPendingSenderKeyDistributionParams struct {
-	AckedAt        sql.NullInt64
+	AckedAt        int64
 	DistributionID string
 }
 
@@ -480,7 +483,11 @@ func (q *Queries) PruneExpiredPendingSenderKeyDistributions(ctx context.Context,
 const updateMessageVaultCiphertext = `-- name: UpdateMessageVaultCiphertext :execrows
 UPDATE messages
 SET vault_nonce = ?, vault_ciphertext = ?, updated_at = ?
-WHERE conversation_id = ? AND public_id = ?
+WHERE conversation_id = ?
+  AND public_id = ?
+  AND is_system = 0
+  AND vault_nonce IS NULL
+  AND vault_ciphertext IS NULL
 `
 
 type UpdateMessageVaultCiphertextParams struct {
@@ -528,21 +535,22 @@ func (q *Queries) UpdateOwnerKeyVaultBindingIfMatches(ctx context.Context, arg U
 const updateOwnerKeyVaultPRF = `-- name: UpdateOwnerKeyVaultPRF :one
 UPDATE owner_key_vault
 SET
-    identity_binding_proto = ?,
-    prf_wrapped_master_key = ?,
-    prf_salt = ?,
-    prf_credential_id = ?,
-    updated_at = ?
-WHERE id = 1
+    identity_binding_proto = ?1,
+    prf_wrapped_master_key = ?2,
+    prf_salt = ?3,
+    prf_credential_id = ?4,
+    updated_at = ?5
+WHERE id = 1 AND identity_binding_proto = ?6
 RETURNING id, identity_binding_proto, prf_wrapped_master_key, prf_salt, prf_credential_id, updated_at
 `
 
 type UpdateOwnerKeyVaultPRFParams struct {
-	IdentityBindingProto []byte
-	PrfWrappedMasterKey  []byte
-	PrfSalt              []byte
-	PrfCredentialID      []byte
-	UpdatedAt            int64
+	IdentityBindingProto         []byte
+	PrfWrappedMasterKey          []byte
+	PrfSalt                      []byte
+	PrfCredentialID              []byte
+	UpdatedAt                    int64
+	ExpectedIdentityBindingProto []byte
 }
 
 func (q *Queries) UpdateOwnerKeyVaultPRF(ctx context.Context, arg UpdateOwnerKeyVaultPRFParams) (OwnerKeyVault, error) {
@@ -552,6 +560,7 @@ func (q *Queries) UpdateOwnerKeyVaultPRF(ctx context.Context, arg UpdateOwnerKey
 		arg.PrfSalt,
 		arg.PrfCredentialID,
 		arg.UpdatedAt,
+		arg.ExpectedIdentityBindingProto,
 	)
 	var i OwnerKeyVault
 	err := row.Scan(
@@ -611,51 +620,4 @@ func (q *Queries) UpdateRatchetStateCAS(ctx context.Context, arg UpdateRatchetSt
 		return 0, err
 	}
 	return result.RowsAffected()
-}
-
-const upsertOwnerKeyVault = `-- name: UpsertOwnerKeyVault :one
-INSERT INTO owner_key_vault (
-    id,
-    identity_binding_proto,
-    prf_wrapped_master_key,
-    prf_salt,
-    prf_credential_id,
-    updated_at
-)
-VALUES (1, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET
-    identity_binding_proto = excluded.identity_binding_proto,
-    prf_wrapped_master_key = excluded.prf_wrapped_master_key,
-    prf_salt = excluded.prf_salt,
-    prf_credential_id = excluded.prf_credential_id,
-    updated_at = excluded.updated_at
-RETURNING id, identity_binding_proto, prf_wrapped_master_key, prf_salt, prf_credential_id, updated_at
-`
-
-type UpsertOwnerKeyVaultParams struct {
-	IdentityBindingProto []byte
-	PrfWrappedMasterKey  []byte
-	PrfSalt              []byte
-	PrfCredentialID      []byte
-	UpdatedAt            int64
-}
-
-func (q *Queries) UpsertOwnerKeyVault(ctx context.Context, arg UpsertOwnerKeyVaultParams) (OwnerKeyVault, error) {
-	row := q.db.QueryRowContext(ctx, upsertOwnerKeyVault,
-		arg.IdentityBindingProto,
-		arg.PrfWrappedMasterKey,
-		arg.PrfSalt,
-		arg.PrfCredentialID,
-		arg.UpdatedAt,
-	)
-	var i OwnerKeyVault
-	err := row.Scan(
-		&i.ID,
-		&i.IdentityBindingProto,
-		&i.PrfWrappedMasterKey,
-		&i.PrfSalt,
-		&i.PrfCredentialID,
-		&i.UpdatedAt,
-	)
-	return i, err
 }

@@ -459,3 +459,36 @@ func TestFoldGroupRenamedEncryptedIdempotency(t *testing.T) {
 		t.Fatalf("EncryptedName = %x, want %x", got.EncryptedName, encName)
 	}
 }
+
+func TestFoldLocalMembershipInvariants(t *testing.T) {
+	t.Parallel()
+
+	snap := &wicketv1.GroupSnapshot{
+		GroupId:          "grp-membership",
+		SnapshotAtUnixMs: 2000,
+		Roster: []*wicketv1.GroupMemberRef{
+			{KeyId: "owner-key", Role: group.RoleOwner},
+			{KeyId: "member-key", Role: group.RoleMember},
+		},
+	}
+
+	// Active member has LocalMemberActive, valid role, and LeftAtUnixMs == 0.
+	activeFold, err := group.Fold(snap, nil, "member-key", 9999)
+	if err != nil {
+		t.Fatalf("Fold(active): %v", err)
+	}
+	activeMem := activeFold.Membership()
+	if activeMem.State != group.LocalMemberActive || activeMem.Role != group.RoleMember || activeMem.LeftAtUnixMs != 0 {
+		t.Fatalf("active Membership() = %+v, want active member with leftAt=0", activeMem)
+	}
+
+	// Absent member has LocalMemberLeft, empty role, and non-zero LeftAtUnixMs (falls back to snapshot timestamp when fallbackLeftAtMs == 0).
+	absentFold, err := group.Fold(snap, nil, "absent-key", 0)
+	if err != nil {
+		t.Fatalf("Fold(absent): %v", err)
+	}
+	absentMem := absentFold.Membership()
+	if absentMem.State != group.LocalMemberLeft || absentMem.Role != "" || absentMem.LeftAtUnixMs != 2000 {
+		t.Fatalf("absent Membership() = %+v, want left with role='' and leftAt=2000", absentMem)
+	}
+}

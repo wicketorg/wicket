@@ -6,7 +6,7 @@ ON CONFLICT (message_id, peer_id) DO UPDATE SET
     error_message = excluded.error_message,
     updated_at = excluded.updated_at;
 
--- name: UpdateMessageDeliveryStatus :exec
+-- name: UpdateMessageDeliveryStatus :execrows
 UPDATE message_deliveries
 SET status = ?, error_message = ?, updated_at = ?
 WHERE message_id = ? AND peer_id = ? AND status = 'pending';

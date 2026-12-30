@@ -26,6 +26,7 @@ order: 2
 | Sender Key previous receiver chains | Up to 3 previous chains per `(group_id, sender)`, 7-day TTL |
 | Sender Key rotation threshold | 100 messages or 7 days, plus on member leave, removal, or server key rotation |
 | Pending Sender Key distributions (`pending_sender_key_distributions`) | 64 unacked rows per `(sender_peer_id, group_id)` cap (`ResourceExhausted` above cap); 30-day unacked retention; 14-day acked retention (7-day control-outbox retry window + 7-day margin); list page size 64 |
+| Sender Key distribution replay window (`DeliverSenderKeyDistribution`) | `sent_at_unix_ms` must be positive, strictly less than `14d - 5m` old, and at most `+5m` ahead of local time |
 | One-time pre-key pool low-water warning (`prekey_pool_low`) | 10 unconsumed pre-keys |
 | One-time pre-key upload limit | 200 per `UploadPreKeyBundle` request; 1000 total unconsumed cap |
 

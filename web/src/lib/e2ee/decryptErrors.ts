@@ -1,30 +1,5 @@
 import { ConnectError } from "@connectrpc/connect";
 
-export const PERMANENT_PROTO_ERROR_CODES = [
-  "UnsupportedSuite",
-  "InvalidKey",
-  "InvalidSignature",
-  "InvalidEnvelope",
-  "KeyIdMismatch",
-  "TimestampOutOfWindow",
-  "InvalidPrekeyId",
-  "MissingBinding",
-  "InvalidBinding",
-  "AeadFailed",
-  "InvalidHeader",
-  "InvalidPadding",
-  "InvalidCipherSuite",
-  "ReplayRejected",
-  "MaxSkipExceeded",
-  "DuplicateOrStaleMessage",
-  "ChainExhausted",
-  "SenderKeyMismatch",
-  "InvalidGroupMetaVersion",
-  "MetaKeyConflict",
-  "StaleMetaKeyVersion",
-  "InvalidUtf8",
-] as const;
-
 export const PERMANENT_DECRYPT_ERROR_MESSAGES = [
   "Unexpected sender key distribution content type",
   "Conflicting group metadata key",
@@ -82,10 +57,8 @@ export function isPermanentDecryptError(err: unknown): boolean {
   if (!msg) {
     return false;
   }
-  for (const code of PERMANENT_PROTO_ERROR_CODES) {
-    if (msg.includes(code)) {
-      return true;
-    }
+  if (msg.includes("ProtoError:")) {
+    return true;
   }
   for (const pattern of PERMANENT_DECRYPT_ERROR_MESSAGES) {
     if (msg.includes(pattern)) {

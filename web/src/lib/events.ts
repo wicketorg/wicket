@@ -114,7 +114,9 @@ export function applyEventToCache(
     }
     case "messageStatusChanged": {
       const change = resp.event.value;
-      const updated = updateMessageStatusInCache(queryClient, change);
+      const updated = updateMessageStatusInCache(queryClient, change, {
+        allowRetryTransition: true,
+      });
       if (!updated) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.messages(change.conversationId),
@@ -198,7 +200,9 @@ export function applyEventToCache(
     }
     case "messageDeliveryChanged": {
       const change = resp.event.value;
-      const updated = updateMessageDeliveryInCache(queryClient, change);
+      const updated = updateMessageDeliveryInCache(queryClient, change, {
+        allowRetryTransition: true,
+      });
       if (!updated) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.messages(change.conversationId),
@@ -382,7 +386,9 @@ export function useEventStream(
               const evType = createdMsg?.systemEvent?.type;
               if (
                 createdMsg?.isSystem &&
-                (evType === "MEMBER_REMOVED" || evType === "MEMBER_LEFT")
+                (evType === "MEMBER_REMOVED" ||
+                  evType === "MEMBER_LEFT" ||
+                  evType === "MEMBER_JOINED")
               ) {
                 onGroupMembershipChangeRef.current?.(createdMsg);
               } else if (

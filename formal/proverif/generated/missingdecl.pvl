@@ -110,7 +110,7 @@ const nat_1952: bitstring.
 const nat_20: bitstring.
 (* referenced by: crypto_core_proto__DOMAIN_GROUP_NAME, crypto_core_proto__DOMAIN_ID_MLKEM768, crypto_core_proto__DOMAIN_SERVER_KEY, crypto_core_proto__ProtoError_cast_to_repr *)
 const nat_21: bitstring.
-(* referenced by: crypto_core_proto__DOMAIN_PAIRING_AAD, crypto_core_proto__DOMAIN_PAIRING_SAS, crypto_core_proto__DOMAIN_RECOVERY_KIT *)
+(* referenced by: crypto_core_proto__DOMAIN_PAIRING_AAD, crypto_core_proto__DOMAIN_PAIRING_SAS, crypto_core_proto__DOMAIN_RECOVERY_KIT, crypto_core_proto__ProtoError_cast_to_repr *)
 const nat_22: bitstring.
 (* referenced by: crypto_core_proto__DOMAIN_KEY_ROTATION, crypto_core_proto__DOMAIN_RATCHET_STATE *)
 const nat_23: bitstring.

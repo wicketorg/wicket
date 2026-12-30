@@ -298,8 +298,14 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 }
 
 const insertConversation = `-- name: InsertConversation :one
-INSERT INTO conversations (public_id, kind, created_at, updated_at)
-VALUES (?, ?, ?, ?)
+INSERT INTO conversations (public_id, kind, own_role, created_at, updated_at)
+VALUES (
+    ?1,
+    ?2,
+    CASE WHEN ?2 = 'group' THEN 'member' ELSE '' END,
+    ?3,
+    ?4
+)
 RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 `
 
@@ -1098,8 +1104,8 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 
 const markConversationLeft = `-- name: MarkConversationLeft :exec
 UPDATE conversations
-SET left_at = ?, updated_at = ?
-WHERE id = ?
+SET left_at = ?, own_role = '', updated_at = ?
+WHERE id = ? AND kind = 'group'
 `
 
 type MarkConversationLeftParams struct {
@@ -1131,8 +1137,8 @@ func (q *Queries) TouchConversation(ctx context.Context, arg TouchConversationPa
 
 const updateMessageStatus = `-- name: UpdateMessageStatus :one
 UPDATE messages
-SET status = ?, error_message = ?, updated_at = ?
-WHERE id = ?
+SET status = ?1, error_message = ?2, updated_at = ?3
+WHERE id = ?4 AND status = ?5
 RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
 `
 
@@ -1141,6 +1147,7 @@ type UpdateMessageStatusParams struct {
 	ErrorMessage string
 	UpdatedAt    int64
 	ID           int64
+	FromStatus   string
 }
 
 func (q *Queries) UpdateMessageStatus(ctx context.Context, arg UpdateMessageStatusParams) (Message, error) {
@@ -1149,6 +1156,7 @@ func (q *Queries) UpdateMessageStatus(ctx context.Context, arg UpdateMessageStat
 		arg.ErrorMessage,
 		arg.UpdatedAt,
 		arg.ID,
+		arg.FromStatus,
 	)
 	var i Message
 	err := row.Scan(

@@ -55,32 +55,75 @@ export interface UpsertMessageOptions {
   allowRetryTransition?: boolean;
 }
 
-function shouldKeepExistingStatus(
-  existing: Message,
-  incoming: Message,
-  options?: UpsertMessageOptions,
-): boolean {
-  if (incoming.status !== MessageStatus.PENDING) {
-    return false;
+export interface MessageStatusSnapshot {
+  status: MessageStatus;
+  errorMessage: string;
+  deliveredCount: number;
+  pendingCount: number;
+  failedCount: number;
+}
+
+function toStatusSnapshot(msg: Message): MessageStatusSnapshot {
+  return {
+    status: msg.status,
+    errorMessage: msg.errorMessage,
+    deliveredCount: msg.deliveredCount,
+    pendingCount: msg.pendingCount,
+    failedCount: msg.failedCount,
+  };
+}
+
+/**
+ * Pure monotonic state transition for cached message delivery status and
+ * per-recipient counts. Prevents out-of-order SSE events or late RPC responses
+ * from regressing terminal statuses or lowering delivered counts.
+ */
+export function mergeMessageStatus(
+  current: MessageStatusSnapshot,
+  incoming: MessageStatusSnapshot,
+  opts?: UpsertMessageOptions,
+): MessageStatusSnapshot {
+  if (current.status === MessageStatus.RECEIVED) {
+    if (incoming.status !== MessageStatus.RECEIVED) {
+      return current;
+    }
+    return incoming;
   }
-  if (existing.status === MessageStatus.SENT) {
-    return true;
+
+  if (current.status === MessageStatus.SENT) {
+    if (
+      incoming.status !== MessageStatus.SENT ||
+      incoming.deliveredCount < current.deliveredCount
+    ) {
+      return current;
+    }
+    return incoming;
   }
+
+  if (incoming.deliveredCount < current.deliveredCount) {
+    return current;
+  }
+
+  if (current.status === MessageStatus.FAILED) {
+    if (
+      incoming.status === MessageStatus.PENDING &&
+      !opts?.allowRetryTransition
+    ) {
+      return current;
+    }
+    return incoming;
+  }
+
   if (
-    existing.status === MessageStatus.FAILED &&
-    !options?.allowRetryTransition
+    current.status === MessageStatus.PENDING &&
+    incoming.status === MessageStatus.PENDING &&
+    !opts?.allowRetryTransition &&
+    incoming.failedCount < current.failedCount
   ) {
-    return true;
+    return current;
   }
-  if (
-    existing.status === MessageStatus.PENDING &&
-    (existing.deliveredCount > incoming.deliveredCount ||
-      (!options?.allowRetryTransition &&
-        existing.failedCount > incoming.failedCount))
-  ) {
-    return true;
-  }
-  return false;
+
+  return incoming;
 }
 
 /**
@@ -109,17 +152,16 @@ export function upsertMessageInCache(
         }
         replaced = true;
         const current = page.messages[idx];
-        const nextMessage =
-          current && shouldKeepExistingStatus(current, message, options)
-            ? {
-                ...message,
-                status: current.status,
-                errorMessage: current.errorMessage,
-                deliveredCount: current.deliveredCount,
-                pendingCount: current.pendingCount,
-                failedCount: current.failedCount,
-              }
-            : message;
+        const nextMessage = current
+          ? {
+              ...message,
+              ...mergeMessageStatus(
+                toStatusSnapshot(current),
+                toStatusSnapshot(message),
+                options,
+              ),
+            }
+          : message;
         const nextMessages = [...page.messages];
         nextMessages[idx] = nextMessage;
         return { ...page, messages: nextMessages };
@@ -157,6 +199,7 @@ export function updateMessageStatusInCache(
     status: MessageStatus;
     errorMessage: string;
   },
+  options?: UpsertMessageOptions,
 ): boolean {
   let found = false;
   queryClient.setQueryData<InfiniteData<ListMessagesResponse>>(
@@ -174,10 +217,19 @@ export function updateMessageStatusInCache(
         const nextMessages = [...page.messages];
         const current = nextMessages[idx];
         if (current) {
+          const currentSnapshot = toStatusSnapshot(current);
+          const merged = mergeMessageStatus(
+            currentSnapshot,
+            {
+              ...currentSnapshot,
+              status: update.status,
+              errorMessage: update.errorMessage,
+            },
+            options,
+          );
           nextMessages[idx] = {
             ...current,
-            status: update.status,
-            errorMessage: update.errorMessage,
+            ...merged,
           };
         }
         return { ...page, messages: nextMessages };
@@ -202,6 +254,7 @@ export function updateMessageDeliveryInCache(
     pendingCount: number;
     failedCount: number;
   },
+  options?: UpsertMessageOptions,
 ): boolean {
   let found = false;
   queryClient.setQueryData<InfiniteData<ListMessagesResponse>>(
@@ -219,12 +272,21 @@ export function updateMessageDeliveryInCache(
         const nextMessages = [...page.messages];
         const current = nextMessages[idx];
         if (current) {
+          const currentSnapshot = toStatusSnapshot(current);
+          const merged = mergeMessageStatus(
+            currentSnapshot,
+            {
+              ...currentSnapshot,
+              status: update.status,
+              deliveredCount: update.deliveredCount,
+              pendingCount: update.pendingCount,
+              failedCount: update.failedCount,
+            },
+            options,
+          );
           nextMessages[idx] = {
             ...current,
-            status: update.status,
-            deliveredCount: update.deliveredCount,
-            pendingCount: update.pendingCount,
-            failedCount: update.failedCount,
+            ...merged,
           };
         }
         return { ...page, messages: nextMessages };
