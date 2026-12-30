@@ -58,7 +58,7 @@ Recovering a passkey restores sign-in access only. Afterward, use WebAuthn PRF f
 
    | Deployment | Command |
    | --- | --- |
-   | Binary | `WICKET_KEY_ENCRYPTION_KEY_FILE=./kek.key ./bin/wicket recover --data-dir ./data` |
+   | Binary | `WICKET_KEY_ENCRYPTION_KEY_FILE=./kek.key ./wicket recover --data-dir ./data` |
    | Docker Compose | `docker compose exec wicket docker-entrypoint.sh recover --data-dir /data` |
    | Fly.io | `fly ssh console -C "su-exec wicket /usr/local/bin/wicket recover --data-dir /data"` |
 

@@ -1,7 +1,7 @@
 services:
   wicket:
-    build: .
-    image: wicket:local
+    # build: .
+    image: ghcr.io/wicketorg/wicket:latest
     restart: unless-stopped
     ports:
       - "${WICKET_PORT:-8080}:8080"
