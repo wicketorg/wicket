@@ -53,6 +53,14 @@ import {
   wrapMasterKeyWithPrf,
 } from "./keys";
 import {
+  type DecryptedMessageResult,
+  type MessageDecryptState,
+  MessageDecryptStore,
+  type PendingVaultSave,
+  UNDECRYPTABLE_TEXT,
+  type VaultSaveFlushDeps,
+} from "./messageDecryptStore";
+import {
   decodePairingV2Uri,
   derivePairingSas,
   encodePairingV2Uri,
@@ -64,6 +72,20 @@ import {
   sealPairingMasterKey,
   unsealPairingMasterKey,
 } from "./pairing";
+import {
+  evaluatePeerTofuPinTransition,
+  evaluateRatchetVersionFloor,
+  type PeerTofuPinCandidate,
+  type PeerTofuPinRejectReason,
+  type PeerTofuPinState,
+  type PeerTofuPinTransition,
+  PeerTrustStore,
+  type RatchetVersionCheckResult,
+  type RatchetVersionFloorState,
+  type SerializedPeerPin,
+  validatePeerPinServerKey,
+  validatePeerTofuPinIntact,
+} from "./peerTrustStore";
 import { pqxdhInitiate, pqxdhRespond } from "./pqxdh";
 import {
   generateX25519KeyPair,
@@ -88,6 +110,14 @@ import {
   shouldInitiatorWin,
 } from "./ratchet";
 import {
+  ALL_INVALIDATION_SCOPES,
+  type E2EEInvalidationScope,
+  type E2EEScopeVersions,
+  type E2EESnapshot,
+  type ScopeEmitOptions,
+  ScopeNotifier,
+} from "./scopeNotifier";
+import {
   createSenderKeyReceiverStore,
   createSenderKeyState,
   decodeGroupMetaKeyBody,
@@ -110,11 +140,8 @@ import {
   serializeSenderKeyState,
   shouldRotateSenderKey,
 } from "./sender-keys";
-import {
-  createIndexedDbKeyCache,
-  type KeyCache,
-  type SealedPendingDistribution,
-} from "./storage";
+import { createIndexedDbKeyCache, type KeyCache } from "./storage";
+import { UnlockedSession, zeroizeIdentity } from "./unlockedSession";
 import {
   decryptContactNickname,
   decryptRatchetState,
@@ -125,11 +152,37 @@ import {
 } from "./vault";
 import { loadCryptoCoreWasm } from "./wasmLoader";
 
+export {
+  ALL_INVALIDATION_SCOPES,
+  type DecryptedMessageResult,
+  type E2EEInvalidationScope,
+  type E2EEScopeVersions,
+  type E2EESnapshot,
+  evaluatePeerTofuPinTransition,
+  evaluateRatchetVersionFloor,
+  type MessageDecryptState,
+  MessageDecryptStore,
+  type PeerTofuPinCandidate,
+  type PeerTofuPinRejectReason,
+  type PeerTofuPinState,
+  type PeerTofuPinTransition,
+  PeerTrustStore,
+  type PendingVaultSave,
+  type RatchetVersionCheckResult,
+  type RatchetVersionFloorState,
+  type ScopeEmitOptions,
+  ScopeNotifier,
+  type SerializedPeerPin,
+  UNDECRYPTABLE_TEXT,
+  type VaultSaveFlushDeps,
+  validatePeerPinServerKey,
+  validatePeerTofuPinIntact,
+};
+
 export const OWNER_PREKEYS_SESSION_ID = "owner-prekeys";
 export const PREKEY_BATCH_SIZE = 20;
 export const PREKEY_REPLENISH_THRESHOLD = 10;
 export const HISTORY_DECRYPT_CHUNK_SIZE = 20;
-export const UNDECRYPTABLE_TEXT = "Unable to decrypt message";
 export const ENCRYPTED_PREVIEW_LOCKED = "Encrypted message";
 export const DECRYPTING_PREVIEW = "Decrypting...";
 
@@ -262,29 +315,6 @@ interface SerializedPeerSenderKeyRecord {
   receiverStoreB64: string;
 }
 
-interface SerializedPeerPinServerKey {
-  suiteId: string;
-  publicKey: string;
-}
-
-interface SerializedPeerPin {
-  version: 1;
-  peerId: string;
-  ownerIdentityId: string;
-  identityX25519Pub: string;
-  identityMlkem768Pub: string;
-  identityEd25519Pub: string;
-  serverKeyId: string;
-  serverSuiteId: string;
-  serverPublicKey: string;
-  serverKeys: Record<string, SerializedPeerPinServerKey>;
-}
-
-interface PeerPinEntry {
-  version: bigint;
-  record: SerializedPeerPin;
-}
-
 export interface RecoveryKitBundle {
   recoveryText: string;
   recoveryUri: string;
@@ -309,361 +339,6 @@ export type VaultState =
   | { phase: "needs_setup"; substate: "error"; error: Error }
   | { phase: "locked"; pairing: PairingClientState }
   | { phase: "unlocked" };
-
-export type E2EEInvalidationScope =
-  "messages" | "group_names" | "contact_nicknames";
-
-export interface E2EEScopeVersions {
-  readonly messages: number;
-  readonly groupNames: number;
-  readonly contactNicknames: number;
-}
-
-const ALL_INVALIDATION_SCOPES: readonly E2EEInvalidationScope[] = [
-  "messages",
-  "group_names",
-  "contact_nicknames",
-];
-
-export interface PendingVaultSave {
-  conversationId: string;
-  messageId: string;
-  vaultNonce: Uint8Array;
-  vaultCiphertext: Uint8Array;
-}
-
-export type MessageDecryptState =
-  | {
-      phase: "decrypting";
-      promise: Promise<DecryptedMessageResult>;
-    }
-  | {
-      phase: "decrypted_persisted";
-      text: string;
-    }
-  | {
-      phase: "decrypted_pending_vault_save";
-      text: string;
-      pendingSave: PendingVaultSave;
-    }
-  | {
-      phase: "locked_pending_vault_save";
-      pendingSave: PendingVaultSave;
-    }
-  | {
-      phase: "permanently_undecryptable";
-    };
-
-export type PeerTofuPinState =
-  | { phase: "unpinned" }
-  | {
-      phase: "pinned";
-      version: bigint;
-      record: SerializedPeerPin;
-    };
-
-export type PeerTofuPinRejectReason =
-  | "missing_or_rolled_back"
-  | "version_rollback"
-  | "identity_mismatch"
-  | "server_key_mismatch";
-
-export type PeerTofuPinTransition =
-  | {
-      action: "create_initial";
-      nextVersion: bigint;
-      record: SerializedPeerPin;
-    }
-  | {
-      action: "verified_unchanged";
-      version: bigint;
-      record: SerializedPeerPin;
-    }
-  | {
-      action: "rotate_server_key";
-      expectedVersion: bigint;
-      nextVersion: bigint;
-      record: SerializedPeerPin;
-    }
-  | {
-      action: "reject";
-      reason: PeerTofuPinRejectReason;
-      message: string;
-    };
-
-export type RatchetVersionFloorState =
-  { phase: "untracked" } | { phase: "tracked"; floor: bigint };
-
-export type RatchetVersionCheckResult =
-  | { ok: true; nextState: RatchetVersionFloorState }
-  | {
-      ok: false;
-      reason: "missing_state" | "version_rollback";
-      message: string;
-    };
-
-export function evaluateRatchetVersionFloor(
-  sessionId: string,
-  localState: RatchetVersionFloorState,
-  remoteExists: boolean,
-  remoteVersion: bigint,
-): RatchetVersionCheckResult {
-  if (!remoteExists) {
-    if (localState.phase === "tracked" && localState.floor > 0n) {
-      return {
-        ok: false,
-        reason: "missing_state",
-        message: `Encrypted session state rollback detected or state missing for ${sessionId} (expected version >= ${localState.floor}). If you restored the server from a backup, reset local sync state in Settings.`,
-      };
-    }
-    return { ok: true, nextState: localState };
-  }
-  if (localState.phase === "tracked" && remoteVersion < localState.floor) {
-    return {
-      ok: false,
-      reason: "version_rollback",
-      message: `Encrypted session state rollback detected for ${sessionId} (server version ${remoteVersion}, local floor ${localState.floor}). If you restored the server from a backup, reset local sync state in Settings.`,
-    };
-  }
-  return { ok: true, nextState: { phase: "tracked", floor: remoteVersion } };
-}
-
-function samePeerPinIdentity(
-  a: SerializedPeerPin,
-  b: SerializedPeerPin,
-): boolean {
-  return (
-    a.ownerIdentityId === b.ownerIdentityId &&
-    a.identityX25519Pub === b.identityX25519Pub &&
-    a.identityMlkem768Pub === b.identityMlkem768Pub &&
-    a.identityEd25519Pub === b.identityEd25519Pub
-  );
-}
-
-export function evaluatePeerTofuPinTransition(
-  peerId: string,
-  localState: PeerTofuPinState,
-  remoteState: PeerTofuPinState,
-  candidate: {
-    ownerIdentityId: string;
-    identityPublic: OwnerIdentityPublicKeys;
-    serverKeyId: string;
-    serverSuiteId: string;
-    serverPublicKey: Uint8Array;
-  },
-  hasExistingSession: boolean,
-): PeerTofuPinTransition {
-  if (remoteState.phase === "unpinned") {
-    if (localState.phase === "pinned" || hasExistingSession) {
-      return {
-        action: "reject",
-        reason: "missing_or_rolled_back",
-        message: `TOFU pin missing or rolled back for peer ${peerId}.`,
-      };
-    }
-    const record: SerializedPeerPin = {
-      version: 1,
-      peerId,
-      ownerIdentityId: candidate.ownerIdentityId,
-      identityX25519Pub: base64Encode(candidate.identityPublic.x25519),
-      identityMlkem768Pub: base64Encode(candidate.identityPublic.mlkem768),
-      identityEd25519Pub: base64Encode(candidate.identityPublic.ed25519),
-      serverKeyId: candidate.serverKeyId,
-      serverSuiteId: candidate.serverSuiteId,
-      serverPublicKey: base64Encode(candidate.serverPublicKey),
-      serverKeys: {
-        [candidate.serverKeyId]: {
-          suiteId: candidate.serverSuiteId,
-          publicKey: base64Encode(candidate.serverPublicKey),
-        },
-      },
-    };
-    return { action: "create_initial", nextVersion: 1n, record };
-  }
-
-  const stored = remoteState.record;
-  if (localState.phase === "pinned") {
-    if (remoteState.version < localState.version) {
-      return {
-        action: "reject",
-        reason: "version_rollback",
-        message: `TOFU pin rollback detected for peer ${peerId}.`,
-      };
-    }
-    if (!samePeerPinIdentity(stored, localState.record)) {
-      return {
-        action: "reject",
-        reason: "identity_mismatch",
-        message: `Peer identity key changed for ${peerId} (TOFU pin mismatch).`,
-      };
-    }
-  }
-  if (
-    stored.ownerIdentityId !== candidate.ownerIdentityId ||
-    !equalBytes(
-      base64Decode(stored.identityX25519Pub),
-      candidate.identityPublic.x25519,
-    ) ||
-    !equalBytes(
-      base64Decode(stored.identityMlkem768Pub),
-      candidate.identityPublic.mlkem768,
-    ) ||
-    !equalBytes(
-      base64Decode(stored.identityEd25519Pub),
-      candidate.identityPublic.ed25519,
-    )
-  ) {
-    return {
-      action: "reject",
-      reason: "identity_mismatch",
-      message: `Peer identity key changed for ${peerId} (TOFU pin mismatch).`,
-    };
-  }
-
-  const existingServerKey =
-    stored.serverKeys?.[candidate.serverKeyId] ??
-    (localState.phase === "pinned"
-      ? localState.record.serverKeys?.[candidate.serverKeyId]
-      : undefined);
-  if (existingServerKey) {
-    if (
-      existingServerKey.suiteId !== candidate.serverSuiteId ||
-      !equalBytes(
-        base64Decode(existingServerKey.publicKey),
-        candidate.serverPublicKey,
-      )
-    ) {
-      return {
-        action: "reject",
-        reason: "server_key_mismatch",
-        message: `Peer server key mismatch for ${peerId} (TOFU pin mismatch).`,
-      };
-    }
-    return {
-      action: "verified_unchanged",
-      version: remoteState.version,
-      record: stored,
-    };
-  }
-
-  const updated: SerializedPeerPin = {
-    ...stored,
-    serverKeyId: candidate.serverKeyId,
-    serverSuiteId: candidate.serverSuiteId,
-    serverPublicKey: base64Encode(candidate.serverPublicKey),
-    serverKeys: {
-      ...stored.serverKeys,
-      [candidate.serverKeyId]: {
-        suiteId: candidate.serverSuiteId,
-        publicKey: base64Encode(candidate.serverPublicKey),
-      },
-    },
-  };
-  return {
-    action: "rotate_server_key",
-    expectedVersion: remoteState.version,
-    nextVersion: remoteState.version + 1n,
-    record: updated,
-  };
-}
-
-export function validatePeerTofuPinIntact(
-  peerId: string,
-  localState: PeerTofuPinState,
-  remoteState: PeerTofuPinState,
-):
-  | { ok: true }
-  | { ok: false; reason: PeerTofuPinRejectReason; message: string } {
-  if (localState.phase === "unpinned") {
-    return { ok: true };
-  }
-  if (remoteState.phase === "unpinned") {
-    return {
-      ok: false,
-      reason: "missing_or_rolled_back",
-      message: `TOFU pin missing or rolled back for peer ${peerId}.`,
-    };
-  }
-  if (remoteState.version < localState.version) {
-    return {
-      ok: false,
-      reason: "version_rollback",
-      message: `TOFU pin rollback detected for peer ${peerId}.`,
-    };
-  }
-  if (!samePeerPinIdentity(remoteState.record, localState.record)) {
-    return {
-      ok: false,
-      reason: "identity_mismatch",
-      message: `Peer identity key changed for ${peerId} (TOFU pin mismatch).`,
-    };
-  }
-  return { ok: true };
-}
-
-export function validatePeerPinServerKey(
-  peerId: string,
-  localState: PeerTofuPinState,
-  remoteState: PeerTofuPinState,
-  keyId: string,
-  suiteId: string,
-  publicKey: Uint8Array,
-  hasExistingSession: boolean,
-):
-  | { ok: true }
-  | { ok: false; reason: PeerTofuPinRejectReason; message: string } {
-  if (remoteState.phase === "unpinned") {
-    if (localState.phase === "pinned" || hasExistingSession) {
-      return {
-        ok: false,
-        reason: "missing_or_rolled_back",
-        message: `TOFU pin missing or rolled back for peer ${peerId}.`,
-      };
-    }
-    return { ok: true };
-  }
-  if (
-    localState.phase === "pinned" &&
-    remoteState.version < localState.version
-  ) {
-    return {
-      ok: false,
-      reason: "version_rollback",
-      message: `TOFU pin rollback detected for peer ${peerId}.`,
-    };
-  }
-  const pinnedKey =
-    remoteState.record.serverKeys?.[keyId] ??
-    (localState.phase === "pinned"
-      ? localState.record.serverKeys?.[keyId]
-      : undefined);
-  if (
-    pinnedKey &&
-    (pinnedKey.suiteId !== suiteId ||
-      !equalBytes(base64Decode(pinnedKey.publicKey), publicKey))
-  ) {
-    return {
-      ok: false,
-      reason: "server_key_mismatch",
-      message: `Peer server key mismatch for ${peerId} (TOFU pin mismatch).`,
-    };
-  }
-  return { ok: true };
-}
-
-export interface E2EESnapshot {
-  vaultState: VaultState;
-  vault: GetKeyVaultResponse | null;
-  decryptErrorCount: number;
-  version: number;
-  scopeVersions: E2EEScopeVersions;
-}
-
-export interface DecryptedMessageResult {
-  ok: boolean;
-  text: string;
-  contentType?: string;
-}
 
 export interface E2EEManagerOptions {
   client: ClientApiClient;
@@ -732,17 +407,7 @@ function toProtoPayload(envelope: {
   });
 }
 
-function messageCacheKey(conversationId: string, messageId: string): string {
-  return `${conversationId}:${messageId}`;
-}
-
 const IDLE_PAIRING_STATE: PairingClientState = { phase: "idle" };
-
-function zeroizeIdentity(identity: OwnerIdentity): void {
-  zeroize(identity.x25519.privateKey);
-  zeroize(identity.mlkem768.secretKey);
-  zeroize(identity.ed25519.privateKey);
-}
 
 export class E2EEManager {
   private readonly client: ClientApiClient;
@@ -752,37 +417,17 @@ export class E2EEManager {
   private readonly generateId: () => string;
   private readonly yieldFn: () => Promise<void>;
 
-  private masterKey: Uint8Array | null = null;
-  private identity: OwnerIdentity | null = null;
+  private session: UnlockedSession | null = null;
   private localSigningKeyId = "";
-  private localBindingProto: Uint8Array | null = null;
   private setupKitConfirmed = true;
   private authEpoch = 0;
   private vaultState: VaultState = { phase: "checking" };
   private vault: GetKeyVaultResponse | null = null;
-  private snapshotVersion = 0;
-  private scopeVersions: E2EEScopeVersions = {
-    messages: 0,
-    groupNames: 0,
-    contactNicknames: 0,
-  };
-  private snapshot: E2EESnapshot = {
-    vaultState: { phase: "checking" },
-    vault: null,
-    decryptErrorCount: 0,
-    version: 0,
-    scopeVersions: {
-      messages: 0,
-      groupNames: 0,
-      contactNicknames: 0,
-    },
-  };
   private inflightBoot: { epoch: number; promise: Promise<void> } | null = null;
   private inflightInit: {
     epoch: number;
     promise: Promise<RecoveryKitBundle>;
   } | null = null;
-  private inflightOpkReplenish: Promise<void> | null = null;
   private activePairingSession: {
     sessionId: string;
     ephemeralPriv: Uint8Array;
@@ -793,53 +438,16 @@ export class E2EEManager {
   } | null = null;
   private pairingStartSeq = 0;
   private inflightPairingUnlock: Promise<boolean> | null = null;
-  private decryptErrorCount = 0;
 
-  private readonly peerIdentityCache = new Map<
-    string,
-    {
-      ownerIdentityId: string;
-      ed25519Pub: Uint8Array;
-      serverPublicKey: Uint8Array;
-      suiteId: string;
-      signingKeyId: string;
-    }
-  >();
-  private readonly peerServerKeyCache = new Map<
-    string,
-    { publicKey: Uint8Array; suiteId: string; keyId: string }
-  >();
-  private readonly pinnedPeers = new Map<string, PeerPinEntry>();
+  private readonly scopeNotifier: ScopeNotifier;
+  private readonly messageDecryptStore = new MessageDecryptStore();
+  private readonly peerTrustStore: PeerTrustStore;
 
-  private readonly messageStates = new Map<string, MessageDecryptState>();
-  private readonly inflightVaultSaves = new Map<string, Promise<boolean>>();
-  private readonly inflightVaultRechecks = new Map<
-    string,
-    { targetIds: Set<string>; promise: Promise<Map<string, Message>> }
-  >();
-  private readonly sealedPendingDistributions = new Map<
-    string,
-    SealedPendingDistribution
-  >();
-  private readonly groupNames = new Map<string, string>();
-  private readonly groupMetaKeys = new Map<string, Map<number, Uint8Array>>();
-  private readonly contactNicknames = new Map<string, string>();
   private readonly pendingSenderKeyRotation = new Set<string>();
   private readonly pendingMetaKeyRotation = new Set<string>();
-  private readonly groupRotationWarnings = new Map<string, string>();
   private readonly pendingOpkConsumes = new Set<number>();
   private readonly processedMembershipEventIds = new Set<string>();
   private readonly handledSelfRemovals = new Map<string, number[]>();
-  private readonly inflightDistributions = new Map<
-    string,
-    Promise<"applied" | "discarded" | "retry">
-  >();
-  private readonly completedDistributions = new Map<
-    string,
-    "applied" | "discarded"
-  >();
-  private readonly localRatchetVersions = new Map<string, bigint>();
-  private readonly listeners = new Set<() => void>();
 
   constructor(options: E2EEManagerOptions) {
     this.client = options.client;
@@ -849,24 +457,16 @@ export class E2EEManager {
     this.generateId = options.generateId ?? defaultGenerateId;
     this.yieldFn = options.yieldFn ?? defaultYield;
     this.localSigningKeyId = options.localSigningKeyId ?? "";
-    this.snapshot = {
-      vaultState: this.vaultState,
-      vault: this.vault,
-      decryptErrorCount: this.decryptErrorCount,
-      version: this.snapshotVersion,
-      scopeVersions: this.scopeVersions,
-    };
+    this.scopeNotifier = new ScopeNotifier(this.vaultState, this.vault);
+    this.peerTrustStore = new PeerTrustStore(this.keyCache);
   }
 
   subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return this.scopeNotifier.subscribe(listener);
   }
 
   getSnapshot(): E2EESnapshot {
-    return this.snapshot;
+    return this.scopeNotifier.getSnapshot();
   }
 
   getVaultState(): VaultState {
@@ -901,42 +501,7 @@ export class E2EEManager {
     } else {
       this.vaultState = { phase: "needs_setup", substate: "generating" };
     }
-    this.rebuildSnapshot();
-  }
-
-  private rebuildSnapshot(
-    bumpVersion = true,
-    scopes?: readonly E2EEInvalidationScope[],
-  ): void {
-    if (bumpVersion) {
-      this.snapshotVersion += 1;
-    }
-    if (scopes && scopes.length > 0) {
-      let messages = this.scopeVersions.messages;
-      let groupNames = this.scopeVersions.groupNames;
-      let contactNicknames = this.scopeVersions.contactNicknames;
-      for (const scope of scopes) {
-        switch (scope) {
-          case "messages":
-            messages += 1;
-            break;
-          case "group_names":
-            groupNames += 1;
-            break;
-          case "contact_nicknames":
-            contactNicknames += 1;
-            break;
-        }
-      }
-      this.scopeVersions = { messages, groupNames, contactNicknames };
-    }
-    this.snapshot = {
-      vaultState: this.vaultState,
-      vault: this.vault,
-      decryptErrorCount: this.decryptErrorCount,
-      version: this.snapshotVersion,
-      scopeVersions: this.scopeVersions,
-    };
+    this.scopeNotifier.updateSnapshot(this.vaultState, this.vault);
   }
 
   private setVaultState(next: VaultState): void {
@@ -958,14 +523,8 @@ export class E2EEManager {
     this.emit();
   }
 
-  private emit(options?: {
-    bumpVersion?: boolean;
-    scopes?: readonly E2EEInvalidationScope[];
-  }): void {
-    this.rebuildSnapshot(options?.bumpVersion ?? true, options?.scopes);
-    for (const listener of this.listeners) {
-      listener();
-    }
+  private emit(options?: ScopeEmitOptions): void {
+    this.scopeNotifier.emit(this.vaultState, this.vault, options);
   }
 
   setLocalSigningKeyId(keyId: string): void {
@@ -981,21 +540,25 @@ export class E2EEManager {
   }
 
   handlePeerServerKeyRotated(peerId: string): void {
-    this.peerServerKeyCache.delete(peerId);
-    this.peerIdentityCache.delete(peerId);
+    this.session?.peerServerKeyCache.delete(peerId);
+    this.session?.peerIdentityCache.delete(peerId);
   }
 
   async handleLocalServerKeyRotated(newKeyId: string): Promise<void> {
     if (newKeyId) {
       this.localSigningKeyId = newKeyId;
     }
-    this.localBindingProto = null;
-    if (!this.isUnlocked()) {
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
       return;
     }
+    session.localBindingProto = null;
     const vault = await this.client.getKeyVault({});
+    if (!this.isActiveSession(session)) {
+      return;
+    }
     if (vault.identityBinding) {
-      this.localBindingProto = toBinary(
+      session.localBindingProto = toBinary(
         OwnerE2EEBindingSchema,
         vault.identityBinding,
       );
@@ -1004,6 +567,9 @@ export class E2EEManager {
       }
     }
     const convsResp = await this.client.listConversations({});
+    if (!this.isActiveSession(session)) {
+      return;
+    }
     for (const conv of convsResp.conversations) {
       if (conv.kind !== "group" || conv.leftAtUnixMs !== 0n) {
         continue;
@@ -1022,7 +588,7 @@ export class E2EEManager {
   }
 
   isUnlocked(): boolean {
-    return this.masterKey !== null && this.identity !== null;
+    return this.isActiveSession(this.session);
   }
 
   isSetupKitConfirmed(): boolean {
@@ -1179,90 +745,82 @@ export class E2EEManager {
   }
 
   getDecryptErrorCount(): number {
-    return this.decryptErrorCount;
+    return this.scopeNotifier.getDecryptErrorCount();
   }
 
   getCachedMessageText(
     conversationId: string,
     messageId: string,
   ): string | undefined {
-    const state = this.messageStates.get(
-      messageCacheKey(conversationId, messageId),
-    );
-    if (!state) {
-      return undefined;
-    }
-    switch (state.phase) {
-      case "decrypted_persisted":
-      case "decrypted_pending_vault_save":
-        return state.text;
-      case "permanently_undecryptable":
-        return UNDECRYPTABLE_TEXT;
-      case "decrypting":
-      case "locked_pending_vault_save":
-        return undefined;
-    }
+    return this.messageDecryptStore.getCachedText(conversationId, messageId);
   }
 
   isMessageUndecryptable(conversationId: string, messageId: string): boolean {
-    return (
-      this.messageStates.get(messageCacheKey(conversationId, messageId))
-        ?.phase === "permanently_undecryptable"
-    );
+    return this.messageDecryptStore.isUndecryptable(conversationId, messageId);
   }
 
   getMessageDecryptState(
     conversationId: string,
     messageId: string,
   ): MessageDecryptState["phase"] | "unprocessed" {
-    return (
-      this.messageStates.get(messageCacheKey(conversationId, messageId))
-        ?.phase ?? "unprocessed"
-    );
+    return this.messageDecryptStore.getPhase(conversationId, messageId);
   }
 
   getPendingVaultSaveCount(): number {
-    let count = 0;
-    for (const state of this.messageStates.values()) {
-      if (
-        state.phase === "decrypted_pending_vault_save" ||
-        state.phase === "locked_pending_vault_save"
-      ) {
-        count += 1;
-      }
-    }
-    return count;
+    return this.messageDecryptStore.getPendingVaultSaveCount();
   }
 
   getCachedGroupName(groupId: string): string | undefined {
-    return this.groupNames.get(groupId);
+    return this.session?.groupNames.get(groupId);
   }
 
   getCachedContactNickname(contactId: string): string | undefined {
-    return this.contactNicknames.get(contactId);
+    return this.session?.contactNicknames.get(contactId);
+  }
+
+  private isActiveSession(
+    session: UnlockedSession | null,
+  ): session is UnlockedSession {
+    return session !== null && !session.isDisposed && this.session === session;
+  }
+
+  private activateSession(
+    masterKey: Uint8Array,
+    identity: OwnerIdentity,
+  ): UnlockedSession {
+    this.session?.dispose();
+    const next = new UnlockedSession(masterKey, identity);
+    this.session = next;
+    return next;
+  }
+
+  private requireSession(): UnlockedSession {
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
+      throw new Error("E2EE vault is locked");
+    }
+    return session;
   }
 
   private requireKeys(): {
     masterKey: Uint8Array;
     identity: OwnerIdentity;
   } {
-    if (!this.masterKey || !this.identity) {
-      throw new Error("Encryption keys are locked.");
-    }
-    return { masterKey: this.masterKey, identity: this.identity };
+    const session = this.requireSession();
+    return { masterKey: session.masterKey, identity: session.identity };
   }
 
   private recordDecryptError(
     conversationId?: string,
     messageId?: string,
   ): void {
-    this.decryptErrorCount += 1;
     if (conversationId && messageId) {
-      this.messageStates.set(messageCacheKey(conversationId, messageId), {
-        phase: "permanently_undecryptable",
-      });
+      this.messageDecryptStore.setPermanentlyUndecryptable(
+        conversationId,
+        messageId,
+      );
     }
-    this.emit({ bumpVersion: false });
+    this.scopeNotifier.recordDecryptError(this.vaultState, this.vault);
   }
 
   private async ensureLocalSigningKeyId(): Promise<string> {
@@ -1274,43 +832,6 @@ export class E2EEManager {
     return this.localSigningKeyId;
   }
 
-  private async loadLocalRatchetVersionFloor(
-    sessionId: string,
-  ): Promise<RatchetVersionFloorState> {
-    const mem = this.localRatchetVersions.get(sessionId);
-    if (mem !== undefined) {
-      return { phase: "tracked", floor: mem };
-    }
-    const stored = await this.keyCache.loadRatchetVersion?.(sessionId);
-    if (stored === null || stored === undefined) {
-      return { phase: "untracked" };
-    }
-    this.localRatchetVersions.set(sessionId, stored);
-    return { phase: "tracked", floor: stored };
-  }
-
-  private async saveLocalRatchetVersionFloor(
-    sessionId: string,
-    version: bigint,
-  ): Promise<void> {
-    const prev = this.localRatchetVersions.get(sessionId);
-    if (prev !== undefined && version < prev) {
-      console.warn(
-        "[e2ee] ignored non-monotonic ratchet version floor update",
-        {
-          sessionId,
-          previousFloor: prev.toString(),
-          attemptedFloor: version.toString(),
-        },
-      );
-      return;
-    }
-    // Persist to IndexedDB before updating in-memory state so a storage
-    // error never creates a split-brain floor across tabs/reloads.
-    await this.keyCache.saveRatchetVersion?.(sessionId, version);
-    this.localRatchetVersions.set(sessionId, version);
-  }
-
   private async loadRatchetStateJson<T>(
     sessionId: string,
   ): Promise<{ version: bigint; value: T | null }> {
@@ -1318,7 +839,7 @@ export class E2EEManager {
     const isPeerPin = sessionId.startsWith("peer-pin:");
     const localFloorState: RatchetVersionFloorState = isPeerPin
       ? { phase: "untracked" }
-      : await this.loadLocalRatchetVersionFloor(sessionId);
+      : await this.peerTrustStore.loadRatchetVersionFloor(sessionId);
     const resp = await this.client.getRatchetState({ sessionId });
     if (!isPeerPin) {
       const check = evaluateRatchetVersionFloor(
@@ -1350,7 +871,10 @@ export class E2EEManager {
     });
     const parsed = JSON.parse(utf8Decode(pt)) as T;
     if (!isPeerPin) {
-      await this.saveLocalRatchetVersionFloor(sessionId, resp.version);
+      await this.peerTrustStore.saveRatchetVersionFloor(
+        sessionId,
+        resp.version,
+      );
     }
     return { version: resp.version, value: parsed };
   }
@@ -1386,7 +910,10 @@ export class E2EEManager {
           ciphertext: sealed.ciphertext,
         });
         if (!sessionId.startsWith("peer-pin:")) {
-          await this.saveLocalRatchetVersionFloor(sessionId, nextVersion);
+          await this.peerTrustStore.saveRatchetVersionFloor(
+            sessionId,
+            nextVersion,
+          );
         }
         return result;
       } catch (err) {
@@ -1405,15 +932,18 @@ export class E2EEManager {
   }
 
   private async ensureLocalBindingProto(): Promise<Uint8Array> {
-    if (this.localBindingProto && this.localBindingProto.byteLength > 0) {
-      return this.localBindingProto;
+    const session = this.requireSession();
+    if (session.localBindingProto && session.localBindingProto.byteLength > 0) {
+      return session.localBindingProto;
     }
     const vault = await this.client.getKeyVault({});
     if (!vault.identityBinding) {
       throw new Error("Owner E2EE binding is unavailable.");
     }
     const bytes = toBinary(OwnerE2EEBindingSchema, vault.identityBinding);
-    this.localBindingProto = bytes;
+    if (this.isActiveSession(session)) {
+      session.localBindingProto = bytes;
+    }
     return bytes;
   }
 
@@ -1422,7 +952,8 @@ export class E2EEManager {
     keyIdHint: string,
     groupId?: string,
   ): Promise<{ publicKey: Uint8Array; suiteId: string; keyId: string }> {
-    const cached = this.peerServerKeyCache.get(peerId);
+    const session = this.session;
+    const cached = session?.peerServerKeyCache.get(peerId);
     if (
       cached &&
       cached.publicKey.byteLength > 0 &&
@@ -1432,8 +963,8 @@ export class E2EEManager {
     }
     const contactsResp = await this.client.listContacts({});
     for (const c of contactsResp.contacts) {
-      if (c.publicKey.byteLength > 0) {
-        this.peerServerKeyCache.set(c.id, {
+      if (c.publicKey.byteLength > 0 && this.isActiveSession(session)) {
+        session.peerServerKeyCache.set(c.id, {
           publicKey: c.publicKey,
           suiteId: c.suiteId || SUITE_MLDSA65_ED25519_V1,
           keyId: c.keyId,
@@ -1462,8 +993,8 @@ export class E2EEManager {
         conversationId: groupId,
       });
       for (const m of membersResp.members) {
-        if (m.publicKey.byteLength > 0) {
-          this.peerServerKeyCache.set(m.peerId, {
+        if (m.publicKey.byteLength > 0 && this.isActiveSession(session)) {
+          session.peerServerKeyCache.set(m.peerId, {
             publicKey: m.publicKey,
             suiteId: m.suiteId || SUITE_MLDSA65_ED25519_V1,
             keyId: m.keyId,
@@ -1742,8 +1273,10 @@ export class E2EEManager {
       throw new Error("Vault initialization was cancelled.");
     }
 
+    const session = this.activateSession(masterKey.slice(), identity);
+    zeroize(masterKey);
     if (vaultResp.identityBinding) {
-      this.localBindingProto = toBinary(
+      session.localBindingProto = toBinary(
         OwnerE2EEBindingSchema,
         vaultResp.identityBinding,
       );
@@ -1752,10 +1285,8 @@ export class E2EEManager {
       }
     }
 
-    this.masterKey = masterKey.slice();
-    this.identity = identity;
     this.setupKitConfirmed = false;
-    await this.keyCache.save(this.masterKey);
+    await this.keyCache.save(session.masterKey);
 
     await this.ensureSetupPreKeysUploaded();
     this.emit({ scopes: ALL_INVALIDATION_SCOPES });
@@ -1794,8 +1325,7 @@ export class E2EEManager {
       }
       throw new Error("Unlock was cancelled.");
     }
-    this.masterKey = mkCopy;
-    this.identity = identity;
+    this.activateSession(mkCopy, identity);
     this.clearActivePairingSessionLocal();
     this.vaultState = { phase: "unlocked" };
     await this.flushPendingOpkConsumes();
@@ -1830,8 +1360,7 @@ export class E2EEManager {
       if (expectedBinding?.signingKeyId) {
         this.localSigningKeyId = expectedBinding.signingKeyId;
       }
-      this.masterKey = cached;
-      this.identity = identity;
+      this.activateSession(cached, identity);
       this.clearActivePairingSessionLocal();
       this.vaultState = { phase: "unlocked" };
       await this.flushPendingOpkConsumes();
@@ -2257,132 +1786,39 @@ export class E2EEManager {
     this.inflightBoot = null;
     this.inflightInit = null;
     this.inflightPairingUnlock = null;
-    this.inflightOpkReplenish = null;
     this.clearActivePairingSessionLocal();
-    zeroize(this.masterKey ?? undefined);
-    if (this.identity) {
-      zeroizeIdentity(this.identity);
-    }
-    this.masterKey = null;
-    this.identity = null;
-    this.localBindingProto = null;
+    this.session?.dispose();
+    this.session = null;
     this.setupKitConfirmed = true;
-    this.peerIdentityCache.clear();
-    this.peerServerKeyCache.clear();
-    for (const [key, state] of this.messageStates) {
-      if (state.phase === "decrypted_pending_vault_save") {
-        // Drop plaintext while locked, but keep encrypted vault payload so
-        // unlocking flushes pending History Vault backfills.
-        this.messageStates.set(key, {
-          phase: "locked_pending_vault_save",
-          pendingSave: state.pendingSave,
-        });
-      } else if (state.phase !== "locked_pending_vault_save") {
-        this.messageStates.delete(key);
-      }
-    }
-    this.inflightVaultSaves.clear();
-    this.inflightVaultRechecks.clear();
-    this.inflightDistributions.clear();
-    this.completedDistributions.clear();
-    this.sealedPendingDistributions.clear();
-    this.groupNames.clear();
-    this.groupMetaKeys.clear();
-    this.groupRotationWarnings.clear();
-    this.contactNicknames.clear();
+    this.messageDecryptStore.transitionAllToLocked();
     this.vaultState = { phase: "locked", pairing: IDLE_PAIRING_STATE };
     this.emit({ scopes: ALL_INVALIDATION_SCOPES });
   }
 
   async resetLocalFreshnessMarks(): Promise<void> {
-    // Clear persistent IndexedDB stores before clearing in-memory caches so
-    // a persistence failure never causes split-brain between memory and storage.
-    await this.keyCache.clearPeerPins?.();
-    this.pinnedPeers.clear();
-    await this.keyCache.clearRatchetVersions?.();
-    this.localRatchetVersions.clear();
+    await this.peerTrustStore.resetFreshnessMarks();
   }
 
   async signOut(): Promise<void> {
     this.pendingSenderKeyRotation.clear();
     this.pendingMetaKeyRotation.clear();
-    this.groupRotationWarnings.clear();
     this.pendingOpkConsumes.clear();
     this.processedMembershipEventIds.clear();
     this.handledSelfRemovals.clear();
-    this.pinnedPeers.clear();
-    this.localRatchetVersions.clear();
-    this.messageStates.clear();
+    this.peerTrustStore.clearInMemory();
+    this.messageDecryptStore.clear();
     this.lock();
     await this.keyCache.clear();
   }
 
-  private async loadLocalPeerPinState(
-    peerId: string,
-  ): Promise<PeerTofuPinState> {
-    const memPin = this.pinnedPeers.get(peerId);
-    if (memPin) {
-      return {
-        phase: "pinned",
-        version: memPin.version,
-        record: memPin.record,
-      };
-    }
-    const stored = await this.keyCache.loadPeerPin?.(peerId);
-    if (!stored) {
-      return { phase: "unpinned" };
-    }
-    const entry: PeerPinEntry = {
-      version: BigInt(stored.version),
-      record: {
-        version: 1,
-        peerId,
-        ownerIdentityId: stored.ownerIdentityId,
-        identityX25519Pub: stored.identityX25519Pub,
-        identityMlkem768Pub: stored.identityMlkem768Pub,
-        identityEd25519Pub: stored.identityEd25519Pub,
-        serverKeyId: "",
-        serverSuiteId: "",
-        serverPublicKey: "",
-        serverKeys: stored.serverKeys,
-      },
-    };
-    this.pinnedPeers.set(peerId, entry);
-    return { phase: "pinned", version: entry.version, record: entry.record };
-  }
-
-  private async saveLocalPeerPinState(
-    peerId: string,
-    version: bigint,
-    record: SerializedPeerPin,
-  ): Promise<void> {
-    // Persist to IndexedDB before updating in-memory state so a storage
-    // error never creates a split-brain TOFU pin across tabs/reloads.
-    await this.keyCache.savePeerPin?.(peerId, {
-      version: version.toString(),
-      ownerIdentityId: record.ownerIdentityId,
-      identityX25519Pub: record.identityX25519Pub,
-      identityMlkem768Pub: record.identityMlkem768Pub,
-      identityEd25519Pub: record.identityEd25519Pub,
-      serverKeys: record.serverKeys,
-    });
-    this.pinnedPeers.set(peerId, { version, record });
-  }
-
   private async verifyAndPinPeer(
     peerId: string,
-    candidate: {
-      ownerIdentityId: string;
-      identityPublic: OwnerIdentityPublicKeys;
-      serverKeyId: string;
-      serverSuiteId: string;
-      serverPublicKey: Uint8Array;
-    },
+    candidate: PeerTofuPinCandidate,
     options?: { hasExistingSession?: boolean },
   ): Promise<void> {
     const { masterKey } = this.requireKeys();
     const sessionId = peerPinSessionId(peerId);
-    let localState = await this.loadLocalPeerPinState(peerId);
+    let localState = await this.peerTrustStore.loadPeerPinState(peerId);
 
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
       const loaded =
@@ -2421,7 +1857,7 @@ export class E2EEManager {
           });
           throw new Error(transition.message);
         case "verified_unchanged":
-          await this.saveLocalPeerPinState(
+          await this.peerTrustStore.savePeerPinState(
             peerId,
             transition.version,
             transition.record,
@@ -2442,7 +1878,7 @@ export class E2EEManager {
               nonce: sealed.nonce,
               ciphertext: sealed.ciphertext,
             });
-            await this.saveLocalPeerPinState(
+            await this.peerTrustStore.savePeerPinState(
               peerId,
               transition.nextVersion,
               transition.record,
@@ -2477,7 +1913,7 @@ export class E2EEManager {
               nonce: sealed.nonce,
               ciphertext: sealed.ciphertext,
             });
-            await this.saveLocalPeerPinState(
+            await this.peerTrustStore.savePeerPinState(
               peerId,
               transition.nextVersion,
               transition.record,
@@ -2504,7 +1940,7 @@ export class E2EEManager {
   }
 
   private async assertPeerPinIntact(peerId: string): Promise<void> {
-    const localState = await this.loadLocalPeerPinState(peerId);
+    const localState = await this.peerTrustStore.loadPeerPinState(peerId);
     if (localState.phase === "unpinned") {
       return;
     }
@@ -2542,7 +1978,9 @@ export class E2EEManager {
     const loadedPin = await this.loadRatchetStateJson<SerializedPeerPin>(
       peerPinSessionId(msg.senderPeerId),
     );
-    const localState = await this.loadLocalPeerPinState(msg.senderPeerId);
+    const localState = await this.peerTrustStore.loadPeerPinState(
+      msg.senderPeerId,
+    );
     const remoteState: PeerTofuPinState = loadedPin.value
       ? { phase: "pinned", version: loadedPin.version, record: loadedPin.value }
       : { phase: "unpinned" };
@@ -2607,7 +2045,8 @@ export class E2EEManager {
     messageId: string,
     plaintext: { contentType: string; body: Uint8Array },
   ): Promise<EncryptedPayload> {
-    const { identity } = this.requireKeys();
+    const session = this.requireSession();
+    const { identity } = session;
     const senderKeyId = await this.ensureLocalSigningKeyId();
     const sessionId = dmSessionId(peerId);
 
@@ -2617,7 +2056,7 @@ export class E2EEManager {
     >(sessionId, async (existing) => {
       let state = existing ? deserializeRatchetState(existing) : null;
       let resolvedPeerKeyId = peerKeyId;
-      let cachedPeer = this.peerIdentityCache.get(peerId);
+      let cachedPeer = session.peerIdentityCache.get(peerId);
 
       if (state && cachedPeer) {
         await this.assertPeerPinIntact(peerId);
@@ -2677,7 +2116,9 @@ export class E2EEManager {
           suiteId: peerServerKey.suiteId,
           signingKeyId: resolvedPeerKeyId,
         };
-        this.peerIdentityCache.set(peerId, cachedPeer);
+        if (this.isActiveSession(session)) {
+          session.peerIdentityCache.set(peerId, cachedPeer);
+        }
 
         if (!state) {
           const sigValid = await verifySignedPreKey(
@@ -2762,6 +2203,7 @@ export class E2EEManager {
     senderIdentityId: string;
     senderEd25519Pub: Uint8Array;
   }> {
+    const session = this.session;
     const preKeysResp = await this.loadRatchetStateJson<SerializedOwnerPreKeys>(
       OWNER_PREKEYS_SESSION_ID,
     );
@@ -2837,13 +2279,15 @@ export class E2EEManager {
       },
       { hasExistingSession },
     );
-    this.peerIdentityCache.set(peerId, {
-      ownerIdentityId: senderIdentityId,
-      ed25519Pub: ext.aliceIdentityPublic.ed25519,
-      serverPublicKey: peerServerKey.publicKey,
-      suiteId: peerServerKey.suiteId,
-      signingKeyId: senderKeyId,
-    });
+    if (this.isActiveSession(session)) {
+      session.peerIdentityCache.set(peerId, {
+        ownerIdentityId: senderIdentityId,
+        ed25519Pub: ext.aliceIdentityPublic.ed25519,
+        serverPublicKey: peerServerKey.publicKey,
+        suiteId: peerServerKey.suiteId,
+        signingKeyId: senderKeyId,
+      });
+    }
     return {
       state: await initResponderSession(sharedSecret, spkX, {
         ephemeralX25519Pub: ext.ephemeralX25519Pub,
@@ -2863,7 +2307,8 @@ export class E2EEManager {
     groupId?: string,
     hasExistingSession?: boolean,
   ): Promise<{ ownerIdentityId: string; ed25519Pub: Uint8Array }> {
-    const cached = this.peerIdentityCache.get(peerId);
+    const session = this.session;
+    const cached = session?.peerIdentityCache.get(peerId);
     if (cached) {
       await this.assertPeerPinIntact(peerId);
       return {
@@ -2905,13 +2350,15 @@ export class E2EEManager {
         },
         { hasExistingSession },
       );
-      this.peerIdentityCache.set(peerId, {
-        ownerIdentityId,
-        ed25519Pub: header.initExt.aliceIdentityPublic.ed25519,
-        serverPublicKey: serverKey.publicKey,
-        suiteId: serverKey.suiteId,
-        signingKeyId: senderKeyId,
-      });
+      if (this.isActiveSession(session)) {
+        session.peerIdentityCache.set(peerId, {
+          ownerIdentityId,
+          ed25519Pub: header.initExt.aliceIdentityPublic.ed25519,
+          serverPublicKey: serverKey.publicKey,
+          suiteId: serverKey.suiteId,
+          signingKeyId: senderKeyId,
+        });
+      }
       return {
         ownerIdentityId,
         ed25519Pub: header.initExt.aliceIdentityPublic.ed25519,
@@ -2954,13 +2401,15 @@ export class E2EEManager {
       },
       { hasExistingSession },
     );
-    this.peerIdentityCache.set(peerId, {
-      ownerIdentityId,
-      ed25519Pub: bind.identityEd25519Pub,
-      serverPublicKey: serverKey.publicKey,
-      suiteId: serverKey.suiteId,
-      signingKeyId: senderKeyId,
-    });
+    if (this.isActiveSession(session)) {
+      session.peerIdentityCache.set(peerId, {
+        ownerIdentityId,
+        ed25519Pub: bind.identityEd25519Pub,
+        serverPublicKey: serverKey.publicKey,
+        suiteId: serverKey.suiteId,
+        signingKeyId: senderKeyId,
+      });
+    }
     return { ownerIdentityId, ed25519Pub: bind.identityEd25519Pub };
   }
 
@@ -3198,15 +2647,22 @@ export class E2EEManager {
   }
 
   private async replenishOneTimePreKeys(): Promise<void> {
-    if (this.inflightOpkReplenish) {
-      return this.inflightOpkReplenish;
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
+      return;
+    }
+    if (session.inflightOpkReplenish) {
+      return session.inflightOpkReplenish;
     }
     const run = this.runReplenishOneTimePreKeys().finally(() => {
-      if (this.inflightOpkReplenish === run) {
-        this.inflightOpkReplenish = null;
+      if (
+        this.isActiveSession(session) &&
+        session.inflightOpkReplenish === run
+      ) {
+        session.inflightOpkReplenish = null;
       }
     });
-    this.inflightOpkReplenish = run;
+    session.inflightOpkReplenish = run;
     return run;
   }
 
@@ -3340,24 +2796,28 @@ export class E2EEManager {
   }
 
   private applyGroupRotationWarningCache(
+    session: UnlockedSession,
     groupId: string,
     warning: string | null,
   ): boolean {
-    const prev = this.groupRotationWarnings.get(groupId) ?? null;
+    if (!this.isActiveSession(session)) {
+      return false;
+    }
+    const prev = session.groupRotationWarnings.get(groupId) ?? null;
     if (prev === warning) {
       return false;
     }
     if (warning !== null) {
-      this.groupRotationWarnings.set(groupId, warning);
+      session.groupRotationWarnings.set(groupId, warning);
     } else {
-      this.groupRotationWarnings.delete(groupId);
+      session.groupRotationWarnings.delete(groupId);
     }
     this.emit();
     return true;
   }
 
   getGroupRotationWarning(groupId: string): string | null {
-    return this.groupRotationWarnings.get(groupId) ?? null;
+    return this.session?.groupRotationWarnings.get(groupId) ?? null;
   }
 
   async loadGroupRotationWarning(groupId: string): Promise<string | null> {
@@ -3378,10 +2838,14 @@ export class E2EEManager {
   }
 
   private cacheGroupMetaKey(groupId: string, meta: GroupMetaKey): void {
-    let byVersion = this.groupMetaKeys.get(groupId);
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
+      return;
+    }
+    let byVersion = session.groupMetaKeys.get(groupId);
     if (!byVersion) {
       byVersion = new Map();
-      this.groupMetaKeys.set(groupId, byVersion);
+      session.groupMetaKeys.set(groupId, byVersion);
     }
     byVersion.set(meta.version, meta.key.slice());
   }
@@ -3463,10 +2927,10 @@ export class E2EEManager {
       warning?: string | null;
     },
   ): Promise<void> {
-    if (!this.isUnlocked()) {
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
       return;
     }
-    const epoch = this.authEpoch;
     const normalizedWarning =
       flags.warning === undefined
         ? undefined
@@ -3509,12 +2973,8 @@ export class E2EEManager {
         };
       },
     );
-    if (
-      normalizedWarning !== undefined &&
-      this.authEpoch === epoch &&
-      this.isUnlocked()
-    ) {
-      this.applyGroupRotationWarningCache(groupId, normalizedWarning);
+    if (normalizedWarning !== undefined) {
+      this.applyGroupRotationWarningCache(session, groupId, normalizedWarning);
     }
   }
 
@@ -3526,12 +2986,12 @@ export class E2EEManager {
     pendingSenderKeyRotation: boolean;
     rotationWarning: string | null;
   }> {
-    const epoch = this.authEpoch;
+    const session = this.requireSession();
     const loaded = await this.loadRatchetStateJson<SerializedGroupMetaState>(
       groupMetaSessionId(groupId),
     );
     const byVersion = new Map<number, Uint8Array>();
-    const cached = this.groupMetaKeys.get(groupId);
+    const cached = session.groupMetaKeys.get(groupId);
     if (cached) {
       for (const [v, k] of cached) {
         byVersion.set(v, k.slice());
@@ -3541,7 +3001,7 @@ export class E2EEManager {
     const distributedTo: Record<string, number> = {
       ...(loaded.value?.distributedTo ?? {}),
     };
-    const sameSession = this.authEpoch === epoch && this.isUnlocked();
+    const sameSession = this.isActiveSession(session);
     const persistedWarning = loaded.value?.rotationWarning
       ? formatGroupRotationWarning(loaded.value.rotationWarning)
       : null;
@@ -3567,7 +3027,7 @@ export class E2EEManager {
       }
     }
     if (sameSession) {
-      this.applyGroupRotationWarningCache(groupId, persistedWarning);
+      this.applyGroupRotationWarningCache(session, groupId, persistedWarning);
     }
     const currentKey =
       currentVersion > 0 ? byVersion.get(currentVersion) : undefined;
@@ -3870,118 +3330,63 @@ export class E2EEManager {
       vaultCiphertext: vault.ciphertext,
     });
 
-    this.messageStates.set(messageCacheKey(conversation.id, messageId), {
-      phase: "decrypted_persisted",
-      text: body,
-    });
+    this.messageDecryptStore.setDecryptedPersisted(
+      conversation.id,
+      messageId,
+      body,
+    );
     this.emit({ scopes: ["messages"] });
     return resp.message;
   }
 
-  private async flushSinglePendingVaultSave(
-    cacheKey: string,
-  ): Promise<boolean> {
-    if (!this.isUnlocked()) {
-      return false;
-    }
-    const existingInflight = this.inflightVaultSaves.get(cacheKey);
-    if (existingInflight) {
-      return existingInflight;
-    }
-    const current = this.messageStates.get(cacheKey);
-    if (
-      !current ||
-      (current.phase !== "decrypted_pending_vault_save" &&
-        current.phase !== "locked_pending_vault_save")
-    ) {
-      return false;
-    }
-    const pendingSave = current.pendingSave;
-    const epoch = this.authEpoch;
-    const run = (async (): Promise<boolean> => {
-      try {
+  private createVaultSaveFlushDeps(): VaultSaveFlushDeps {
+    return {
+      getEpoch: () => this.authEpoch,
+      isUnlocked: () => this.isUnlocked(),
+      saveCiphertext: async (pendingSave) => {
         await this.client.saveMessageVaultCiphertext(pendingSave);
-        if (this.authEpoch !== epoch) {
-          return true;
-        }
-        const latest = this.messageStates.get(cacheKey);
-        if (latest?.phase === "decrypted_pending_vault_save") {
-          this.messageStates.set(cacheKey, {
-            phase: "decrypted_persisted",
-            text: latest.text,
-          });
-        } else if (latest?.phase === "locked_pending_vault_save") {
-          if (this.masterKey) {
-            try {
-              const pt = await decryptVaultMessage(
-                this.masterKey,
-                pendingSave.conversationId,
-                pendingSave.messageId,
-                {
-                  nonce: pendingSave.vaultNonce,
-                  ciphertext: pendingSave.vaultCiphertext,
-                },
-              );
-              if (this.authEpoch === epoch) {
-                this.messageStates.set(cacheKey, {
-                  phase: "decrypted_persisted",
-                  text: utf8Decode(pt.body),
-                });
-              }
-            } catch {
-              if (this.authEpoch === epoch) {
-                this.messageStates.delete(cacheKey);
-              }
-            }
-          } else {
-            this.messageStates.delete(cacheKey);
-          }
-        }
-        return true;
-      } catch {
+      },
+      decryptPendingSave: async (pendingSave) => {
+        const session = this.requireSession();
+        const pt = await decryptVaultMessage(
+          session.masterKey,
+          pendingSave.conversationId,
+          pendingSave.messageId,
+          {
+            nonce: pendingSave.vaultNonce,
+            ciphertext: pendingSave.vaultCiphertext,
+          },
+        );
+        return utf8Decode(pt.body);
+      },
+      onSaveError: () => {
         this.recordDecryptError();
-        return false;
-      }
-    })().finally(() => {
-      if (this.inflightVaultSaves.get(cacheKey) === run) {
-        this.inflightVaultSaves.delete(cacheKey);
-      }
-    });
-    this.inflightVaultSaves.set(cacheKey, run);
-    return run;
+      },
+    };
+  }
+
+  private flushSinglePendingVaultSave(
+    conversationId: string,
+    messageId: string,
+  ): Promise<boolean> {
+    return this.messageDecryptStore.flushSinglePendingSave(
+      conversationId,
+      messageId,
+      this.createVaultSaveFlushDeps(),
+    );
   }
 
   async flushPendingVaultSaves(): Promise<number> {
-    if (!this.isUnlocked()) {
-      return 0;
-    }
-    const keysToFlush: string[] = [];
-    for (const [key, state] of this.messageStates) {
-      if (
-        state.phase === "decrypted_pending_vault_save" ||
-        state.phase === "locked_pending_vault_save"
-      ) {
-        keysToFlush.push(key);
-      }
-    }
-    let flushed = 0;
-    for (const key of keysToFlush) {
-      if (!this.isUnlocked()) {
-        break;
-      }
-      if (await this.flushSinglePendingVaultSave(key)) {
-        flushed += 1;
-      }
-    }
-    return flushed;
+    return this.messageDecryptStore.flushAllPendingSaves(
+      this.createVaultSaveFlushDeps(),
+    );
   }
 
   async decryptMessage(msg: Message): Promise<DecryptedMessageResult> {
     if (msg.isSystem) {
       return { ok: true, text: "" };
     }
-    const cacheKey = messageCacheKey(msg.conversationId, msg.id);
-    const existing = this.messageStates.get(cacheKey);
+    const existing = this.messageDecryptStore.get(msg.conversationId, msg.id);
     if (existing) {
       switch (existing.phase) {
         case "decrypted_persisted":
@@ -3989,27 +3394,24 @@ export class E2EEManager {
           return { ok: true, text: existing.text };
         case "decrypted_pending_vault_save":
           await this.flushPendingOpkConsumes();
-          await this.flushSinglePendingVaultSave(cacheKey);
+          await this.flushSinglePendingVaultSave(msg.conversationId, msg.id);
           return { ok: true, text: existing.text };
         case "permanently_undecryptable":
           return { ok: false, text: UNDECRYPTABLE_TEXT };
         case "decrypting":
           return existing.promise;
         case "locked_pending_vault_save": {
-          if (!this.isUnlocked() || !this.masterKey) {
+          const session = this.session;
+          if (!this.isActiveSession(session)) {
             return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
           }
           const epoch = this.authEpoch;
           await this.flushPendingOpkConsumes();
-          if (
-            !this.isUnlocked() ||
-            !this.masterKey ||
-            this.authEpoch !== epoch
-          ) {
+          if (!this.isActiveSession(session) || this.authEpoch !== epoch) {
             return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
           }
           const pt = await decryptVaultMessage(
-            this.masterKey,
+            session.masterKey,
             msg.conversationId,
             msg.id,
             {
@@ -4021,17 +3423,14 @@ export class E2EEManager {
           if (this.authEpoch !== epoch) {
             return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
           }
-          const current = this.messageStates.get(cacheKey);
-          if (current?.phase === "decrypted_persisted") {
-            return { ok: true, text, contentType: pt.contentType };
-          }
-          if (current?.phase === "locked_pending_vault_save") {
-            this.messageStates.set(cacheKey, {
-              phase: "decrypted_pending_vault_save",
+          const outcome =
+            this.messageDecryptStore.promoteLockedPendingToDecrypted(
+              msg.conversationId,
+              msg.id,
               text,
-              pendingSave: current.pendingSave,
-            });
-            await this.flushSinglePendingVaultSave(cacheKey);
+            );
+          if (outcome === "promoted") {
+            await this.flushSinglePendingVaultSave(msg.conversationId, msg.id);
           }
           return { ok: true, text, contentType: pt.contentType };
         }
@@ -4042,13 +3441,13 @@ export class E2EEManager {
     }
     await this.flushPendingOpkConsumes();
 
-    const afterFlush = this.messageStates.get(cacheKey);
+    const afterFlush = this.messageDecryptStore.get(msg.conversationId, msg.id);
     if (afterFlush) {
       switch (afterFlush.phase) {
         case "decrypted_persisted":
           return { ok: true, text: afterFlush.text };
         case "decrypted_pending_vault_save":
-          await this.flushSinglePendingVaultSave(cacheKey);
+          await this.flushSinglePendingVaultSave(msg.conversationId, msg.id);
           return { ok: true, text: afterFlush.text };
         case "permanently_undecryptable":
           return { ok: false, text: UNDECRYPTABLE_TEXT };
@@ -4059,26 +3458,25 @@ export class E2EEManager {
       }
     }
 
-    const promise = this.decryptMessageInner(msg, cacheKey).finally(() => {
-      const current = this.messageStates.get(cacheKey);
-      if (current?.phase === "decrypting" && current.promise === promise) {
-        this.messageStates.delete(cacheKey);
-      }
+    const promise = this.decryptMessageInner(msg).finally(() => {
+      this.messageDecryptStore.deleteIfDecrypting(
+        msg.conversationId,
+        msg.id,
+        promise,
+      );
     });
-    if (!this.messageStates.has(cacheKey)) {
-      this.messageStates.set(cacheKey, { phase: "decrypting", promise });
-    }
+    this.messageDecryptStore.setDecrypting(msg.conversationId, msg.id, promise);
     return promise;
   }
 
   private async decryptMessageInner(
     msg: Message,
-    cacheKey: string,
   ): Promise<DecryptedMessageResult> {
-    if (!this.isUnlocked() || !this.masterKey) {
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
       return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
     }
-    const masterKey = this.masterKey;
+    const masterKey = session.masterKey;
     const epoch = this.authEpoch;
 
     try {
@@ -4094,10 +3492,11 @@ export class E2EEManager {
         if (this.authEpoch !== epoch) {
           return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
         }
-        this.messageStates.set(cacheKey, {
-          phase: "decrypted_persisted",
+        this.messageDecryptStore.setDecryptedPersisted(
+          msg.conversationId,
+          msg.id,
           text,
-        });
+        );
         return { ok: true, text, contentType: pt.contentType };
       }
 
@@ -4152,16 +3551,17 @@ export class E2EEManager {
       if (this.authEpoch !== epoch) {
         return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
       }
-      this.messageStates.set(cacheKey, {
-        phase: "decrypted_pending_vault_save",
+      this.messageDecryptStore.setDecryptedPendingVaultSave(
+        msg.conversationId,
+        msg.id,
         text,
-        pendingSave: saveReq,
-      });
-      await this.flushSinglePendingVaultSave(cacheKey);
+        saveReq,
+      );
+      await this.flushSinglePendingVaultSave(msg.conversationId, msg.id);
 
       return { ok: true, text, contentType: pt.contentType };
     } catch (err) {
-      const raced = this.messageStates.get(cacheKey);
+      const raced = this.messageDecryptStore.get(msg.conversationId, msg.id);
       if (
         raced?.phase === "decrypted_persisted" ||
         raced?.phase === "decrypted_pending_vault_save"
@@ -4197,10 +3597,11 @@ export class E2EEManager {
             if (this.authEpoch !== epoch) {
               return { ok: false, text: ENCRYPTED_PREVIEW_LOCKED };
             }
-            this.messageStates.set(cacheKey, {
-              phase: "decrypted_persisted",
+            this.messageDecryptStore.setDecryptedPersisted(
+              msg.conversationId,
+              msg.id,
               text,
-            });
+            );
             return { ok: true, text, contentType: pt.contentType };
           }
         } catch {
@@ -4218,7 +3619,11 @@ export class E2EEManager {
     conversationId: string,
     messageId: string,
   ): Promise<Message | undefined> {
-    let entry = this.inflightVaultRechecks.get(conversationId);
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
+      return undefined;
+    }
+    let entry = session.inflightVaultRechecks.get(conversationId);
     if (!entry) {
       const targetIds = new Set<string>([messageId]);
       const promise = (async (): Promise<Map<string, Message>> => {
@@ -4252,12 +3657,15 @@ export class E2EEManager {
         }
         return found;
       })().finally(() => {
-        if (this.inflightVaultRechecks.get(conversationId) === entry) {
-          this.inflightVaultRechecks.delete(conversationId);
+        if (
+          this.isActiveSession(session) &&
+          session.inflightVaultRechecks.get(conversationId) === entry
+        ) {
+          session.inflightVaultRechecks.delete(conversationId);
         }
       });
       entry = { targetIds, promise };
-      this.inflightVaultRechecks.set(conversationId, entry);
+      session.inflightVaultRechecks.set(conversationId, entry);
     } else {
       entry.targetIds.add(messageId);
     }
@@ -4366,9 +3774,9 @@ export class E2EEManager {
     senderIdentityId: string;
     senderEd25519Pub: Uint8Array;
   } | null> {
-    const { masterKey } = this.requireKeys();
+    const session = this.requireSession();
     const sealed =
-      this.sealedPendingDistributions.get(distributionId) ??
+      session.sealedPendingDistributions.get(distributionId) ??
       (await this.keyCache.loadPendingDistribution?.(distributionId)) ??
       null;
     if (!sealed) {
@@ -4376,7 +3784,7 @@ export class E2EEManager {
     }
     try {
       const pt = await decryptRatchetState(
-        masterKey,
+        session.masterKey,
         pendingDistributionCacheSessionId(distributionId),
         1n,
         sealed,
@@ -4403,7 +3811,7 @@ export class E2EEManager {
       senderEd25519Pub: Uint8Array;
     },
   ): Promise<void> {
-    const { masterKey } = this.requireKeys();
+    const session = this.requireSession();
     const record: SerializedCachedDistribution = {
       contentType: pt.contentType,
       bodyB64: base64Encode(pt.body),
@@ -4411,35 +3819,41 @@ export class E2EEManager {
       senderEd25519PubB64: base64Encode(pt.senderEd25519Pub),
     };
     const sealed = await encryptRatchetState(
-      masterKey,
+      session.masterKey,
       pendingDistributionCacheSessionId(distributionId),
       1n,
       utf8Encode(JSON.stringify(record)),
       this.rng,
     );
-    this.sealedPendingDistributions.set(distributionId, sealed);
+    if (this.isActiveSession(session)) {
+      session.sealedPendingDistributions.set(distributionId, sealed);
+    }
     await this.keyCache.savePendingDistribution?.(distributionId, sealed);
   }
 
   private async deleteCachedDistribution(
     distributionId: string,
   ): Promise<void> {
-    this.sealedPendingDistributions.delete(distributionId);
+    this.session?.sealedPendingDistributions.delete(distributionId);
     await this.keyCache.deletePendingDistribution?.(distributionId);
   }
 
   private markDistributionCompleted(
+    session: UnlockedSession,
     distributionId: string,
     outcome: "applied" | "discarded",
   ): void {
-    if (this.completedDistributions.has(distributionId)) {
+    if (!this.isActiveSession(session)) {
       return;
     }
-    this.completedDistributions.set(distributionId, outcome);
-    if (this.completedDistributions.size > MAX_COMPLETED_DISTRIBUTIONS) {
-      const oldest = this.completedDistributions.keys().next().value;
+    if (session.completedDistributions.has(distributionId)) {
+      return;
+    }
+    session.completedDistributions.set(distributionId, outcome);
+    if (session.completedDistributions.size > MAX_COMPLETED_DISTRIBUTIONS) {
+      const oldest = session.completedDistributions.keys().next().value;
       if (oldest !== undefined) {
-        this.completedDistributions.delete(oldest);
+        session.completedDistributions.delete(oldest);
       }
     }
   }
@@ -4447,14 +3861,17 @@ export class E2EEManager {
   private async processOneSenderKeyDistribution(
     dist: PendingSenderKeyDistribution,
   ): Promise<"applied" | "discarded" | "retry"> {
-    if (!this.isUnlocked()) {
+    const session = this.session;
+    if (!this.isActiveSession(session)) {
       return "retry";
     }
-    const cachedOutcome = this.completedDistributions.get(dist.distributionId);
+    const cachedOutcome = session.completedDistributions.get(
+      dist.distributionId,
+    );
     if (cachedOutcome !== undefined) {
       return cachedOutcome;
     }
-    const existing = this.inflightDistributions.get(dist.distributionId);
+    const existing = session.inflightDistributions.get(dist.distributionId);
     if (existing) {
       return existing;
     }
@@ -4463,18 +3880,22 @@ export class E2EEManager {
       .then((outcome) => {
         if (
           this.authEpoch === epoch &&
+          this.isActiveSession(session) &&
           (outcome === "applied" || outcome === "discarded")
         ) {
-          this.markDistributionCompleted(dist.distributionId, outcome);
+          this.markDistributionCompleted(session, dist.distributionId, outcome);
         }
         return outcome;
       })
       .finally(() => {
-        if (this.inflightDistributions.get(dist.distributionId) === run) {
-          this.inflightDistributions.delete(dist.distributionId);
+        if (
+          this.isActiveSession(session) &&
+          session.inflightDistributions.get(dist.distributionId) === run
+        ) {
+          session.inflightDistributions.delete(dist.distributionId);
         }
       });
-    this.inflightDistributions.set(dist.distributionId, run);
+    session.inflightDistributions.set(dist.distributionId, run);
     return run;
   }
 
@@ -4622,7 +4043,7 @@ export class E2EEManager {
     contactIds: readonly string[],
     contacts: readonly Contact[],
   ): Promise<Conversation | undefined> {
-    this.requireKeys();
+    const session = this.requireSession();
     const groupId = this.generateId();
     const metaKey = generateGroupMetaKey(1, this.rng);
     const senderKey = createSenderKeyState(this.rng, this.clock);
@@ -4685,7 +4106,9 @@ export class E2EEManager {
         result: undefined,
       }),
     );
-    this.groupNames.set(actualGroupId, name.normalize("NFC"));
+    if (this.isActiveSession(session)) {
+      session.groupNames.set(actualGroupId, name.normalize("NFC"));
+    }
     this.emit({ scopes: ["group_names"] });
     return resp.conversation;
   }
@@ -4725,7 +4148,7 @@ export class E2EEManager {
   }
 
   async renameGroupEncrypted(groupId: string, newName: string): Promise<void> {
-    this.requireKeys();
+    const session = this.requireSession();
     let { current, distributedTo } = await this.loadGroupMetaKeys(groupId);
     if (current) {
       const recipientsForCurrent = Object.entries(distributedTo)
@@ -4763,7 +4186,9 @@ export class E2EEManager {
       conversationId: groupId,
       encryptedName,
     });
-    this.groupNames.set(groupId, newName.normalize("NFC"));
+    if (this.isActiveSession(session)) {
+      session.groupNames.set(groupId, newName.normalize("NFC"));
+    }
     this.emit({ scopes: ["group_names"] });
   }
 
@@ -4790,7 +4215,7 @@ export class E2EEManager {
     groupId: string,
     peerId: string,
   ): Promise<{ rotationError: Error | null }> {
-    const epoch = this.authEpoch;
+    const session = this.session;
     const removalKey = `${groupId}:${peerId}`;
     const nowMs = this.clock();
     const existing = this.pruneExpiredSelfRemovals(removalKey, nowMs);
@@ -4833,8 +4258,8 @@ export class E2EEManager {
         metaKey: true,
         warning,
       }).catch(() => {
-        if (this.authEpoch === epoch && this.isUnlocked()) {
-          this.applyGroupRotationWarningCache(groupId, warning);
+        if (this.isActiveSession(session)) {
+          this.applyGroupRotationWarningCache(session, groupId, warning);
         }
       });
       return { rotationError: error };
@@ -4928,8 +4353,7 @@ export class E2EEManager {
     groupId: string,
     options?: { rotateMetaKey?: boolean },
   ): Promise<void> {
-    this.requireKeys();
-    const epoch = this.authEpoch;
+    const session = this.requireSession();
     // Fetch members first so an offline failure does not burn a MetaKey version
     // or clear pending rotation flags before distribution can run.
     const membersResp = await this.client.listGroupMembers({
@@ -4970,8 +4394,9 @@ export class E2EEManager {
         ...(shouldRotateMetaKey ? { metaKey: true } : {}),
         warning: PARTIAL_ROTATION_WARNING,
       }).catch(() => {
-        if (this.authEpoch === epoch && this.isUnlocked()) {
+        if (this.isActiveSession(session)) {
           this.applyGroupRotationWarningCache(
+            session,
             groupId,
             PARTIAL_ROTATION_WARNING,
           );
@@ -4998,13 +4423,16 @@ export class E2EEManager {
     groupId: string,
     blob: Uint8Array,
   ): Promise<string | null> {
-    if (!this.isUnlocked() || blob.byteLength === 0) {
+    const session = this.session;
+    if (!this.isActiveSession(session) || blob.byteLength === 0) {
       return null;
     }
     try {
       const { byVersion } = await this.loadGroupMetaKeys(groupId);
       const { name } = await decryptGroupName(byVersion, groupId, blob);
-      this.groupNames.set(groupId, name);
+      if (this.isActiveSession(session)) {
+        session.groupNames.set(groupId, name);
+      }
       return name;
     } catch {
       this.recordDecryptError();
@@ -5076,21 +4504,26 @@ export class E2EEManager {
     displayName: string;
     encryptedNickname: Uint8Array;
   }): Promise<string> {
-    if (contact.encryptedNickname.byteLength === 0 || !this.isUnlocked()) {
+    const session = this.session;
+    if (
+      contact.encryptedNickname.byteLength === 0 ||
+      !this.isActiveSession(session)
+    ) {
       return contact.displayName;
     }
-    const cached = this.contactNicknames.get(contact.id);
+    const cached = session.contactNicknames.get(contact.id);
     if (cached !== undefined) {
       return cached;
     }
     try {
-      const { masterKey } = this.requireKeys();
       const nickname = await decryptContactNickname(
-        masterKey,
+        session.masterKey,
         contact.id,
         contact.encryptedNickname,
       );
-      this.contactNicknames.set(contact.id, nickname);
+      if (this.isActiveSession(session)) {
+        session.contactNicknames.set(contact.id, nickname);
+      }
       return nickname;
     } catch {
       this.recordDecryptError();
@@ -5102,19 +4535,26 @@ export class E2EEManager {
     contactId: string,
     nickname: string,
   ): Promise<void> {
-    const { masterKey } = this.requireKeys();
+    const session = this.requireSession();
     const trimmed = nickname.trim().normalize("NFC");
     const encryptedNickname = trimmed
-      ? await encryptContactNickname(masterKey, contactId, trimmed, this.rng)
+      ? await encryptContactNickname(
+          session.masterKey,
+          contactId,
+          trimmed,
+          this.rng,
+        )
       : new Uint8Array(0);
     await this.client.updateEncryptedContactName({
       contactId,
       encryptedNickname,
     });
-    if (trimmed) {
-      this.contactNicknames.set(contactId, trimmed);
-    } else {
-      this.contactNicknames.delete(contactId);
+    if (this.isActiveSession(session)) {
+      if (trimmed) {
+        session.contactNicknames.set(contactId, trimmed);
+      } else {
+        session.contactNicknames.delete(contactId);
+      }
     }
     this.emit({ scopes: ["contact_nicknames"] });
   }
