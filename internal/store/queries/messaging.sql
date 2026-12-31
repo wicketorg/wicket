@@ -60,27 +60,9 @@ SELECT
     p.base_url_blind_index AS peer_base_url_blind_index,
     p.encrypted_nickname AS peer_encrypted_nickname,
     p.created_at AS peer_created_at,
-    CAST(COALESCE((
-        SELECT pk.key_id
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), '') AS TEXT) AS peer_key_id,
-    CAST(COALESCE((
-        SELECT pk.public_key
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), x'') AS BLOB) AS peer_public_key,
-    CAST(COALESCE((
-        SELECT pk.suite_id
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), '') AS TEXT) AS peer_suite_id,
+    CAST(COALESCE(pk.key_id, '') AS TEXT) AS peer_key_id,
+    CAST(COALESCE(pk.public_key, x'') AS BLOB) AS peer_public_key,
+    CAST(COALESCE(pk.suite_id, '') AS TEXT) AS peer_suite_id,
     p.id AS peer_id,
     lm.public_id AS last_message_public_id,
     lm.direction AS last_message_direction,
@@ -128,6 +110,7 @@ LEFT JOIN conversation_members cm ON cm.id = (
     LIMIT 1
 )
 LEFT JOIN peers p ON p.id = cm.peer_id
+LEFT JOIN active_peer_keys pk ON pk.peer_id = p.id
 LEFT JOIN messages lm ON lm.id = (
     SELECT m2.id
     FROM messages m2

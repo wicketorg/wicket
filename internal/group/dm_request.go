@@ -36,10 +36,55 @@ const (
 	DMRequestStatusDeclined  = "declined"
 	DMRequestStatusCancelled = "cancelled"
 	DMRequestStatusExpired   = "expired"
+	DMRequestStatusFailed    = "failed"
 )
+
+// CanTransitionDMRequest reports whether a dm_requests row with direction may
+// transition from fromStatus to toStatus.
+func CanTransitionDMRequest(direction, fromStatus, toStatus string) bool {
+	if fromStatus != DMRequestStatusPending {
+		return false
+	}
+	switch direction {
+	case dmRequestDirectionOutgoing:
+		switch toStatus {
+		case DMRequestStatusAccepted, DMRequestStatusDeclined, DMRequestStatusCancelled, DMRequestStatusExpired, DMRequestStatusFailed:
+			return true
+		}
+	case dmRequestDirectionIncoming:
+		switch toStatus {
+		case DMRequestStatusAccepted, DMRequestStatusDeclined, DMRequestStatusExpired:
+			return true
+		}
+	}
+	return false
+}
 
 func isDMRequestExpired(expiresAt, nowMs int64) bool {
 	return expiresAt > 0 && expiresAt <= nowMs
+}
+
+func transitionDMRequestTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	row sqlcgen.DmRequest,
+	toStatus string,
+	nowMs int64,
+) (sqlcgen.DmRequest, error) {
+	if !CanTransitionDMRequest(row.Direction, row.Status, toStatus) {
+		return sqlcgen.DmRequest{}, connect.Errorf(
+			connect.CodeFailedPrecondition,
+			"invalid DM request transition %s -> %s for %s request",
+			row.Status,
+			toStatus,
+			row.Direction,
+		)
+	}
+	return q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
+		Status:    toStatus,
+		UpdatedAt: nowMs,
+		RequestID: row.RequestID,
+	})
 }
 
 func expirePendingDMRequestsTx(ctx context.Context, st *store.Store, q *sqlcgen.Queries, nowMs int64) ([]int64, error) {
@@ -94,6 +139,9 @@ func (s *Service) SendDMRequest(
 			return nil, connect.NewError(connect.CodeNotFound, "peer not found")
 		}
 		return nil, connect.Errorf(connect.CodeInternal, "lookup peer: %v", err).WithCause(err)
+	}
+	if peerRow.IsBlocked != 0 {
+		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 	}
 
 	localDisplayName, err := s.loadLocalDisplayName(ctx)
@@ -159,6 +207,9 @@ func (s *Service) SendDMRequest(
 			}
 			return fmt.Errorf("reload peer: %w", lookupErr)
 		}
+		if currentPeer.IsBlocked != 0 {
+			return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
+		}
 
 		shared, sharedErr := q.HasActiveSharedGroup(ctx, sqlcgen.HasActiveSharedGroupParams{
 			PublicID: sharedGroupID,
@@ -193,11 +244,7 @@ func (s *Service) SendDMRequest(
 			if dmErr != nil {
 				return dmErr
 			}
-			updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-				Status:    DMRequestStatusAccepted,
-				UpdatedAt: nowMs,
-				RequestID: incoming.RequestID,
-			})
+			updated, updErr := transitionDMRequestTx(ctx, q, incoming, DMRequestStatusAccepted, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("accept incoming DM request: %w", updErr)
 			}
@@ -453,11 +500,7 @@ func (s *Service) RespondDMRequest(
 		}
 
 		if isDMRequestExpired(dmRow.ExpiresAt, nowMs) {
-			updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-				Status:    DMRequestStatusExpired,
-				UpdatedAt: nowMs,
-				RequestID: requestID,
-			})
+			updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusExpired, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("expire DM request: %w", updErr)
 			}
@@ -475,6 +518,9 @@ func (s *Service) RespondDMRequest(
 		}
 
 		if req.GetAccept() {
+			if peerRow.IsBlocked != 0 {
+				return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
+			}
 			shared, sharedErr := q.HasActiveSharedGroup(ctx, sqlcgen.HasActiveSharedGroupParams{
 				PublicID: dmRow.SharedGroupID,
 				PeerID:   peerRow.ID,
@@ -489,11 +535,7 @@ func (s *Service) RespondDMRequest(
 			if dmErr != nil {
 				return dmErr
 			}
-			updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-				Status:    DMRequestStatusAccepted,
-				UpdatedAt: nowMs,
-				RequestID: requestID,
-			})
+			updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusAccepted, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("accept DM request: %w", updErr)
 			}
@@ -521,11 +563,7 @@ func (s *Service) RespondDMRequest(
 		}
 
 		// Silent local decline: no network RPC is sent.
-		updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-			Status:    DMRequestStatusDeclined,
-			UpdatedAt: nowMs,
-			RequestID: requestID,
-		})
+		updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusDeclined, nowMs)
 		if updErr != nil {
 			return fmt.Errorf("decline DM request: %w", updErr)
 		}
@@ -605,11 +643,7 @@ func (s *Service) CancelDMRequest(
 			expired = true
 		}
 
-		updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-			Status:    nextStatus,
-			UpdatedAt: nowMs,
-			RequestID: requestID,
-		})
+		updated, updErr := transitionDMRequestTx(ctx, q, dmRow, nextStatus, nowMs)
 		if updErr != nil {
 			return fmt.Errorf("update DM request status: %w", updErr)
 		}
@@ -782,11 +816,7 @@ func (s *Service) RequestDirectMessage(
 			if dmErr != nil {
 				return dmErr
 			}
-			updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-				Status:    DMRequestStatusAccepted,
-				UpdatedAt: nowMs,
-				RequestID: outgoing.RequestID,
-			})
+			updated, updErr := transitionDMRequestTx(ctx, q, outgoing, DMRequestStatusAccepted, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("accept mutual DM request: %w", updErr)
 			}
@@ -1002,18 +1032,14 @@ func (s *Service) RespondDirectMessage(
 		if dmRow.Direction != dmRequestDirectionOutgoing || dmRow.PeerID != senderPeer.ID {
 			return connect.NewError(connect.CodePermissionDenied, "DM request does not belong to sender")
 		}
-		if dmRow.Status == DMRequestStatusExpired || dmRow.Status == DMRequestStatusCancelled {
+		if dmRow.Status == DMRequestStatusExpired || dmRow.Status == DMRequestStatusCancelled || dmRow.Status == DMRequestStatusFailed {
 			return connect.Errorf(connect.CodeFailedPrecondition, "DM request is %s", dmRow.Status)
 		}
 		if dmRow.Status != DMRequestStatusPending {
 			return nil
 		}
 		if isDMRequestExpired(dmRow.ExpiresAt, nowMs) {
-			updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-				Status:    DMRequestStatusExpired,
-				UpdatedAt: nowMs,
-				RequestID: requestID,
-			})
+			updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusExpired, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("expire outgoing DM request: %w", updErr)
 			}
@@ -1045,11 +1071,7 @@ func (s *Service) RespondDirectMessage(
 			if dmErr != nil {
 				return dmErr
 			}
-			updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-				Status:    DMRequestStatusAccepted,
-				UpdatedAt: nowMs,
-				RequestID: requestID,
-			})
+			updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusAccepted, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("mark outgoing DM request accepted: %w", updErr)
 			}
@@ -1069,11 +1091,7 @@ func (s *Service) RespondDirectMessage(
 			return nil
 		}
 
-		updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-			Status:    DMRequestStatusDeclined,
-			UpdatedAt: nowMs,
-			RequestID: requestID,
-		})
+		updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusDeclined, nowMs)
 		if updErr != nil {
 			return fmt.Errorf("mark outgoing DM request declined: %w", updErr)
 		}
@@ -1151,7 +1169,7 @@ func (s *Service) onRequestDirectMessagePermanentFailure(ctx context.Context, ro
 			}
 			return lookupErr
 		}
-		if dmRow.Direction != dmRequestDirectionOutgoing || dmRow.Status != DMRequestStatusPending {
+		if !CanTransitionDMRequest(dmRow.Direction, dmRow.Status, DMRequestStatusFailed) {
 			return nil
 		}
 		peerRow, peerErr := q.GetPeerByID(ctx, dmRow.PeerID)
@@ -1161,11 +1179,7 @@ func (s *Service) onRequestDirectMessagePermanentFailure(ctx context.Context, ro
 			}
 			return peerErr
 		}
-		updated, updErr := q.UpdateDMRequestStatus(ctx, sqlcgen.UpdateDMRequestStatusParams{
-			Status:    DMRequestStatusDeclined,
-			UpdatedAt: nowMs,
-			RequestID: requestID,
-		})
+		updated, updErr := transitionDMRequestTx(ctx, q, dmRow, DMRequestStatusFailed, nowMs)
 		if updErr != nil {
 			return updErr
 		}
@@ -1345,12 +1359,20 @@ func promotePeerAndEnsureDMTx(
 		return nil, "", fmt.Errorf("resolve active peer key: %w", err)
 	}
 
+	if peerRow.IsBlocked != 0 {
+		return nil, "", connect.NewError(connect.CodePermissionDenied, "peer is blocked")
+	}
+
 	if peerRow.IsContact == 0 {
-		if promErr := q.PromotePeerToContact(ctx, sqlcgen.PromotePeerToContactParams{
+		rows, promErr := q.PromotePeerToContact(ctx, sqlcgen.PromotePeerToContactParams{
 			UpdatedAt: nowMs,
 			ID:        peerRow.ID,
-		}); promErr != nil {
+		})
+		if promErr != nil {
 			return nil, "", fmt.Errorf("promote peer to contact: %w", promErr)
+		}
+		if rows == 0 {
+			return nil, "", connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 		}
 	}
 

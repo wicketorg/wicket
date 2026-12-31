@@ -34,8 +34,7 @@ const (
 	bootstrapTokenTTL       = 24 * time.Hour   // env setup, env recovery, and generated setup tokens
 	defaultCookieName       = "wicket_session"
 	sessionTouchIntervalMs  = int64(5 * time.Minute / time.Millisecond)
-	sessionIdleMax          = 7 * 24 * time.Hour // now - session.last_seen_at
-	stepUpMaxAge            = 5 * time.Minute    // now - session.created_at
+	stepUpMaxAge            = 5 * time.Minute // now - session.created_at
 )
 
 var ownerWebAuthnID = []byte("wicket-owner")
@@ -253,8 +252,10 @@ func (s *Service) validateSessionWithID(ctx context.Context, headers *connect.He
 	}
 
 	nowMs := s.now().UnixMilli()
-	if sess.ExpiresAt <= nowMs || nowMs-sess.LastSeenAt > sessionIdleMax.Milliseconds() {
+	switch ClassifySession(sess, nowMs) {
+	case SessionHardExpired, SessionIdleExpired:
 		return 0, false, nil
+	case SessionActiveStepUpFresh, SessionActiveStepUpStale:
 	}
 
 	if nowMs-sess.LastSeenAt >= sessionTouchIntervalMs {
@@ -266,16 +267,16 @@ func (s *Service) validateSessionWithID(ctx context.Context, headers *connect.He
 	return sess.ID, true, nil
 }
 
-// RequireStepUp returns the caller's session ID if the session was created by
-// a passkey ceremony in the last stepUpMaxAge.
+// RequireStepUp returns the caller's session ID if the session is valid and was
+// created by a passkey ceremony in the last stepUpMaxAge.
 func (s *Service) RequireStepUp(ctx context.Context) (int64, error) {
 	return s.requireStepUp(ctx, requestHeader(ctx))
 }
 
-// requireStepUp returns the caller's session ID if the session was created by
-// a passkey ceremony in the last stepUpMaxAge. Callers must already have passed
-// the session interceptor. The UI re-runs the login ceremony to step up, so no
-// RPC needs its own WebAuthn assertion.
+// requireStepUp returns the caller's session ID if the session is active (neither
+// hard-expired nor idle-expired) and was created by a passkey ceremony in the
+// last stepUpMaxAge. The UI re-runs the login ceremony to step up, so no RPC
+// needs its own WebAuthn assertion.
 func (s *Service) requireStepUp(ctx context.Context, headers *connect.Header) (int64, error) {
 	token, ok := s.extractSessionToken(headers)
 	if !ok {
@@ -288,10 +289,20 @@ func (s *Service) requireStepUp(ctx context.Context, headers *connect.Header) (i
 		}
 		return 0, connect.Errorf(connect.CodeInternal, "lookup session: %v", err).WithCause(err)
 	}
-	if s.now().UnixMilli()-sess.CreatedAt > stepUpMaxAge.Milliseconds() {
+	switch state := ClassifySession(sess, s.now().UnixMilli()); state {
+	case SessionHardExpired:
+		s.cfg.Logger.Warn("step-up rejected for hard-expired session", "session_id", sess.ID)
+		return 0, connect.NewError(connect.CodeUnauthenticated, "authentication required")
+	case SessionIdleExpired:
+		s.cfg.Logger.Warn("step-up rejected for idle-expired session", "session_id", sess.ID)
+		return 0, connect.NewError(connect.CodeUnauthenticated, "authentication required")
+	case SessionActiveStepUpStale:
 		return 0, connect.NewError(connect.CodePermissionDenied, "step-up required")
+	case SessionActiveStepUpFresh:
+		return sess.ID, nil
+	default:
+		return 0, connect.NewError(connect.CodeUnauthenticated, "authentication required")
 	}
-	return sess.ID, nil
 }
 
 type ownerUser struct {

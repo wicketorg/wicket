@@ -369,10 +369,11 @@ func (s *Service) CreateGroup(
 
 		for _, target := range targets {
 			init := inviteeInits[target.peer.PublicID]
-			invProto, invErr := s.createAndEnqueueInviteTx(ctx, q, localKey, localDisplayName, groupID, init.inviteID, encryptedName, init.metaKey, initialSnap, snapBytes, target.peer, target.key, nowMs)
+			invProto, expEventIDs, invErr := s.createAndEnqueueInviteTx(ctx, q, localKey, localDisplayName, groupID, init.inviteID, encryptedName, init.metaKey, initialSnap, snapBytes, target.peer, target.key, nowMs)
 			if invErr != nil {
 				return invErr
 			}
+			eventIDs = append(eventIDs, expEventIDs...)
 			ev, evErr := events.InsertTx(ctx, s.store, q, events.GroupInviteUpdated(invProto), nowMs)
 			if evErr != nil {
 				return evErr
@@ -660,7 +661,7 @@ func (s *Service) InviteToGroup(
 
 	nowMs := s.now().UnixMilli()
 	var inviteProto *wicketv1.GroupInvite
-	var brokerEventID int64
+	var eventIDs []int64
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		conv, checkErr := requireActiveGroupAdminOrOwnerTx(ctx, q, convID)
@@ -715,24 +716,26 @@ func (s *Service) InviteToGroup(
 			return fmt.Errorf("marshal group snapshot: %w", marshalErr)
 		}
 
+		var expEventIDs []int64
 		var invErr error
-		inviteProto, invErr = s.createAndEnqueueInviteTx(ctx, q, localKey, localDisplayName, conv.PublicID, inviteID, conv.EncryptedName, req.GetEncryptedMetadataKey(), snap, snapBytes, targetPeer, targetKey, nowMs)
+		inviteProto, expEventIDs, invErr = s.createAndEnqueueInviteTx(ctx, q, localKey, localDisplayName, conv.PublicID, inviteID, conv.EncryptedName, req.GetEncryptedMetadataKey(), snap, snapBytes, targetPeer, targetKey, nowMs)
 		if invErr != nil {
 			return invErr
 		}
+		eventIDs = append(eventIDs, expEventIDs...)
 
 		ev, evErr := events.InsertTx(ctx, s.store, q, events.GroupInviteUpdated(inviteProto), nowMs)
 		if evErr != nil {
 			return evErr
 		}
-		brokerEventID = ev.ID
+		eventIDs = append(eventIDs, ev.ID)
 		return nil
 	})
 	if err != nil {
 		return nil, toConnectError(err)
 	}
 
-	s.store.Broker().Notify(brokerEventID)
+	s.notifyEvents(eventIDs)
 	s.wakeControlOutbox()
 
 	return &wicketv1.InviteToGroupResponse{
@@ -751,6 +754,29 @@ func (s *Service) ListGroupInvites(
 	}
 
 	nowMs := s.now().UnixMilli()
+	hasExpired := false
+	for _, r := range rows {
+		if r.Status == InviteStatusPending && r.ExpiresAt <= nowMs {
+			hasExpired = true
+			break
+		}
+	}
+	if hasExpired {
+		var expEventIDs []int64
+		if txErr := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+			var expErr error
+			expEventIDs, expErr = s.expireStalePendingGroupInvitesTx(ctx, q, nowMs)
+			return expErr
+		}); txErr != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "expire stale pending group invites: %v", txErr).WithCause(txErr)
+		}
+		s.notifyEvents(expEventIDs)
+		rows, err = s.store.Reader().ListGroupInvites(ctx)
+		if err != nil {
+			return nil, connect.Errorf(connect.CodeInternal, "reload group invites: %v", err).WithCause(err)
+		}
+	}
+
 	invites := make([]*wicketv1.GroupInvite, 0, len(rows))
 	for _, r := range rows {
 		invProto, protoErr := s.groupInviteRowToProto(r, nowMs)
@@ -774,6 +800,69 @@ func (s *Service) ListGroupInvites(
 	}, nil
 }
 
+func transitionGroupInviteTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	inv sqlcgen.GroupInvite,
+	toStatus string,
+	nowMs int64,
+) (sqlcgen.GroupInvite, error) {
+	if !CanTransitionGroupInvite(inv.Direction, inv.Status, toStatus) {
+		return sqlcgen.GroupInvite{}, connect.Errorf(
+			connect.CodeFailedPrecondition,
+			"invalid group invite transition %s -> %s for %s invite",
+			inv.Status,
+			toStatus,
+			inv.Direction,
+		)
+	}
+	return q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
+		Status:    toStatus,
+		UpdatedAt: nowMs,
+		InviteID:  inv.InviteID,
+	})
+}
+
+func (s *Service) expireStalePendingGroupInvitesTx(ctx context.Context, q *sqlcgen.Queries, nowMs int64) ([]int64, error) {
+	expiredRows, err := q.ListExpiredPendingGroupInvites(ctx, nowMs)
+	if err != nil {
+		return nil, fmt.Errorf("list expired pending group invites: %w", err)
+	}
+	if len(expiredRows) == 0 {
+		return nil, nil
+	}
+	if err := q.ExpireStalePendingGroupInvites(ctx, sqlcgen.ExpireStalePendingGroupInvitesParams{
+		UpdatedAt: nowMs,
+		ExpiresAt: nowMs,
+	}); err != nil {
+		return nil, fmt.Errorf("expire stale pending group invites: %w", err)
+	}
+	eventIDs := make([]int64, 0, len(expiredRows))
+	for _, row := range expiredRows {
+		row.Status = InviteStatusExpired
+		row.UpdatedAt = nowMs
+		invProto, protoErr := s.groupInviteRowToProto(row, nowMs)
+		if protoErr != nil {
+			if errors.Is(protoErr, atrest.ErrDecryptFailed) {
+				s.logger.Error("at-rest decrypt failed; skipping expired group invite SSE event",
+					"table", "group_invites",
+					"row_id", row.InviteID,
+					"atrest_decrypt_error_total", 1,
+					"error", protoErr,
+				)
+				continue
+			}
+			return nil, protoErr
+		}
+		ev, evErr := events.InsertTx(ctx, s.store, q, events.GroupInviteUpdated(invProto), nowMs)
+		if evErr != nil {
+			return nil, evErr
+		}
+		eventIDs = append(eventIDs, ev.ID)
+	}
+	return eventIDs, nil
+}
+
 // RevokeGroupInvite marks a pending outgoing group invite as revoked (owner or
 // admin only), records it as consumed, and fans out INVITE_REVOKED.
 func (s *Service) RevokeGroupInvite(
@@ -793,6 +882,7 @@ func (s *Service) RevokeGroupInvite(
 	nowMs := s.now().UnixMilli()
 	var inviteProto *wicketv1.GroupInvite
 	var eventIDs []int64
+	expired := false
 	enqueued := false
 
 	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
@@ -815,11 +905,25 @@ func (s *Service) RevokeGroupInvite(
 			return checkErr
 		}
 
-		updatedInv, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-			Status:    InviteStatusRevoked,
-			UpdatedAt: nowMs,
-			InviteID:  inviteID,
-		})
+		if inv.ExpiresAt <= nowMs {
+			updated, expErr := transitionGroupInviteTx(ctx, q, inv, InviteStatusExpired, nowMs)
+			if expErr != nil {
+				return fmt.Errorf("mark invite expired: %w", expErr)
+			}
+			expProto, protoErr := s.groupInviteRowToProto(updated, nowMs)
+			if protoErr != nil {
+				return protoErr
+			}
+			ev, evErr := events.InsertTx(ctx, s.store, q, events.GroupInviteUpdated(expProto), nowMs)
+			if evErr != nil {
+				return evErr
+			}
+			eventIDs = append(eventIDs, ev.ID)
+			expired = true
+			return nil
+		}
+
+		updatedInv, updErr := transitionGroupInviteTx(ctx, q, inv, InviteStatusRevoked, nowMs)
 		if updErr != nil {
 			return fmt.Errorf("mark group invite revoked: %w", updErr)
 		}
@@ -901,6 +1005,9 @@ func (s *Service) RevokeGroupInvite(
 	}
 
 	s.notifyEvents(eventIDs)
+	if expired {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, "group invite has expired")
+	}
 	if enqueued {
 		s.wakeControlOutbox()
 	}
@@ -935,7 +1042,13 @@ func (s *Service) SetPeerBlocked(
 			}
 			return fmt.Errorf("lookup peer: %w", lookupErr)
 		}
-		if peerRow.IsContact == 1 {
+		trustState, trustErr := peertransport.ClassifyPeerTrust(peerRow.IsContact, peerRow.IsBlocked)
+		if trustErr != nil {
+			s.logger.Warn("invalid peer trust state encountered in SetPeerBlocked", "peer_id", peerPublicID, "error", trustErr)
+			return connect.NewError(connect.CodeFailedPrecondition, "cannot block a 1-on-1 contact; remove the contact instead")
+		}
+		if trustState == peertransport.PeerContact {
+			s.logger.Warn("rejected SetPeerBlocked on 1-on-1 contact", "peer_id", peerPublicID)
 			return connect.NewError(connect.CodeFailedPrecondition, "cannot block a 1-on-1 contact; remove the contact instead")
 		}
 		if updErr := q.SetPeerBlocked(ctx, sqlcgen.SetPeerBlockedParams{
@@ -1039,11 +1152,7 @@ func (s *Service) RespondGroupInvite(
 			return connect.Errorf(connect.CodeFailedPrecondition, "group invite is already %s", inv.Status)
 		}
 		if inv.ExpiresAt <= nowMs {
-			updated, expErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-				Status:    InviteStatusExpired,
-				UpdatedAt: nowMs,
-				InviteID:  inviteID,
-			})
+			updated, expErr := transitionGroupInviteTx(ctx, q, inv, InviteStatusExpired, nowMs)
 			if expErr != nil {
 				return fmt.Errorf("mark invite expired: %w", expErr)
 			}
@@ -1061,11 +1170,7 @@ func (s *Service) RespondGroupInvite(
 		}
 
 		if !req.GetAccept() {
-			updated, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-				Status:    InviteStatusDeclined,
-				UpdatedAt: nowMs,
-				InviteID:  inviteID,
-			})
+			updated, updErr := transitionGroupInviteTx(ctx, q, inv, InviteStatusDeclined, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("decline group invite: %w", updErr)
 			}
@@ -1299,11 +1404,7 @@ func (s *Service) RespondGroupInvite(
 			enqueued = true
 		}
 
-		updatedInv, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-			Status:    InviteStatusAccepted,
-			UpdatedAt: nowMs,
-			InviteID:  inviteID,
-		})
+		updatedInv, updErr := transitionGroupInviteTx(ctx, q, inv, InviteStatusAccepted, nowMs)
 		if updErr != nil {
 			return fmt.Errorf("mark invite accepted: %w", updErr)
 		}
@@ -1783,11 +1884,7 @@ func (s *Service) RemoveGroupMember(
 		}
 		revokeEvents := make([]*wicketv1.DeliverGroupEventRequest, 0, len(pendingInvites))
 		for _, pInv := range pendingInvites {
-			updatedInv, updInvErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-				Status:    InviteStatusRevoked,
-				UpdatedAt: nowMs,
-				InviteID:  pInv.InviteID,
-			})
+			updatedInv, updInvErr := transitionGroupInviteTx(ctx, q, pInv, InviteStatusRevoked, nowMs)
 			if updInvErr != nil {
 				return fmt.Errorf("revoke pending invite for removed peer: %w", updInvErr)
 			}
@@ -2037,39 +2134,37 @@ func (s *Service) createAndEnqueueInviteTx(
 	targetPeer sqlcgen.Peer,
 	targetKey sqlcgen.PeerKey,
 	nowMs int64,
-) (*wicketv1.GroupInvite, error) {
+) (*wicketv1.GroupInvite, []int64, error) {
 	if inviteID == "" {
 		inviteID = uuid.NewV7().String()
 	}
 	if _, dupErr := q.GetGroupInviteByInviteID(ctx, inviteID); dupErr == nil {
-		return nil, connect.NewError(connect.CodeAlreadyExists, "invite_id already exists")
+		return nil, nil, connect.NewError(connect.CodeAlreadyExists, "invite_id already exists")
 	} else if !errors.Is(dupErr, sql.ErrNoRows) {
-		return nil, fmt.Errorf("check duplicate invite_id: %w", dupErr)
+		return nil, nil, fmt.Errorf("check duplicate invite_id: %w", dupErr)
 	}
-	if expErr := q.ExpireStalePendingGroupInvites(ctx, sqlcgen.ExpireStalePendingGroupInvitesParams{
-		UpdatedAt: nowMs,
-		ExpiresAt: nowMs,
-	}); expErr != nil {
-		return nil, fmt.Errorf("expire stale pending group invites: %w", expErr)
+	expiredEventIDs, expErr := s.expireStalePendingGroupInvitesTx(ctx, q, nowMs)
+	if expErr != nil {
+		return nil, nil, expErr
 	}
 	existingPending, pendErr := q.ListPendingGroupInvitesByGroupAndInvitee(ctx, sqlcgen.ListPendingGroupInvitesByGroupAndInviteeParams{
 		GroupID:      groupID,
 		InviteeKeyID: targetKey.KeyID,
 	})
 	if pendErr != nil {
-		return nil, fmt.Errorf("check existing pending group invite: %w", pendErr)
+		return nil, nil, fmt.Errorf("check existing pending group invite: %w", pendErr)
 	}
 	if len(existingPending) > 0 {
-		return nil, connect.NewError(connect.CodeAlreadyExists, "a pending invite already exists for this contact")
+		return nil, nil, connect.NewError(connect.CodeAlreadyExists, "a pending invite already exists for this contact")
 	}
 
 	targetBaseURL, decErr := s.store.DecryptPeerBaseURL(targetPeer.BaseUrlBlindIndex, targetPeer.BaseUrlCiphertext, targetPeer.BaseUrlNonce)
 	if decErr != nil {
-		return nil, fmt.Errorf("decrypt target peer base_url: %w", decErr)
+		return nil, nil, fmt.Errorf("decrypt target peer base_url: %w", decErr)
 	}
 	targetDisplayName, decErr := s.store.DecryptPeerDisplayName(targetPeer.BaseUrlBlindIndex, targetPeer.DisplayNameCiphertext, targetPeer.DisplayNameNonce)
 	if decErr != nil {
-		return nil, fmt.Errorf("decrypt target peer display_name: %w", decErr)
+		return nil, nil, fmt.Errorf("decrypt target peer display_name: %w", decErr)
 	}
 
 	expiresAtMs := nowMs + s.inviteTTL.Milliseconds()
@@ -2085,36 +2180,36 @@ func (s *Service) createAndEnqueueInviteTx(
 		ExpiresAtUnixMs: expiresAtMs,
 	}, localKey.PrivateKey)
 	if err != nil {
-		return nil, fmt.Errorf("sign group invite proof: %w", err)
+		return nil, nil, fmt.Errorf("sign group invite proof: %w", err)
 	}
 	proofBytes, err := proto.Marshal(proof)
 	if err != nil {
-		return nil, fmt.Errorf("marshal group invite proof: %w", err)
+		return nil, nil, fmt.Errorf("marshal group invite proof: %w", err)
 	}
 
 	inviterURLCT, inviterURLNonce, err := s.store.EncryptGroupInviteInviterBaseURL(inviteID, s.publicURL)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt inviter base_url: %w", err)
+		return nil, nil, fmt.Errorf("encrypt inviter base_url: %w", err)
 	}
 	inviterNameCT, inviterNameNonce, err := s.store.EncryptGroupInviteInviterDisplayName(inviteID, localDisplayName)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt inviter display_name: %w", err)
+		return nil, nil, fmt.Errorf("encrypt inviter display_name: %w", err)
 	}
 	inviteeURLCT, inviteeURLNonce, err := s.store.EncryptGroupInviteInviteeBaseURL(inviteID, targetBaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt invitee base_url: %w", err)
+		return nil, nil, fmt.Errorf("encrypt invitee base_url: %w", err)
 	}
 	inviteeNameCT, inviteeNameNonce, err := s.store.EncryptGroupInviteInviteeDisplayName(inviteID, targetDisplayName)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt invitee display_name: %w", err)
+		return nil, nil, fmt.Errorf("encrypt invitee display_name: %w", err)
 	}
 	proofCT, proofNonce, err := s.store.EncryptGroupInviteProof(inviteID, proofBytes)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt invite proof: %w", err)
+		return nil, nil, fmt.Errorf("encrypt invite proof: %w", err)
 	}
 	snapCT, snapNonce, err := s.store.EncryptGroupInviteSnapshot(inviteID, snapBytes)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt group snapshot: %w", err)
+		return nil, nil, fmt.Errorf("encrypt group snapshot: %w", err)
 	}
 
 	var encMetaKeyBytes []byte
@@ -2122,7 +2217,7 @@ func (s *Service) createAndEnqueueInviteTx(
 		var mErr error
 		encMetaKeyBytes, mErr = proto.Marshal(encryptedMetaKey)
 		if mErr != nil {
-			return nil, fmt.Errorf("marshal encrypted_metadata_key: %w", mErr)
+			return nil, nil, fmt.Errorf("marshal encrypted_metadata_key: %w", mErr)
 		}
 	}
 
@@ -2152,7 +2247,7 @@ func (s *Service) createAndEnqueueInviteTx(
 		UpdatedAt:                    nowMs,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("insert outgoing group invite: %w", err)
+		return nil, nil, fmt.Errorf("insert outgoing group invite: %w", err)
 	}
 
 	rpcPayload, err := proto.Marshal(&wicketv1.DeliverGroupInviteRequest{
@@ -2163,7 +2258,7 @@ func (s *Service) createAndEnqueueInviteTx(
 		EncryptedMetadataKey: encryptedMetaKey,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("marshal DeliverGroupInviteRequest: %w", err)
+		return nil, nil, fmt.Errorf("marshal DeliverGroupInviteRequest: %w", err)
 	}
 
 	if _, err := controloutbox.EnqueueTx(
@@ -2177,10 +2272,10 @@ func (s *Service) createAndEnqueueInviteTx(
 		nowMs,
 		s.controlRetryWindow(),
 	); err != nil {
-		return nil, fmt.Errorf("enqueue DeliverGroupInvite: %w", err)
+		return nil, nil, fmt.Errorf("enqueue DeliverGroupInvite: %w", err)
 	}
 
-	return groupInviteProtoFromPlaintext(invRow, localDisplayName, targetDisplayName, s.publicURL, targetBaseURL, snap, nowMs), nil
+	return groupInviteProtoFromPlaintext(invRow, localDisplayName, targetDisplayName, s.publicURL, targetBaseURL, snap, nowMs), expiredEventIDs, nil
 }
 
 func decryptGroupEvent(st *store.Store, row sqlcgen.GroupEvent) (GroupEvent, error) {

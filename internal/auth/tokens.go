@@ -36,11 +36,11 @@ func (s *Service) EnsureBootstrapToken(ctx context.Context, envSetupToken string
 	var generated bool
 
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		count, err := q.CountPasskeys(ctx)
-		if err != nil {
-			return fmt.Errorf("count passkeys: %w", err)
+		initialized, initErr := isServerInitialized(ctx, q)
+		if initErr != nil {
+			return initErr
 		}
-		if count > 0 {
+		if initialized {
 			return nil
 		}
 
@@ -107,11 +107,11 @@ func (s *Service) EnsureEnvRecoveryToken(ctx context.Context, envRecoveryToken s
 	}
 
 	return s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		count, err := q.CountPasskeys(ctx)
-		if err != nil {
-			return fmt.Errorf("count passkeys: %w", err)
+		initialized, initErr := isServerInitialized(ctx, q)
+		if initErr != nil {
+			return initErr
 		}
-		if count == 0 {
+		if !initialized {
 			return nil
 		}
 
@@ -137,7 +137,7 @@ func (s *Service) EnsureEnvRecoveryToken(ctx context.Context, envRecoveryToken s
 }
 
 func (s *Service) warnIfExpired(tok sqlcgen.AuthToken, nowMs int64, envName string) {
-	if !tok.UsedAt.Valid && tok.ExpiresAt.Valid && tok.ExpiresAt.Int64 <= nowMs {
+	if ClassifyAuthToken(tok, nowMs) == AuthTokenExpired {
 		s.cfg.Logger.Warn(envName + " has expired; set a new value to replace it")
 	}
 }
@@ -170,11 +170,11 @@ func CreateRecoveryTokenForStore(ctx context.Context, st *store.Store, now time.
 	expiresAt := now.Add(ttl)
 
 	err = st.WithTx(ctx, func(q *sqlcgen.Queries) error {
-		count, countErr := q.CountPasskeys(ctx)
-		if countErr != nil {
-			return fmt.Errorf("count passkeys: %w", countErr)
+		initialized, initErr := isServerInitialized(ctx, q)
+		if initErr != nil {
+			return initErr
 		}
-		if count == 0 {
+		if !initialized {
 			return errors.New("server is not initialized")
 		}
 

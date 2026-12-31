@@ -357,6 +357,7 @@ const updateDMRequestStatus = `-- name: UpdateDMRequestStatus :one
 UPDATE dm_requests
 SET status = ?, updated_at = ?
 WHERE request_id = ?
+  AND status = 'pending'
 RETURNING id, request_id, peer_id, shared_group_id, direction, status, expires_at, created_at, updated_at
 `
 

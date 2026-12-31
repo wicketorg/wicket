@@ -387,27 +387,9 @@ SELECT
     p.supported_suites,
     p.created_at,
     p.updated_at,
-    CAST(COALESCE((
-        SELECT pk.key_id
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), '') AS TEXT) AS key_id,
-    CAST(COALESCE((
-        SELECT pk.public_key
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), x'') AS BLOB) AS public_key,
-    CAST(COALESCE((
-        SELECT pk.suite_id
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), '') AS TEXT) AS suite_id,
+    CAST(COALESCE(pk.key_id, '') AS TEXT) AS key_id,
+    CAST(COALESCE(pk.public_key, x'') AS BLOB) AS public_key,
+    CAST(COALESCE(pk.suite_id, '') AS TEXT) AS suite_id,
     CAST(COALESCE((
         SELECT c.public_id
         FROM conversations c
@@ -417,6 +399,7 @@ SELECT
         LIMIT 1
     ), '') AS TEXT) AS conversation_id
 FROM peers p
+LEFT JOIN active_peer_keys pk ON pk.peer_id = p.id
 WHERE p.is_contact = 1
 ORDER BY p.created_at DESC, p.id DESC
 `
@@ -561,10 +544,10 @@ func (q *Queries) ListPeers(ctx context.Context) ([]Peer, error) {
 	return items, nil
 }
 
-const promotePeerToContact = `-- name: PromotePeerToContact :exec
+const promotePeerToContact = `-- name: PromotePeerToContact :execrows
 UPDATE peers
-SET is_contact = 1, is_blocked = 0, updated_at = ?
-WHERE id = ?
+SET is_contact = 1, updated_at = ?
+WHERE id = ? AND is_blocked = 0
 `
 
 type PromotePeerToContactParams struct {
@@ -572,9 +555,12 @@ type PromotePeerToContactParams struct {
 	ID        int64
 }
 
-func (q *Queries) PromotePeerToContact(ctx context.Context, arg PromotePeerToContactParams) error {
-	_, err := q.db.ExecContext(ctx, promotePeerToContact, arg.UpdatedAt, arg.ID)
-	return err
+func (q *Queries) PromotePeerToContact(ctx context.Context, arg PromotePeerToContactParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, promotePeerToContact, arg.UpdatedAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const resetPeerConsecutiveFailures = `-- name: ResetPeerConsecutiveFailures :exec
@@ -694,8 +680,8 @@ ON CONFLICT (base_url_blind_index) DO UPDATE SET
     supported_suites = excluded.supported_suites,
     is_contact = 1,
     display_name_self_asserted = 1,
-    is_blocked = 0,
     updated_at = excluded.updated_at
+WHERE peers.is_blocked = 0
 RETURNING id, public_id, base_url_ciphertext, base_url_nonce, base_url_blind_index, display_name_ciphertext, display_name_nonce, supported_suites, created_at, updated_at, is_contact, consecutive_failures, display_name_self_asserted, is_blocked, encrypted_nickname
 `
 

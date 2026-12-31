@@ -19,13 +19,14 @@ import type { Clock, Rng } from "./bytes";
 import { defaultRng } from "./bytes";
 import {
   E2EEManager,
+  type E2EEScopeVersions,
   type PairingClientState,
   type VaultState,
 } from "./manager";
 import type { PairingSessionInfo } from "./pairing";
 import type { KeyCache } from "./storage";
 
-export type { PairingClientState, VaultState };
+export type { E2EEScopeVersions, PairingClientState, VaultState };
 
 export type E2EEStatus = VaultState["phase"];
 
@@ -36,6 +37,7 @@ export interface E2EEContextValue {
   manager: E2EEManager;
   vault: GetKeyVaultResponse | null;
   version: number;
+  scopeVersions: E2EEScopeVersions;
   decryptErrorCount: number;
   prfAvailableOnVault: boolean;
   confirmRecoveryKit: () => void;
@@ -250,7 +252,8 @@ export function E2EEProvider({
     await manager.resetLocalFreshnessMarks();
   }, [manager]);
 
-  const { vaultState, vault, version, decryptErrorCount } = snapshot;
+  const { vaultState, vault, version, scopeVersions, decryptErrorCount } =
+    snapshot;
   const status: E2EEStatus = vaultState.phase;
   const pairingState: PairingClientState =
     vaultState.phase === "locked" ? vaultState.pairing : IDLE_PAIRING_STATE;
@@ -268,6 +271,7 @@ export function E2EEProvider({
       manager,
       vault,
       version,
+      scopeVersions,
       decryptErrorCount,
       prfAvailableOnVault,
       confirmRecoveryKit,
@@ -291,6 +295,7 @@ export function E2EEProvider({
       manager,
       vault,
       version,
+      scopeVersions,
       decryptErrorCount,
       prfAvailableOnVault,
       confirmRecoveryKit,

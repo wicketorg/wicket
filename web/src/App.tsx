@@ -246,6 +246,7 @@ function AuthenticatedAppInner({
 
   const onReconnect = useCallback(() => {
     void e2ee.manager.retryPendingRotations().catch(() => {});
+    void e2ee.manager.flushPendingVaultSaves().catch(() => {});
     if (e2ee.manager.getActivePairingSession()) {
       void e2ee.claimPairingSession().catch(() => {});
     }

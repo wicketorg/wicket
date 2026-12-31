@@ -45,7 +45,29 @@ const (
 	InviteStatusDeclined = "declined"
 	InviteStatusExpired  = "expired"
 	InviteStatusRevoked  = "revoked"
+	InviteStatusFailed   = "failed"
 )
+
+// CanTransitionGroupInvite reports whether a group_invites row with direction
+// may transition from fromStatus to toStatus.
+func CanTransitionGroupInvite(direction, fromStatus, toStatus string) bool {
+	if fromStatus != InviteStatusPending {
+		return false
+	}
+	switch direction {
+	case inviteDirectionOutgoing:
+		switch toStatus {
+		case InviteStatusAccepted, InviteStatusExpired, InviteStatusRevoked, InviteStatusFailed:
+			return true
+		}
+	case inviteDirectionIncoming:
+		switch toStatus {
+		case InviteStatusAccepted, InviteStatusDeclined, InviteStatusExpired, InviteStatusRevoked:
+			return true
+		}
+	}
+	return false
+}
 
 func unmarshalDiscardUnknown(data []byte, dst proto.Message) error {
 	return (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, dst)

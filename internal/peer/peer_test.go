@@ -691,16 +691,31 @@ func setActiveKey(t *testing.T, inst *peerInstance, clock *testClock, pub, priv 
 	if err != nil {
 		t.Fatalf("%s EncryptServerPrivateKey: %v", inst.name, err)
 	}
-	row, err := inst.store.Writer().InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
-		SuiteID:              peercrypto.SuiteIDMLDSA65Ed25519V1,
-		KeyID:                keyID,
-		PublicKey:            pub,
-		PrivateKeyCiphertext: privCT,
-		PrivateKeyNonce:      privNonce,
-		IsActive:             1,
-		CreatedAt:            clock.Now().UnixMilli(),
-	})
-	if err != nil {
+	nowMs := clock.Now().UnixMilli()
+	var row sqlcgen.ServerKey
+	if err = inst.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if cur, curErr := q.GetActiveServerKeyBySuite(t.Context(), peercrypto.SuiteIDMLDSA65Ed25519V1); curErr == nil {
+			if _, retErr := q.RetireServerKey(t.Context(), sqlcgen.RetireServerKeyParams{
+				RetiredAt: sql.NullInt64{Int64: nowMs, Valid: true},
+				ID:        cur.ID,
+			}); retErr != nil {
+				return retErr
+			}
+		} else if !errors.Is(curErr, sql.ErrNoRows) {
+			return curErr
+		}
+		var insErr error
+		row, insErr = q.InsertServerKey(t.Context(), sqlcgen.InsertServerKeyParams{
+			SuiteID:              peercrypto.SuiteIDMLDSA65Ed25519V1,
+			KeyID:                keyID,
+			PublicKey:            pub,
+			PrivateKeyCiphertext: privCT,
+			PrivateKeyNonce:      privNonce,
+			IsActive:             1,
+			CreatedAt:            nowMs,
+		})
+		return insErr
+	}); err != nil {
 		t.Fatalf("%s InsertServerKey: %v", inst.name, err)
 	}
 	key, err := inst.store.DecryptServerKey(row)
@@ -1394,6 +1409,9 @@ func TestListContactsIncludesServerPublicKeysAndExcludesExpired(t *testing.T) {
 	expiredPub := []byte("expired-pub")
 	gracePub := []byte("grace-pub")
 	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if delErr := q.DeletePeerKeysByPeerID(t.Context(), bobPeer.ID); delErr != nil {
+			return delErr
+		}
 		if _, txErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
 			PeerID:    bobPeer.ID,
 			SuiteID:   bob.key.SuiteID,
@@ -1418,10 +1436,20 @@ func TestListContactsIncludesServerPublicKeysAndExcludesExpired(t *testing.T) {
 		}); txErr != nil {
 			return txErr
 		}
-		return q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+		if txErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
 			ValidUntil: sql.NullInt64{Int64: nowMs + 60_000, Valid: true},
 			KeyID:      "grace-key",
+		}); txErr != nil {
+			return txErr
+		}
+		_, txErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    bobPeer.ID,
+			SuiteID:   bob.key.SuiteID,
+			KeyID:     bob.key.KeyID,
+			PublicKey: bob.key.PublicKey,
+			CreatedAt: nowMs,
 		})
+		return txErr
 	}); err != nil {
 		t.Fatalf("seed rotated keys: %v", err)
 	}

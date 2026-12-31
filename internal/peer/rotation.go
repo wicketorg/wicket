@@ -188,11 +188,16 @@ func RotateServerKey(
 		if cur.ID != oldKey.ID {
 			return ErrRotationConflict
 		}
-		if retireErr := q.RetireServerKey(ctx, sqlcgen.RetireServerKeyParams{
+		retiredRows, retireErr := q.RetireServerKey(ctx, sqlcgen.RetireServerKeyParams{
 			RetiredAt: sql.NullInt64{Int64: nowMs, Valid: true},
 			ID:        oldKey.ID,
-		}); retireErr != nil {
+		})
+		if retireErr != nil {
 			return fmt.Errorf("retire old server key: %w", retireErr)
+		}
+		if retiredRows != 1 {
+			logger.Warn("server key retirement rejected: key no longer active", "key_id", oldKey.KeyID)
+			return ErrRotationConflict
 		}
 		if _, insErr := q.InsertServerKey(ctx, sqlcgen.InsertServerKeyParams{
 			SuiteID:              oldKey.SuiteID,
@@ -213,7 +218,10 @@ func RotateServerKey(
 		}); rotErr != nil {
 			return fmt.Errorf("insert server key rotation record: %w", rotErr)
 		}
-		if _, revErr := q.RevokePendingInvites(ctx, sql.NullInt64{Int64: nowMs, Valid: true}); revErr != nil {
+		if _, revErr := q.RevokePendingInvites(ctx, sqlcgen.RevokePendingInvitesParams{
+			RevokedAt: nowMs,
+			ExpiresAt: nowMs,
+		}); revErr != nil {
 			return fmt.Errorf("revoke pending invites on key rotation: %w", revErr)
 		}
 		if opts.ResignBinding != nil {
@@ -324,6 +332,17 @@ func (s *Service) RotateServerKey(
 	}, nil
 }
 
+type rotateKeyResolution struct {
+	peerID       int64
+	peerPublicID string
+	peerBaseURL  string // populated when resolved via catch-up; decrypted from oldKeyRow otherwise
+	oldKeyRow    sqlcgen.GetPeerWithKeyByKeyIDRow
+	newKeyID     string
+	stmt         *wicketv1.KeyRotationStatement
+	blocked      bool
+	limiterKey   string
+}
+
 // RotateKey implements PeerService.RotateKey. It authenticates the rotation
 // statement against the peer's currently pinned key, pins the new key, starts
 // the 7-day grace period on the old key, emits a quiet verified DM notice if a
@@ -340,16 +359,7 @@ func (s *Service) RotateKey(
 	}
 
 	var rotReq wicketv1.RotateKeyRequest
-	var oldKeyRow sqlcgen.GetPeerWithKeyByKeyIDRow
-	var hasOldKey bool
-	var newKeyID string
-	var stmt *wicketv1.KeyRotationStatement
-	var caughtUpViaChain bool
-	var caughtUpPeerID int64
-	var caughtUpPeerPublicID string
-	var caughtUpPeerBaseURL string
-	var caughtUpBlocked bool
-	var caughtUpLimiterKey string
+	var resolved rotateKeyResolution
 
 	verifyErr := s.coder.UnmarshalAndVerify(
 		env,
@@ -357,7 +367,7 @@ func (s *Service) RotateKey(
 		peercrypto.DirectionRequest,
 		&rotReq,
 		func() ([]byte, error) {
-			stmt = rotReq.GetStatement()
+			stmt := rotReq.GetStatement()
 			if stmt == nil {
 				return nil, connect.NewError(connect.CodeInvalidArgument, "rotation statement is required")
 			}
@@ -376,14 +386,20 @@ func (s *Service) RotateKey(
 						return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid re-signed owner E2EE binding: %v", bindErr).WithCause(bindErr)
 					}
 				}
-				oldKeyRow = row
-				hasOldKey = true
-				newKeyID = derivedNew
 
 				switch {
 				case subtle.ConstantTimeCompare([]byte(env.GetKeyId()), []byte(derivedNew)) == 1:
 					if row.SuiteID != env.GetSuiteId() {
 						return nil, connect.NewError(connect.CodeUnauthenticated, "envelope suite mismatch")
+					}
+					resolved = rotateKeyResolution{
+						peerID:       row.PeerID,
+						peerPublicID: row.PeerPublicID,
+						oldKeyRow:    row,
+						newKeyID:     derivedNew,
+						stmt:         stmt,
+						blocked:      row.IsBlocked != 0,
+						limiterKey:   row.KeyID,
 					}
 					return stmt.GetNewPublicKey(), nil
 				case subtle.ConstantTimeCompare([]byte(env.GetKeyId()), []byte(row.KeyID)) == 1:
@@ -392,6 +408,15 @@ func (s *Service) RotateKey(
 					}
 					if !peertransport.IsPeerKeyValid(sqlcgen.PeerKey{ValidUntil: row.ValidUntil}, s.now().UnixMilli()) {
 						return nil, connect.NewError(connect.CodeUnauthenticated, "sender key has expired after rotation")
+					}
+					resolved = rotateKeyResolution{
+						peerID:       row.PeerID,
+						peerPublicID: row.PeerPublicID,
+						oldKeyRow:    row,
+						newKeyID:     derivedNew,
+						stmt:         stmt,
+						blocked:      row.IsBlocked != 0,
+						limiterKey:   row.KeyID,
 					}
 					return row.PublicKey, nil
 				default:
@@ -416,12 +441,16 @@ func (s *Service) RotateKey(
 						}
 						return nil, connect.NewError(connect.CodePermissionDenied, "envelope key_id does not match rotation statement").WithCause(catchErr)
 					}
-					caughtUpViaChain = true
-					caughtUpPeerID = row.PeerID
-					caughtUpPeerPublicID = row.PeerPublicID
-					caughtUpPeerBaseURL = vp.BaseURL
-					caughtUpBlocked = blocked || row.IsBlocked != 0
-					caughtUpLimiterKey = row.KeyID
+					resolved = rotateKeyResolution{
+						peerID:       row.PeerID,
+						peerPublicID: row.PeerPublicID,
+						peerBaseURL:  vp.BaseURL,
+						oldKeyRow:    row,
+						newKeyID:     derivedNew,
+						stmt:         stmt,
+						blocked:      blocked || row.IsBlocked != 0,
+						limiterKey:   row.KeyID,
+					}
 					return vp.PublicKey, nil
 				}
 
@@ -463,15 +492,16 @@ func (s *Service) RotateKey(
 						return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid re-signed owner E2EE binding: %v", bindErr).WithCause(bindErr)
 					}
 				}
-				oldKeyRow = caughtOld
-				hasOldKey = true
-				newKeyID = derivedNew
-				caughtUpViaChain = true
-				caughtUpPeerID = peerRow.ID
-				caughtUpPeerPublicID = peerRow.PublicID
-				caughtUpPeerBaseURL = vp.BaseURL
-				caughtUpBlocked = blocked || peerRow.IsBlocked != 0
-				caughtUpLimiterKey = caughtOld.KeyID
+				resolved = rotateKeyResolution{
+					peerID:       peerRow.ID,
+					peerPublicID: peerRow.PublicID,
+					peerBaseURL:  vp.BaseURL,
+					oldKeyRow:    caughtOld,
+					newKeyID:     derivedNew,
+					stmt:         stmt,
+					blocked:      blocked || peerRow.IsBlocked != 0,
+					limiterKey:   caughtOld.KeyID,
+				}
 				return vp.PublicKey, nil
 
 			default:
@@ -496,51 +526,38 @@ func (s *Service) RotateKey(
 
 	// Block and rate-limit checks run strictly AFTER signature verification so
 	// unauthenticated forged requests cannot exhaust a peer's bucket.
-	isBlocked := hasOldKey && oldKeyRow.IsBlocked != 0
-	limiterKey := oldKeyRow.KeyID
-	if caughtUpViaChain {
-		isBlocked = caughtUpBlocked
-		limiterKey = caughtUpLimiterKey
-	}
-	if isBlocked {
+	if resolved.blocked {
 		return nil, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
 	}
-	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(limiterKey, s.now()) {
+	if s.peerKeyLimiter != nil && !s.peerKeyLimiter.Allow(resolved.limiterKey, s.now()) {
 		return nil, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
 	}
 
 	// Decrypt peer base URL strictly outside BEGIN IMMEDIATE.
-	peerBaseURL := caughtUpPeerBaseURL
+	peerBaseURL := resolved.peerBaseURL
 	if peerBaseURL == "" {
 		var decErr error
-		peerBaseURL, decErr = s.store.DecryptPeerBaseURL(oldKeyRow.BaseUrlBlindIndex, oldKeyRow.BaseUrlCiphertext, oldKeyRow.BaseUrlNonce)
+		peerBaseURL, decErr = s.store.DecryptPeerBaseURL(resolved.oldKeyRow.BaseUrlBlindIndex, resolved.oldKeyRow.BaseUrlCiphertext, resolved.oldKeyRow.BaseUrlNonce)
 		if decErr != nil {
 			return nil, connect.Errorf(connect.CodeInternal, "decrypt peer base_url: %v", decErr).WithCause(decErr)
 		}
 	}
 
-	peerID := oldKeyRow.PeerID
-	peerPublicID := oldKeyRow.PeerPublicID
-	if caughtUpViaChain {
-		peerID = caughtUpPeerID
-		peerPublicID = caughtUpPeerPublicID
-	}
-
 	nowMs := s.now().UnixMilli()
 	hops := []peercrypto.VerifiedRotation{
 		{
-			SuiteID:         stmt.GetSuiteId(),
-			OldKeyID:        oldKeyRow.KeyID,
-			NewKeyID:        newKeyID,
-			NewPublicKey:    stmt.GetNewPublicKey(),
-			RotatedAtUnixMs: stmt.GetRotatedAtUnixMs(),
+			SuiteID:         resolved.stmt.GetSuiteId(),
+			OldKeyID:        resolved.oldKeyRow.KeyID,
+			NewKeyID:        resolved.newKeyID,
+			NewPublicKey:    resolved.stmt.GetNewPublicKey(),
+			RotatedAtUnixMs: resolved.stmt.GetRotatedAtUnixMs(),
 		},
 	}
 
 	var applyRes peertransport.ApplyVerifiedRotationResult
 	txErr := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		var err error
-		applyRes, err = peertransport.ApplyVerifiedRotationTx(ctx, s.store, q, peerID, peerPublicID, hops, nowMs)
+		applyRes, err = peertransport.ApplyVerifiedRotationTx(ctx, s.store, q, resolved.peerID, resolved.peerPublicID, hops, nowMs)
 		return err
 	})
 	if txErr != nil {
@@ -559,9 +576,9 @@ func (s *Service) RotateKey(
 	s.logger.Info("rotate_key_fanout_result",
 		"direction", "inbound",
 		"outcome", "accepted",
-		"peer_id", peerPublicID,
-		"old_key_id", oldKeyRow.KeyID,
-		"new_key_id", newKeyID,
+		"peer_id", resolved.peerPublicID,
+		"old_key_id", resolved.oldKeyRow.KeyID,
+		"new_key_id", resolved.newKeyID,
 		"newly_pinned", applyRes.NewlyPinned,
 	)
 

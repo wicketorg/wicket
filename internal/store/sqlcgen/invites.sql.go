@@ -12,15 +12,16 @@ import (
 
 const consumeInvite = `-- name: ConsumeInvite :execrows
 UPDATE invites
-SET consumed_at = ?, consumed_by_peer_id = ?
-WHERE id = ?
+SET consumed_at = MAX(created_at, CAST(?1 AS INTEGER)),
+    consumed_by_peer_id = ?2
+WHERE id = ?3
   AND consumed_at IS NULL
   AND revoked_at IS NULL
-  AND expires_at > ?
+  AND expires_at > ?4
 `
 
 type ConsumeInviteParams struct {
-	ConsumedAt       sql.NullInt64
+	ConsumedAt       int64
 	ConsumedByPeerID sql.NullInt64
 	ID               int64
 	ExpiresAt        int64
@@ -172,19 +173,21 @@ func (q *Queries) ListPendingInvites(ctx context.Context, expiresAt int64) ([]In
 
 const revokeInviteByPublicID = `-- name: RevokeInviteByPublicID :execrows
 UPDATE invites
-SET revoked_at = ?
-WHERE public_id = ?
+SET revoked_at = MAX(created_at, CAST(?1 AS INTEGER))
+WHERE public_id = ?2
   AND consumed_at IS NULL
   AND revoked_at IS NULL
+  AND expires_at > ?3
 `
 
 type RevokeInviteByPublicIDParams struct {
-	RevokedAt sql.NullInt64
+	RevokedAt int64
 	PublicID  string
+	ExpiresAt int64
 }
 
 func (q *Queries) RevokeInviteByPublicID(ctx context.Context, arg RevokeInviteByPublicIDParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, revokeInviteByPublicID, arg.RevokedAt, arg.PublicID)
+	result, err := q.db.ExecContext(ctx, revokeInviteByPublicID, arg.RevokedAt, arg.PublicID, arg.ExpiresAt)
 	if err != nil {
 		return 0, err
 	}
@@ -193,13 +196,19 @@ func (q *Queries) RevokeInviteByPublicID(ctx context.Context, arg RevokeInviteBy
 
 const revokePendingInvites = `-- name: RevokePendingInvites :execrows
 UPDATE invites
-SET revoked_at = ?
+SET revoked_at = MAX(created_at, CAST(?1 AS INTEGER))
 WHERE consumed_at IS NULL
   AND revoked_at IS NULL
+  AND expires_at > ?2
 `
 
-func (q *Queries) RevokePendingInvites(ctx context.Context, revokedAt sql.NullInt64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, revokePendingInvites, revokedAt)
+type RevokePendingInvitesParams struct {
+	RevokedAt int64
+	ExpiresAt int64
+}
+
+func (q *Queries) RevokePendingInvites(ctx context.Context, arg RevokePendingInvitesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokePendingInvites, arg.RevokedAt, arg.ExpiresAt)
 	if err != nil {
 		return 0, err
 	}

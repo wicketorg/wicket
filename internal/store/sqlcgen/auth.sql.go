@@ -12,7 +12,7 @@ import (
 
 const consumeAuthToken = `-- name: ConsumeAuthToken :execrows
 UPDATE auth_tokens
-SET used_at = CAST(?1 AS INTEGER)
+SET used_at = MAX(created_at, CAST(?1 AS INTEGER))
 WHERE id = ?2
   AND used_at IS NULL
   AND (expires_at IS NULL OR expires_at > CAST(?1 AS INTEGER))
@@ -63,11 +63,17 @@ func (q *Queries) DeleteAllSessions(ctx context.Context) error {
 
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions
-WHERE expires_at <= ?
+WHERE expires_at <= ?1
+   OR last_seen_at < ?2
 `
 
-func (q *Queries) DeleteExpiredSessions(ctx context.Context, expiresAt int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteExpiredSessions, expiresAt)
+type DeleteExpiredSessionsParams struct {
+	NowMs        int64
+	IdleCutoffMs int64
+}
+
+func (q *Queries) DeleteExpiredSessions(ctx context.Context, arg DeleteExpiredSessionsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredSessions, arg.NowMs, arg.IdleCutoffMs)
 	if err != nil {
 		return 0, err
 	}

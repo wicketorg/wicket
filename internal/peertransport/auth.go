@@ -31,16 +31,78 @@ const (
 // AudienceMatcher reports whether an envelope audience matches this server.
 type AudienceMatcher func(audience string) bool
 
-// VerifiedPeer carries the authenticated sender metadata returned by Authenticator.Verify.
+// VerifiedPeer carries the authenticated sender metadata returned by Authenticator.
 type VerifiedPeer struct {
-	PeerID       int64
-	KeyID        string
-	SuiteID      string
-	PublicKey    []byte
-	BaseURL      string
-	IsContact    bool
-	Bootstrapped bool // true when verified via OnUnknownKey (skipping duplicate signature verification)
+	PeerID    int64
+	KeyID     string
+	SuiteID   string
+	PublicKey []byte
+	BaseURL   string
+	IsContact bool
 }
+
+// AuthRejectReason classifies why inbound peer authentication rejected a request.
+type AuthRejectReason uint8
+
+const (
+	AuthRejectMalformed AuthRejectReason = iota + 1
+	AuthRejectAudience
+	AuthRejectUnknownKey
+	AuthRejectExpiredKey
+	AuthRejectSuiteMismatch
+	AuthRejectInvalidSignature
+	AuthRejectBlocked
+	AuthRejectForbidden
+	AuthRejectUnauthorized
+	AuthRejectRateLimited
+	AuthRejectUnavailable
+	AuthRejectInternal
+)
+
+var errUnknownSenderKey = errors.New("unknown sender key")
+
+// InboundAuthOutcome is the closed outcome union returned by Authenticator.VerifyOutcome,
+// keeping signature-verified known peers distinct from OnUnknownKey-bootstrapped peers.
+type InboundAuthOutcome interface{ inboundAuthOutcome() }
+
+// AuthVerified indicates the envelope signature was verified against a known/pinned peer key.
+type AuthVerified struct{ Peer VerifiedPeer }
+
+// AuthBootstrapped indicates an unknown sender was verified and bootstrapped via OnUnknownKey.
+type AuthBootstrapped struct {
+	Peer   VerifiedPeer
+	Source string
+}
+
+// AuthRejected indicates inbound authentication failed.
+type AuthRejected struct {
+	Reason AuthRejectReason
+	Err    error
+}
+
+func (AuthVerified) inboundAuthOutcome()     {}
+func (AuthBootstrapped) inboundAuthOutcome() {}
+func (AuthRejected) inboundAuthOutcome()     {}
+
+type senderResolution interface{ senderResolution() }
+
+type resolvedKnownPeer struct {
+	peer    VerifiedPeer
+	blocked bool
+}
+
+type resolvedBootstrappedPeer struct {
+	peer   VerifiedPeer
+	source string
+}
+
+type resolvedRejected struct {
+	rejected AuthRejected
+}
+
+func (resolvedKnownPeer) senderResolution()        {}
+func (resolvedBootstrappedPeer) senderResolution() {}
+func (resolvedRejected) senderResolution()         {}
 
 // PendingPeerPromoter promotes a group_pending_peers entry on demand via GetServerKey.
 type PendingPeerPromoter interface {
@@ -152,44 +214,95 @@ func (a *Authenticator) Verify(
 	opts VerifyOptions,
 	dst proto.Message,
 ) (VerifiedPeer, error) {
+	switch outcome := a.VerifyOutcome(ctx, env, procedure, opts, dst).(type) {
+	case AuthVerified:
+		return outcome.Peer, nil
+	case AuthBootstrapped:
+		return outcome.Peer, nil
+	case AuthRejected:
+		return VerifiedPeer{}, outcome.Err
+	default:
+		return VerifiedPeer{}, connect.NewError(connect.CodeInternal, "unexpected inbound auth outcome")
+	}
+}
+
+// VerifyOutcome authenticates env for procedure and returns a closed
+// InboundAuthOutcome distinguishing signature-verified peers from bootstrapped peers.
+func (a *Authenticator) VerifyOutcome(
+	ctx context.Context,
+	env *wicketv1.SignedEnvelope,
+	procedure string,
+	opts VerifyOptions,
+	dst proto.Message,
+) InboundAuthOutcome {
 	if env == nil || env.GetKeyId() == "" || env.GetSuiteId() == "" || len(env.GetSignature()) == 0 {
-		return VerifiedPeer{}, connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication")
+		return AuthRejected{
+			Reason: AuthRejectMalformed,
+			Err:    connect.NewError(connect.CodeUnauthenticated, "missing sender envelope authentication"),
+		}
 	}
 	if !a.isOwnAudience(env.GetAudience()) {
-		return VerifiedPeer{}, connect.NewError(connect.CodePermissionDenied, "request is for another server")
+		return AuthRejected{
+			Reason: AuthRejectAudience,
+			Err:    connect.NewError(connect.CodePermissionDenied, "request is for another server"),
+		}
 	}
 
-	sender, senderBlocked, err := a.resolveSender(ctx, env, opts, dst)
-	if err != nil {
-		return VerifiedPeer{}, err
-	}
-
-	if !sender.Bootstrapped {
-		if sender.SuiteID != env.GetSuiteId() {
-			return VerifiedPeer{}, connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch")
+	switch res := a.resolveSender(ctx, env, opts, dst).(type) {
+	case resolvedRejected:
+		return res.rejected
+	case resolvedBootstrappedPeer:
+		if a.peerKeyLimiter != nil && !a.peerKeyLimiter.Allow(env.GetKeyId(), a.now()) {
+			return AuthRejected{
+				Reason: AuthRejectRateLimited,
+				Err:    connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again"),
+			}
+		}
+		return AuthBootstrapped{Peer: res.peer, Source: res.source}
+	case resolvedKnownPeer:
+		if res.peer.SuiteID != env.GetSuiteId() {
+			return AuthRejected{
+				Reason: AuthRejectSuiteMismatch,
+				Err:    connect.NewError(connect.CodeUnauthenticated, "sender key suite mismatch"),
+			}
 		}
 		if verifyErr := a.coder.VerifyAndUnmarshal(
 			env,
 			procedure,
 			peercrypto.DirectionRequest,
-			sender.PublicKey,
+			res.peer.PublicKey,
 			dst,
 		); verifyErr != nil {
 			if errors.Is(verifyErr, peercrypto.ErrInvalidEnvelope) {
-				return VerifiedPeer{}, connect.NewError(connect.CodeInvalidArgument, "malformed request payload")
+				return AuthRejected{
+					Reason: AuthRejectMalformed,
+					Err:    connect.NewError(connect.CodeInvalidArgument, "malformed request payload"),
+				}
 			}
-			return VerifiedPeer{}, connect.NewError(connect.CodeUnauthenticated, "invalid request signature")
+			return AuthRejected{
+				Reason: AuthRejectInvalidSignature,
+				Err:    connect.NewError(connect.CodeUnauthenticated, "invalid request signature"),
+			}
+		}
+		if res.blocked {
+			return AuthRejected{
+				Reason: AuthRejectBlocked,
+				Err:    connect.NewError(connect.CodePermissionDenied, "peer is blocked"),
+			}
+		}
+		if a.peerKeyLimiter != nil && !a.peerKeyLimiter.Allow(env.GetKeyId(), a.now()) {
+			return AuthRejected{
+				Reason: AuthRejectRateLimited,
+				Err:    connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again"),
+			}
+		}
+		return AuthVerified{Peer: res.peer}
+	default:
+		return AuthRejected{
+			Reason: AuthRejectInternal,
+			Err:    connect.NewError(connect.CodeInternal, "unexpected sender resolution state"),
 		}
 	}
-
-	if senderBlocked {
-		return VerifiedPeer{}, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
-	}
-	if a.peerKeyLimiter != nil && !a.peerKeyLimiter.Allow(env.GetKeyId(), a.now()) {
-		return VerifiedPeer{}, connect.NewError(connect.CodeResourceExhausted, "too many requests from this peer; wait a minute and try again")
-	}
-
-	return sender, nil
 }
 
 func (a *Authenticator) resolveSender(
@@ -197,20 +310,29 @@ func (a *Authenticator) resolveSender(
 	env *wicketv1.SignedEnvelope,
 	opts VerifyOptions,
 	dst proto.Message,
-) (VerifiedPeer, bool, error) {
+) senderResolution {
 	peerKey, err := a.store.Reader().GetPeerWithKeyByKeyID(ctx, env.GetKeyId())
 	if err == nil {
 		if !IsPeerKeyValid(sqlcgen.PeerKey{ValidUntil: peerKey.ValidUntil}, a.now().UnixMilli()) {
-			return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "sender key has expired after rotation")
+			return resolvedRejected{AuthRejected{
+				Reason: AuthRejectExpiredKey,
+				Err:    connect.NewError(connect.CodeUnauthenticated, "sender key has expired after rotation"),
+			}}
 		}
 		vp, decErr := a.verifiedPeerFromRow(peerKey)
 		if decErr != nil {
-			return VerifiedPeer{}, false, connect.Errorf(connect.CodeInternal, "decrypt sender peer: %v", decErr).WithCause(decErr)
+			return resolvedRejected{AuthRejected{
+				Reason: AuthRejectInternal,
+				Err:    connect.Errorf(connect.CodeInternal, "decrypt sender peer: %v", decErr).WithCause(decErr),
+			}}
 		}
-		return vp, peerKey.IsBlocked != 0, nil
+		return resolvedKnownPeer{peer: vp, blocked: peerKey.IsBlocked != 0}
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return VerifiedPeer{}, false, connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err)
+		return resolvedRejected{AuthRejected{
+			Reason: AuthRejectInternal,
+			Err:    connect.Errorf(connect.CodeInternal, "lookup sender key: %v", err).WithCause(err),
+		}}
 	}
 
 	if opts.AllowPendingPromotion {
@@ -218,13 +340,16 @@ func (a *Authenticator) resolveSender(
 		switch {
 		case pendErr == nil:
 			if a.preDialLimiter != nil && !a.preDialLimiter.Allow(env.GetKeyId(), a.now()) {
-				return VerifiedPeer{}, false, connect.NewError(connect.CodeResourceExhausted, "too many requests for this pending peer; wait a minute and try again")
+				return resolvedRejected{AuthRejected{
+					Reason: AuthRejectRateLimited,
+					Err:    connect.NewError(connect.CodeResourceExhausted, "too many requests for this pending peer; wait a minute and try again"),
+				}}
 			}
 			promoted, blocked, promErr := a.promotePendingPeer(ctx, env.GetKeyId())
 			if promErr != nil {
-				return VerifiedPeer{}, false, promErr
+				return resolvedRejected{rejectFromConnectErr(promErr)}
 			}
-			return promoted, blocked, nil
+			return resolvedKnownPeer{peer: promoted, blocked: blocked}
 		case errors.Is(pendErr, sql.ErrNoRows):
 			// Re-check peer_keys once in case a concurrent promotion completed
 			// between the two reader queries.
@@ -232,42 +357,85 @@ func (a *Authenticator) resolveSender(
 			switch {
 			case recheckErr == nil:
 				if !IsPeerKeyValid(sqlcgen.PeerKey{ValidUntil: recheckKey.ValidUntil}, a.now().UnixMilli()) {
-					return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "sender key has expired after rotation")
+					return resolvedRejected{AuthRejected{
+						Reason: AuthRejectExpiredKey,
+						Err:    connect.NewError(connect.CodeUnauthenticated, "sender key has expired after rotation"),
+					}}
 				}
 				vp, decErr := a.verifiedPeerFromRow(recheckKey)
 				if decErr != nil {
-					return VerifiedPeer{}, false, connect.Errorf(connect.CodeInternal, "decrypt sender peer: %v", decErr).WithCause(decErr)
+					return resolvedRejected{AuthRejected{
+						Reason: AuthRejectInternal,
+						Err:    connect.Errorf(connect.CodeInternal, "decrypt sender peer: %v", decErr).WithCause(decErr),
+					}}
 				}
-				return vp, recheckKey.IsBlocked != 0, nil
+				return resolvedKnownPeer{peer: vp, blocked: recheckKey.IsBlocked != 0}
 			case errors.Is(recheckErr, sql.ErrNoRows):
 				// Fall through to rotation catch-up / OnUnknownKey.
 			default:
-				return VerifiedPeer{}, false, connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr)
+				return resolvedRejected{AuthRejected{
+					Reason: AuthRejectInternal,
+					Err:    connect.Errorf(connect.CodeInternal, "recheck sender key: %v", recheckErr).WithCause(recheckErr),
+				}}
 			}
 		default:
-			return VerifiedPeer{}, false, connect.Errorf(connect.CodeInternal, "lookup pending sender peer: %v", pendErr).WithCause(pendErr)
+			return resolvedRejected{AuthRejected{
+				Reason: AuthRejectInternal,
+				Err:    connect.Errorf(connect.CodeInternal, "lookup pending sender peer: %v", pendErr).WithCause(pendErr),
+			}}
 		}
 	}
 
 	if caughtUp, blocked, handled, catchErr := a.tryRotationCatchup(ctx, env); handled {
-		return caughtUp, blocked, catchErr
+		if catchErr != nil {
+			return resolvedRejected{rejectFromConnectErr(catchErr)}
+		}
+		return resolvedKnownPeer{peer: caughtUp, blocked: blocked}
 	}
 
 	if opts.OnUnknownKey == nil {
-		return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
+		return resolvedRejected{AuthRejected{
+			Reason: AuthRejectUnknownKey,
+			Err:    connect.NewError(connect.CodeUnauthenticated, "unknown sender key"),
+		}}
 	}
 	if a.preDialLimiter != nil && !a.preDialLimiter.Allow(env.GetKeyId(), a.now()) {
-		return VerifiedPeer{}, false, connect.NewError(connect.CodeResourceExhausted, "too many requests from this unknown key; wait a minute and try again")
+		return resolvedRejected{AuthRejected{
+			Reason: AuthRejectRateLimited,
+			Err:    connect.NewError(connect.CodeResourceExhausted, "too many requests from this unknown key; wait a minute and try again"),
+		}}
 	}
 	bootstrapped, bootErr := opts.OnUnknownKey(ctx, env, dst)
 	if bootErr != nil {
-		return VerifiedPeer{}, false, bootErr
+		return resolvedRejected{rejectFromConnectErr(bootErr)}
 	}
 	if bootstrapped == nil {
-		return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
+		return resolvedRejected{AuthRejected{
+			Reason: AuthRejectUnknownKey,
+			Err:    connect.NewError(connect.CodeUnauthenticated, "unknown sender key"),
+		}}
 	}
-	bootstrapped.Bootstrapped = true
-	return *bootstrapped, false, nil
+	return resolvedBootstrappedPeer{peer: *bootstrapped, source: "on_unknown_key"}
+}
+
+func rejectFromConnectErr(err error) AuthRejected {
+	switch connect.CodeOf(err) {
+	case connect.CodeResourceExhausted:
+		return AuthRejected{Reason: AuthRejectRateLimited, Err: err}
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeCanceled:
+		return AuthRejected{Reason: AuthRejectUnavailable, Err: err}
+	case connect.CodePermissionDenied:
+		return AuthRejected{Reason: AuthRejectForbidden, Err: err}
+	case connect.CodeInvalidArgument:
+		return AuthRejected{Reason: AuthRejectMalformed, Err: err}
+	case connect.CodeUnauthenticated:
+		if errors.Is(err, errUnknownSenderKey) {
+			return AuthRejected{Reason: AuthRejectUnknownKey, Err: err}
+		}
+		return AuthRejected{Reason: AuthRejectUnauthorized, Err: err}
+	default:
+		return AuthRejected{Reason: AuthRejectInternal, Err: err}
+	}
 }
 
 func (a *Authenticator) promotePendingPeer(ctx context.Context, expectedKeyID string) (VerifiedPeer, bool, error) {
@@ -324,7 +492,7 @@ func (a *Authenticator) handlePromoteError(ctx context.Context, expectedKeyID st
 			}
 			return vp, existing.IsBlocked != 0, nil
 		}
-		return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
+		return VerifiedPeer{}, false, connect.NewError(connect.CodeUnauthenticated, "unknown sender key").WithCause(errUnknownSenderKey)
 	}
 	if errors.Is(err, ErrPermanent) || peerclient.IsPermanentPeerError(err) {
 		return VerifiedPeer{}, false, connect.Errorf(connect.CodeUnauthenticated, "peer server key verification failed: %v", err).WithCause(err)
@@ -352,7 +520,7 @@ func (a *Authenticator) tryRotationCatchup(
 		return VerifiedPeer{}, false, true, connect.Errorf(connect.CodeInternal, "lookup peer for rotation catch-up: %v", lookupErr).WithCause(lookupErr)
 	}
 	if peerRow.IsBlocked != 0 {
-		return VerifiedPeer{}, false, true, connect.NewError(connect.CodeUnauthenticated, "unknown sender key")
+		return VerifiedPeer{}, false, true, connect.NewError(connect.CodeUnauthenticated, "unknown sender key").WithCause(errUnknownSenderKey)
 	}
 	if cacheErr := a.CheckPreDialCache(normURL, env.GetKeyId()); cacheErr != nil {
 		return VerifiedPeer{}, false, true, cacheErr
@@ -666,16 +834,23 @@ func (a *Authenticator) CheckPreDialCache(normURL, keyID string) error {
 	if a.peerClient == nil || normURL == "" {
 		return nil
 	}
-	if a.peerClient.HasCachedServerKeyFailure(normURL) {
+	entry, ok := a.peerClient.LookupServerKeyCache(normURL, keyID)
+	if !ok {
+		return nil
+	}
+	switch entry.Kind {
+	case peerclient.ServerKeyCacheNegative:
 		return connect.NewError(connect.CodeUnavailable, "peer server key fetch failed recently; retry later")
-	}
-	if keyID != "" && a.peerClient.HasCachedServerKeyMismatch(normURL, keyID) {
+	case peerclient.ServerKeyCacheMismatch:
 		return connect.NewError(connect.CodeUnauthenticated, "sender key did not match peer server key")
+	case peerclient.ServerKeyCachePositive:
+		if keyID != "" && entry.Key != nil && !cachedKeyMatchesOrLinks(*entry.Key, keyID) {
+			return connect.NewError(connect.CodeUnavailable, "sender key not matched by cached peer server key; retry later")
+		}
+		return nil
+	default:
+		return nil
 	}
-	if a.IsCachedKeyMismatch(normURL, keyID) {
-		return connect.NewError(connect.CodeUnavailable, "sender key not matched by cached peer server key; retry later")
-	}
-	return nil
 }
 
 // IsCachedKeyMismatch reports whether normURL has a fresh cached verified
@@ -691,23 +866,27 @@ func (a *Authenticator) IsCachedKeyMismatch(normURL, keyID string) bool {
 	if !ok {
 		return false
 	}
+	return !cachedKeyMatchesOrLinks(cached, keyID)
+}
+
+func cachedKeyMatchesOrLinks(cached peerclient.VerifiedServerKey, keyID string) bool {
 	if subtle.ConstantTimeCompare([]byte(cached.KeyID), []byte(keyID)) == 1 {
-		return false
+		return true
 	}
 	for _, stmt := range cached.RotationChain {
 		if stmt == nil {
 			continue
 		}
 		if subtle.ConstantTimeCompare([]byte(stmt.GetOldKeyId()), []byte(keyID)) == 1 {
-			return false
+			return true
 		}
 		if len(stmt.GetNewPublicKey()) > 0 && stmt.GetSuiteId() != "" {
 			if subtle.ConstantTimeCompare([]byte(peercrypto.KeyID(stmt.GetSuiteId(), stmt.GetNewPublicKey())), []byte(keyID)) == 1 {
-				return false
+				return true
 			}
 		}
 	}
-	return true
+	return false
 }
 
 func (a *Authenticator) verifiedPeerFromRow(row sqlcgen.GetPeerWithKeyByKeyIDRow) (VerifiedPeer, error) {

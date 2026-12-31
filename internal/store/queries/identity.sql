@@ -38,10 +38,12 @@ INSERT INTO server_keys (suite_id, key_id, public_key, private_key_ciphertext, p
 VALUES (?, ?, ?, ?, ?, ?, ?)
 RETURNING id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at;
 
--- name: RetireServerKey :exec
+-- name: RetireServerKey :execrows
 UPDATE server_keys
 SET is_active = 0, retired_at = ?
-WHERE id = ?;
+WHERE id = ?
+  AND is_active = 1
+  AND retired_at IS NULL;
 
 -- name: GetActiveServerKey :one
 SELECT id, suite_id, key_id, public_key, private_key_ciphertext, private_key_nonce, is_active, created_at, retired_at

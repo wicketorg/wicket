@@ -20,6 +20,7 @@ import (
 	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/events"
 	"github.com/wicketorg/wicket/internal/nameutil"
+	"github.com/wicketorg/wicket/internal/peer"
 	"github.com/wicketorg/wicket/internal/peerclient"
 	"github.com/wicketorg/wicket/internal/peercrypto"
 	"github.com/wicketorg/wicket/internal/peertransport"
@@ -281,11 +282,7 @@ func (s *Service) DeliverGroupInvite(
 			return connect.NewError(connect.CodeResourceExhausted, "too many pending group invites from this inviter")
 		}
 		for _, prev := range existingPending {
-			superseded, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-				Status:    InviteStatusExpired,
-				UpdatedAt: nowMs,
-				InviteID:  prev.InviteID,
-			})
+			superseded, updErr := transitionGroupInviteTx(ctx, q, prev, InviteStatusExpired, nowMs)
 			if updErr != nil {
 				return fmt.Errorf("supersede pending incoming group invite: %w", updErr)
 			}
@@ -421,11 +418,10 @@ func (s *Service) DeliverGroupEvent(
 				}
 				bootstrapped = boot
 				return &peertransport.VerifiedPeer{
-					KeyID:        boot.keyID,
-					SuiteID:      boot.suiteID,
-					PublicKey:    boot.pubKey,
-					BaseURL:      boot.baseURL,
-					Bootstrapped: true,
+					KeyID:     boot.keyID,
+					SuiteID:   boot.suiteID,
+					PublicKey: boot.pubKey,
+					BaseURL:   boot.baseURL,
 				}, nil
 			},
 		},
@@ -682,11 +678,7 @@ func (s *Service) DeliverGroupEvent(
 
 			if outInv, invLookupErr := q.GetGroupInviteByInviteID(ctx, proof.GetInviteId()); invLookupErr == nil {
 				if outInv.Direction == inviteDirectionOutgoing && outInv.Status == InviteStatusPending {
-					updatedInv, updInvErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-						Status:    InviteStatusAccepted,
-						UpdatedAt: nowMs,
-						InviteID:  outInv.InviteID,
-					})
+					updatedInv, updInvErr := transitionGroupInviteTx(ctx, q, outInv, InviteStatusAccepted, nowMs)
 					if updInvErr != nil {
 						return fmt.Errorf("mark outgoing group invite accepted: %w", updInvErr)
 					}
@@ -710,11 +702,7 @@ func (s *Service) DeliverGroupEvent(
 				if invRow.GroupID == currentConv.PublicID {
 					expiresAt = sql.NullInt64{Int64: invRow.ExpiresAt, Valid: true}
 					if invRow.Status == InviteStatusPending {
-						updatedInv, updInvErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-							Status:    InviteStatusRevoked,
-							UpdatedAt: nowMs,
-							InviteID:  invRow.InviteID,
-						})
+						updatedInv, updInvErr := transitionGroupInviteTx(ctx, q, invRow, InviteStatusRevoked, nowMs)
 						if updInvErr != nil {
 							return fmt.Errorf("mark group invite revoked: %w", updInvErr)
 						}
@@ -1125,7 +1113,7 @@ func findValidPeerKeyByID(keys []sqlcgen.PeerKey, keyID string, nowMs int64) (sq
 }
 
 func isLocalKeyValid(k sqlcgen.ServerKey, nowMs int64) bool {
-	return !k.RetiredAt.Valid || k.RetiredAt.Int64+peercrypto.KeyRotationGracePeriod.Milliseconds() >= nowMs
+	return peer.ClassifyServerKey(k, nowMs) != peer.ServerKeyExpired
 }
 
 func isActiveGroupMember(members []sqlcgen.ListGroupMembersWithDetailsRow, peerID int64, keyID string) bool {
@@ -1366,14 +1354,10 @@ func (s *Service) onDeliverGroupInvitePermanentFailure(ctx context.Context, row 
 			}
 			return lookupErr
 		}
-		if inv.Direction != inviteDirectionOutgoing || inv.Status != InviteStatusPending {
+		if !CanTransitionGroupInvite(inv.Direction, inv.Status, InviteStatusFailed) {
 			return nil
 		}
-		updated, updErr := q.UpdateGroupInviteStatus(ctx, sqlcgen.UpdateGroupInviteStatusParams{
-			Status:    InviteStatusExpired,
-			UpdatedAt: nowMs,
-			InviteID:  inviteID,
-		})
+		updated, updErr := transitionGroupInviteTx(ctx, q, inv, InviteStatusFailed, nowMs)
 		if updErr != nil {
 			return updErr
 		}

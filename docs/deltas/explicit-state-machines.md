@@ -268,7 +268,7 @@ Not relevant: internal state-machine refactor with no user-facing or `AGENTS.md`
     - All Tier 1 bugs listed under Security and privacy have regression tests and pass under `-race -shuffle=on -count=10` and repeated Vitest runs (proving User stories 1, 2, 4).
   - Checks: `make gen && make lint && make test && make test-e2e && make build`; `make hax && make proverif` if `crypto-core/crates/proto` changed; `-count=10` stress runs on modified Go tests and repeated parallel runs on modified Vitest suites.
 
-- [ ] 2. Tier 2: Refactor domain and security state machines (MR)
+- [x] 2. Tier 2: Refactor domain and security state machines (MR)
   - Needs: 1
   - Done when:
     - All Tier 2 lifecycles have explicit state types and guarded transitions: Peer Verification/Trust/Block & Display-Name provenance, Local/Peer Signing Key Rotation & Inbound Auth (`InboundAuthOutcome` + single typed server-key cache), Server Onboarding/Auth Tokens/Sessions/WebAuthn Challenges, 1-on-1 & Group Invites + DM Requests, Per-Message Decryption & History Vault Backfill (with scoped hook invalidation and pending-save flush), and Peer TOFU Pin & Ratchet Version Rollback-Floor.

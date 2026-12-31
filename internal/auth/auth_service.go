@@ -32,11 +32,10 @@ func (s *Service) GetAuthStatus(
 		return nil, connect.Errorf(connect.CodeInternal, "count passkeys: %v", err).WithCause(err)
 	}
 
-	needsSetup := passkeyCount == 0
 	var recoveryAvailable bool
 	var authenticated bool
 
-	if !needsSetup {
+	if passkeyCount > 0 {
 		recoveryAvailable, err = s.store.Reader().HasUnusedAuthToken(ctx, sqlcgen.HasUnusedAuthTokenParams{
 			Kind:  TokenKindRecovery,
 			NowMs: s.now().UnixMilli(),
@@ -51,9 +50,10 @@ func (s *Service) GetAuthStatus(
 		}
 	}
 
+	initState := ClassifyServerInitState(passkeyCount, recoveryAvailable)
 	return &wicketv1.GetAuthStatusResponse{
-		NeedsSetup:        needsSetup,
-		RecoveryAvailable: recoveryAvailable,
+		NeedsSetup:        initState == ServerUninitialized,
+		RecoveryAvailable: initState == ServerInitializedWithRecovery,
 		Authenticated:     authenticated,
 	}, nil
 }
@@ -78,24 +78,28 @@ func (s *Service) BeginSetup(
 	}
 
 	nowMs := s.now().UnixMilli()
-	if authToken.UsedAt.Valid {
+	switch ClassifyAuthToken(authToken, nowMs) {
+	case AuthTokenConsumed:
+		s.cfg.Logger.Warn("rejected already-consumed auth token", "kind", authToken.Kind)
 		return nil, connect.NewError(connect.CodeUnauthenticated, "token has already been used")
-	}
-	if authToken.ExpiresAt.Valid && authToken.ExpiresAt.Int64 <= nowMs {
+	case AuthTokenExpired:
+		s.cfg.Logger.Warn("rejected expired auth token", "kind", authToken.Kind)
 		return nil, connect.NewError(connect.CodeUnauthenticated, "token has expired")
+	case AuthTokenActive:
 	}
 
-	passkeyCount, err := s.store.Reader().CountPasskeys(ctx)
+	initialized, err := isServerInitialized(ctx, s.store.Reader())
 	if err != nil {
-		return nil, connect.Errorf(connect.CodeInternal, "count passkeys: %v", err).WithCause(err)
+		return nil, connect.Errorf(connect.CodeInternal, "check server initialization: %v", err).WithCause(err)
 	}
 
-	var isRecovery bool
+	var kind challengeKind
 	var displayName string
 
 	switch authToken.Kind {
 	case TokenKindSetup:
-		if passkeyCount > 0 {
+		if initialized {
+			s.cfg.Logger.Warn("rejected setup ceremony on already-initialized server")
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "server is already initialized")
 		}
 		var nameErr error
@@ -103,11 +107,13 @@ func (s *Service) BeginSetup(
 		if nameErr != nil {
 			return nil, connect.NewError(connect.CodeInvalidArgument, nameErr.Error()).WithCause(nameErr)
 		}
+		kind = challengeSetup
 	case TokenKindRecovery:
-		if passkeyCount == 0 {
+		if !initialized {
+			s.cfg.Logger.Warn("rejected recovery ceremony on uninitialized server")
 			return nil, connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
 		}
-		isRecovery = true
+		kind = challengeRecovery
 		ident, identErr := s.store.Reader().GetServerIdentity(ctx)
 		if identErr != nil && !errors.Is(identErr, sql.ErrNoRows) {
 			return nil, connect.Errorf(connect.CodeInternal, "load server identity: %v", identErr).WithCause(identErr)
@@ -132,10 +138,9 @@ func (s *Service) BeginSetup(
 	}
 
 	challengeID, err := s.challenges.put(ctx, challengeEntry{
-		kind:        challengeSetup,
+		kind:        kind,
 		sessionData: sessionData,
 		authTokenID: authToken.ID,
-		isRecovery:  isRecovery,
 		displayName: displayName,
 	})
 	if err != nil {
@@ -145,7 +150,7 @@ func (s *Service) BeginSetup(
 	return &wicketv1.BeginSetupResponse{
 		ChallengeId:         challengeID,
 		CreationOptionsJson: creationJSON,
-		IsRecovery:          isRecovery,
+		IsRecovery:          kind == challengeRecovery,
 	}, nil
 }
 
@@ -169,15 +174,16 @@ func (s *Service) FinishSetup(
 		passkeyName = "Passkey"
 	}
 
-	entry, ok := s.challenges.consume(challengeID, challengeSetup)
-	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired setup challenge")
-	}
-
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(req.GetCredentialJson())
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "parse credential response: %v", err).WithCause(err)
 	}
+
+	entry, ok := s.challenges.consume(challengeID, challengeSetup, challengeRecovery)
+	if !ok {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired setup challenge")
+	}
+	isRecovery := entry.kind == challengeRecovery
 
 	user := ownerUser{displayName: entry.displayName}
 	cred, err := s.webauthn.CreateCredential(user, *entry.sessionData, parsed)
@@ -211,15 +217,17 @@ func (s *Service) FinishSetup(
 			return fmt.Errorf("consume auth token: %w", consumeErr)
 		}
 		if consumed == 0 {
+			s.cfg.Logger.Warn("auth token consumption rejected in FinishSetup", "token_id", entry.authTokenID, "is_recovery", isRecovery)
 			return connect.NewError(connect.CodeUnauthenticated, "token has already been used or expired")
 		}
 
-		if !entry.isRecovery {
-			count, countErr := q.CountPasskeys(ctx)
-			if countErr != nil {
-				return fmt.Errorf("count passkeys: %w", countErr)
+		if !isRecovery {
+			initialized, initErr := isServerInitialized(ctx, q)
+			if initErr != nil {
+				return initErr
 			}
-			if count > 0 {
+			if initialized {
+				s.cfg.Logger.Warn("rejected FinishSetup on already-initialized server")
 				return connect.NewError(connect.CodeFailedPrecondition, "server is already initialized")
 			}
 
@@ -235,10 +243,24 @@ func (s *Service) FinishSetup(
 			finalDisplayName = ident.DisplayName
 		} else {
 			ident, identErr := q.GetServerIdentity(ctx)
-			if identErr != nil && !errors.Is(identErr, sql.ErrNoRows) {
+			switch {
+			case identErr == nil:
+				finalDisplayName = ident.DisplayName
+			case errors.Is(identErr, sql.ErrNoRows):
+				s.cfg.Logger.Warn("server_identity row missing during recovery; recreating singleton row")
+				createdIdent, upsertErr := q.UpsertServerIdentity(ctx, sqlcgen.UpsertServerIdentityParams{
+					DisplayName:   entry.displayName,
+					InitializedAt: sql.NullInt64{Int64: nowMs, Valid: true},
+					CreatedAt:     nowMs,
+					UpdatedAt:     nowMs,
+				})
+				if upsertErr != nil {
+					return fmt.Errorf("recreate server identity during recovery: %w", upsertErr)
+				}
+				finalDisplayName = createdIdent.DisplayName
+			default:
 				return fmt.Errorf("load server identity: %w", identErr)
 			}
-			finalDisplayName = ident.DisplayName
 
 			if delErr := q.DeleteAllPasskeys(ctx); delErr != nil {
 				return fmt.Errorf("delete old passkeys: %w", delErr)
@@ -276,7 +298,7 @@ func (s *Service) FinishSetup(
 		return nil, connect.NewError(connect.CodeInternal, err.Error()).WithCause(err)
 	}
 
-	if entry.isRecovery {
+	if isRecovery {
 		s.notifySessionChange()
 	}
 	s.setSessionCookie(responseHeader(ctx), sessionToken, expiresAt)
@@ -334,14 +356,14 @@ func (s *Service) FinishLogin(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "challenge_id and credential_json are required")
 	}
 
-	entry, ok := s.challenges.consume(challengeID, challengeLogin)
-	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired login challenge")
-	}
-
 	parsed, err := protocol.ParseCredentialRequestResponseBytes(req.GetCredentialJson())
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "parse assertion response: %v", err).WithCause(err)
+	}
+
+	entry, ok := s.challenges.consume(challengeID, challengeLogin)
+	if !ok {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired login challenge")
 	}
 
 	user, err := s.loadOwnerUser(ctx)

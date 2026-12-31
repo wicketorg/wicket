@@ -5,34 +5,84 @@ package peertransport
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"slices"
 
 	wicketv1 "github.com/wicketorg/wicket/gen/wicket/v1"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
+// PeerKeyState represents the lifecycle state of a pinned peer signing key.
+type PeerKeyState uint8
+
+const (
+	PeerKeyActive PeerKeyState = iota + 1
+	PeerKeyGrace
+	PeerKeyExpired
+)
+
+// ClassifyPeerKey classifies a peer_keys row at nowMs.
+func ClassifyPeerKey(k sqlcgen.PeerKey, nowMs int64) PeerKeyState {
+	if !k.ValidUntil.Valid {
+		return PeerKeyActive
+	}
+	if k.ValidUntil.Int64 >= nowMs {
+		return PeerKeyGrace
+	}
+	return PeerKeyExpired
+}
+
+// PeerTrustState represents the mutually exclusive trust/block state of a peer.
+type PeerTrustState uint8
+
+const (
+	PeerGroupOnly PeerTrustState = iota + 1
+	PeerBlockedGroupOnly
+	PeerContact
+)
+
+// ErrInvalidPeerTrustState is returned when a peer row violates the invariant
+// that 1-on-1 contacts cannot be blocked.
+var ErrInvalidPeerTrustState = errors.New("invalid peer trust state: contact cannot be blocked")
+
+// ClassifyPeerTrust validates and classifies a peer's trust/block flags.
+func ClassifyPeerTrust(isContact, isBlocked int64) (PeerTrustState, error) {
+	if isContact != 0 && isBlocked != 0 {
+		return 0, ErrInvalidPeerTrustState
+	}
+	if isContact != 0 {
+		return PeerContact, nil
+	}
+	if isBlocked != 0 {
+		return PeerBlockedGroupOnly, nil
+	}
+	return PeerGroupOnly, nil
+}
+
+// ErrNoActivePeerKey is returned when a peer has no active (valid_until IS NULL)
+// signing key. It wraps sql.ErrNoRows for callers checking sql.ErrNoRows.
+var ErrNoActivePeerKey = fmt.Errorf("no active peer key: %w", sql.ErrNoRows)
+
 // IsPeerKeyValid reports whether k is active or within its post-rotation grace
 // period at nowMs.
 func IsPeerKeyValid(k sqlcgen.PeerKey, nowMs int64) bool {
-	return !k.ValidUntil.Valid || k.ValidUntil.Int64 >= nowMs
+	return ClassifyPeerKey(k, nowMs) != PeerKeyExpired
 }
 
-// ResolveActivePeerKey selects the active verified signing key for peerID,
-// preferring the newest key without a valid_until retirement timestamp.
+// ResolveActivePeerKey selects the active verified signing key for peerID
+// (valid_until IS NULL). It never falls back to retired or expired keys.
 func ResolveActivePeerKey(ctx context.Context, q *sqlcgen.Queries, peerID int64) (sqlcgen.PeerKey, error) {
 	keys, err := q.ListPeerKeysByPeerID(ctx, peerID)
 	if err != nil {
 		return sqlcgen.PeerKey{}, err
-	}
-	if len(keys) == 0 {
-		return sqlcgen.PeerKey{}, sql.ErrNoRows
 	}
 	for _, key := range slices.Backward(keys) {
 		if !key.ValidUntil.Valid {
 			return key, nil
 		}
 	}
-	return keys[len(keys)-1], nil
+	return sqlcgen.PeerKey{}, ErrNoActivePeerKey
 }
 
 // LoadValidPeerServerKeys returns all active and unexpired grace-period server

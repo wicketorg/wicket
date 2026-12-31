@@ -298,10 +298,12 @@ func (q *Queries) ListServerKeys(ctx context.Context) ([]ServerKey, error) {
 	return items, nil
 }
 
-const retireServerKey = `-- name: RetireServerKey :exec
+const retireServerKey = `-- name: RetireServerKey :execrows
 UPDATE server_keys
 SET is_active = 0, retired_at = ?
 WHERE id = ?
+  AND is_active = 1
+  AND retired_at IS NULL
 `
 
 type RetireServerKeyParams struct {
@@ -309,9 +311,12 @@ type RetireServerKeyParams struct {
 	ID        int64
 }
 
-func (q *Queries) RetireServerKey(ctx context.Context, arg RetireServerKeyParams) error {
-	_, err := q.db.ExecContext(ctx, retireServerKey, arg.RetiredAt, arg.ID)
-	return err
+func (q *Queries) RetireServerKey(ctx context.Context, arg RetireServerKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retireServerKey, arg.RetiredAt, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateDisplayName = `-- name: UpdateDisplayName :one

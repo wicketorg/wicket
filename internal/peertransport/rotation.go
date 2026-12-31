@@ -63,6 +63,14 @@ func ApplyVerifiedRotationTx(
 			if existing.PeerID != peerID {
 				return ApplyVerifiedRotationResult{}, ErrRotationPeerConflict
 			}
+			// Idempotent replay: ensure old key is retired (intermediate keys are
+			// retired by the subsequent hop or in the post-loop safety pass).
+			if updErr := q.SetPeerKeyValidUntil(ctx, sqlcgen.SetPeerKeyValidUntilParams{
+				ValidUntil: graceUntil,
+				KeyID:      hop.OldKeyID,
+			}); updErr != nil {
+				return ApplyVerifiedRotationResult{}, fmt.Errorf("set old key valid_until: %w", updErr)
+			}
 		case errors.Is(lookupErr, sql.ErrNoRows):
 			oldRow, oldErr := q.GetPeerKeyByKeyID(ctx, hop.OldKeyID)
 			if oldErr != nil {
@@ -76,6 +84,15 @@ func ApplyVerifiedRotationTx(
 			}
 			if oldRow.ValidUntil.Valid {
 				return ApplyVerifiedRotationResult{}, ErrRotationOldKeyRetired
+			}
+			// Retire the superseded key BEFORE inserting the new active key so
+			// the partial unique index (peer_id, suite_id) WHERE valid_until IS NULL
+			// is never violated.
+			if updErr := q.SetPeerKeyValidUntil(ctx, sqlcgen.SetPeerKeyValidUntilParams{
+				ValidUntil: graceUntil,
+				KeyID:      hop.OldKeyID,
+			}); updErr != nil {
+				return ApplyVerifiedRotationResult{}, fmt.Errorf("set old key valid_until: %w", updErr)
 			}
 			if _, insErr := q.UpsertPeerKey(ctx, sqlcgen.UpsertPeerKeyParams{
 				PeerID:    peerID,
@@ -91,20 +108,12 @@ func ApplyVerifiedRotationTx(
 			return ApplyVerifiedRotationResult{}, fmt.Errorf("lookup rotated peer key: %w", lookupErr)
 		}
 	}
-	for i, hop := range hops {
+	for _, hop := range hops[:len(hops)-1] {
 		if updErr := q.SetPeerKeyValidUntil(ctx, sqlcgen.SetPeerKeyValidUntilParams{
 			ValidUntil: graceUntil,
-			KeyID:      hop.OldKeyID,
+			KeyID:      hop.NewKeyID,
 		}); updErr != nil {
-			return ApplyVerifiedRotationResult{}, fmt.Errorf("set old key valid_until: %w", updErr)
-		}
-		if i < len(hops)-1 {
-			if updErr := q.SetPeerKeyValidUntil(ctx, sqlcgen.SetPeerKeyValidUntilParams{
-				ValidUntil: graceUntil,
-				KeyID:      hop.NewKeyID,
-			}); updErr != nil {
-				return ApplyVerifiedRotationResult{}, fmt.Errorf("set intermediate key valid_until: %w", updErr)
-			}
+			return ApplyVerifiedRotationResult{}, fmt.Errorf("set intermediate key valid_until: %w", updErr)
 		}
 	}
 

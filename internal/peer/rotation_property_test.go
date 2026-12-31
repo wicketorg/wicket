@@ -305,13 +305,16 @@ func TestServerKeyRotation_StatefulModelProperty(t *testing.T) {
 						t.Fatalf("%s: invalid rotated key_id %q (old=%q)", stepLabel, newKeyID, oldKeyID)
 					}
 
-					// Update reference model atomically.
+					// Update reference model atomically: only unexpired pending invites
+					// transition to revoked (Expired -> Revoked is forbidden).
 					nowMs := m.now.UnixMilli()
 					m.retiredKeys[oldKeyID] = nowMs
 					retiredOrder = append(retiredOrder, oldKeyID)
 					m.activeKey = newKeyID
-					for id := range m.pendingInvites {
-						m.revokedInvites[id] = nowMs
+					for id, expAt := range m.pendingInvites {
+						if expAt > nowMs {
+							m.revokedInvites[id] = nowMs
+						}
 					}
 					clear(m.pendingInvites)
 
