@@ -551,6 +551,7 @@ type Message struct {
 	VaultCiphertext   []byte                 `protobuf:"bytes,19,opt,name=vault_ciphertext,json=vaultCiphertext,proto3" json:"vault_ciphertext,omitempty"`
 	SenderKeyId       string                 `protobuf:"bytes,20,opt,name=sender_key_id,json=senderKeyId,proto3" json:"sender_key_id,omitempty"`
 	SignedEnvelope    *SignedEnvelope        `protobuf:"bytes,21,opt,name=signed_envelope,json=signedEnvelope,proto3" json:"signed_envelope,omitempty"`
+	StatusVersion     uint64                 `protobuf:"varint,22,opt,name=status_version,json=statusVersion,proto3" json:"status_version,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -716,6 +717,13 @@ func (x *Message) GetSignedEnvelope() *SignedEnvelope {
 		return x.SignedEnvelope
 	}
 	return nil
+}
+
+func (x *Message) GetStatusVersion() uint64 {
+	if x != nil {
+		return x.StatusVersion
+	}
+	return 0
 }
 
 type Conversation struct {
@@ -3270,6 +3278,7 @@ type MessageStatusChanged struct {
 	ConversationId string                 `protobuf:"bytes,2,opt,name=conversation_id,json=conversationId,proto3" json:"conversation_id,omitempty"`
 	Status         MessageStatus          `protobuf:"varint,3,opt,name=status,proto3,enum=wicket.v1.MessageStatus" json:"status,omitempty"`
 	ErrorMessage   string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	StatusVersion  uint64                 `protobuf:"varint,5,opt,name=status_version,json=statusVersion,proto3" json:"status_version,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -3330,6 +3339,13 @@ func (x *MessageStatusChanged) GetErrorMessage() string {
 		return x.ErrorMessage
 	}
 	return ""
+}
+
+func (x *MessageStatusChanged) GetStatusVersion() uint64 {
+	if x != nil {
+		return x.StatusVersion
+	}
+	return 0
 }
 
 type ContactAdded struct {
@@ -3656,6 +3672,7 @@ type MessageDeliveryChanged struct {
 	DeliveredCount int32                  `protobuf:"varint,4,opt,name=delivered_count,json=deliveredCount,proto3" json:"delivered_count,omitempty"`
 	PendingCount   int32                  `protobuf:"varint,5,opt,name=pending_count,json=pendingCount,proto3" json:"pending_count,omitempty"`
 	FailedCount    int32                  `protobuf:"varint,6,opt,name=failed_count,json=failedCount,proto3" json:"failed_count,omitempty"`
+	StatusVersion  uint64                 `protobuf:"varint,7,opt,name=status_version,json=statusVersion,proto3" json:"status_version,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -3728,6 +3745,13 @@ func (x *MessageDeliveryChanged) GetPendingCount() int32 {
 func (x *MessageDeliveryChanged) GetFailedCount() int32 {
 	if x != nil {
 		return x.FailedCount
+	}
+	return 0
+}
+
+func (x *MessageDeliveryChanged) GetStatusVersion() uint64 {
+	if x != nil {
+		return x.StatusVersion
 	}
 	return 0
 }
@@ -7385,7 +7409,7 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\ractor_is_self\x18\x03 \x01(\bR\vactorIsSelf\x12$\n" +
 	"\x0etarget_peer_id\x18\x04 \x01(\tR\ftargetPeerId\x12$\n" +
 	"\x0etarget_is_self\x18\x05 \x01(\bR\ftargetIsSelf\x12,\n" +
-	"\x12encrypted_new_name\x18\a \x01(\fR\x10encryptedNewNameJ\x04\b\x06\x10\aR\bnew_name\"\xe2\x06\n" +
+	"\x12encrypted_new_name\x18\a \x01(\fR\x10encryptedNewNameJ\x04\b\x06\x10\aR\bnew_name\"\x89\a\n" +
 	"\aMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12'\n" +
 	"\x0fconversation_id\x18\x02 \x01(\tR\x0econversationId\x129\n" +
@@ -7407,7 +7431,8 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"vaultNonce\x12)\n" +
 	"\x10vault_ciphertext\x18\x13 \x01(\fR\x0fvaultCiphertext\x12\"\n" +
 	"\rsender_key_id\x18\x14 \x01(\tR\vsenderKeyId\x12B\n" +
-	"\x0fsigned_envelope\x18\x15 \x01(\v2\x19.wicket.v1.SignedEnvelopeR\x0esignedEnvelopeJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcontent_typeR\x04body\"\xd6\x02\n" +
+	"\x0fsigned_envelope\x18\x15 \x01(\v2\x19.wicket.v1.SignedEnvelopeR\x0esignedEnvelope\x12%\n" +
+	"\x0estatus_version\x18\x16 \x01(\x04R\rstatusVersionJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcontent_typeR\x04body\"\xd6\x02\n" +
 	"\fConversation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12&\n" +
@@ -7578,13 +7603,14 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\vStreamReady\x12\x16\n" +
 	"\x06cursor\x18\x01 \x01(\x03R\x06cursor\">\n" +
 	"\x0eMessageCreated\x12,\n" +
-	"\amessage\x18\x01 \x01(\v2\x12.wicket.v1.MessageR\amessage\"\xb5\x01\n" +
+	"\amessage\x18\x01 \x01(\v2\x12.wicket.v1.MessageR\amessage\"\xdc\x01\n" +
 	"\x14MessageStatusChanged\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12'\n" +
 	"\x0fconversation_id\x18\x02 \x01(\tR\x0econversationId\x120\n" +
 	"\x06status\x18\x03 \x01(\x0e2\x18.wicket.v1.MessageStatusR\x06status\x12#\n" +
-	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\"<\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12%\n" +
+	"\x0estatus_version\x18\x05 \x01(\x04R\rstatusVersion\"<\n" +
 	"\fContactAdded\x12,\n" +
 	"\acontact\x18\x01 \x01(\v2\x12.wicket.v1.ContactR\acontact\"X\n" +
 	"\x0eContactRemoved\x12\x1d\n" +
@@ -7600,7 +7626,7 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x11DMRequestReceived\x12.\n" +
 	"\arequest\x18\x01 \x01(\v2\x14.wicket.v1.DMRequestR\arequest\"B\n" +
 	"\x10DMRequestUpdated\x12.\n" +
-	"\arequest\x18\x01 \x01(\v2\x14.wicket.v1.DMRequestR\arequest\"\x83\x02\n" +
+	"\arequest\x18\x01 \x01(\v2\x14.wicket.v1.DMRequestR\arequest\"\xaa\x02\n" +
 	"\x16MessageDeliveryChanged\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12'\n" +
@@ -7608,7 +7634,8 @@ const file_wicket_v1_client_proto_rawDesc = "" +
 	"\x06status\x18\x03 \x01(\x0e2\x18.wicket.v1.MessageStatusR\x06status\x12'\n" +
 	"\x0fdelivered_count\x18\x04 \x01(\x05R\x0edeliveredCount\x12#\n" +
 	"\rpending_count\x18\x05 \x01(\x05R\fpendingCount\x12!\n" +
-	"\ffailed_count\x18\x06 \x01(\x05R\vfailedCount\"\xa3\x01\n" +
+	"\ffailed_count\x18\x06 \x01(\x05R\vfailedCount\x12%\n" +
+	"\x0estatus_version\x18\a \x01(\x04R\rstatusVersion\"\xa3\x01\n" +
 	"\x12InviteeMetadataKey\x12\x1d\n" +
 	"\n" +
 	"contact_id\x18\x01 \x01(\tR\tcontactId\x12Q\n" +

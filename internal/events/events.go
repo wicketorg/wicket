@@ -39,7 +39,7 @@ func MessageCreated(msg *wicketv1.Message) *wicketv1.SubscribeEventsResponse {
 }
 
 // MessageStatusChanged builds a SubscribeEventsResponse for a message status transition.
-func MessageStatusChanged(messageID, conversationID string, status wicketv1.MessageStatus, errorMessage string) *wicketv1.SubscribeEventsResponse {
+func MessageStatusChanged(messageID, conversationID string, status wicketv1.MessageStatus, errorMessage string, statusVersion uint64) *wicketv1.SubscribeEventsResponse {
 	return &wicketv1.SubscribeEventsResponse{
 		Event: &wicketv1.SubscribeEventsResponse_MessageStatusChanged{
 			MessageStatusChanged: &wicketv1.MessageStatusChanged{
@@ -47,6 +47,7 @@ func MessageStatusChanged(messageID, conversationID string, status wicketv1.Mess
 				ConversationId: conversationID,
 				Status:         status,
 				ErrorMessage:   errorMessage,
+				StatusVersion:  statusVersion,
 			},
 		},
 	}
@@ -58,6 +59,7 @@ func MessageDeliveryChanged(
 	messageID, conversationID string,
 	status wicketv1.MessageStatus,
 	deliveredCount, pendingCount, failedCount int32,
+	statusVersion uint64,
 ) *wicketv1.SubscribeEventsResponse {
 	return &wicketv1.SubscribeEventsResponse{
 		Event: &wicketv1.SubscribeEventsResponse_MessageDeliveryChanged{
@@ -68,6 +70,7 @@ func MessageDeliveryChanged(
 				DeliveredCount: deliveredCount,
 				PendingCount:   pendingCount,
 				FailedCount:    failedCount,
+				StatusVersion:  statusVersion,
 			},
 		},
 	}

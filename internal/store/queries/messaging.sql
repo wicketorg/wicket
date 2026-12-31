@@ -77,6 +77,7 @@ SELECT
     lm.signed_envelope_nonce AS last_message_signed_envelope_nonce,
     lm.status AS last_message_status,
     lm.error_message AS last_message_error_message,
+    CAST(COALESCE(lm.status_version, 0) AS INTEGER) AS last_message_status_version,
     lm.created_at AS last_message_created_at,
     CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
     CAST(COALESCE(lm.system_event_json, '') AS TEXT) AS last_message_system_event_json,
@@ -169,7 +170,7 @@ INSERT INTO messages (
     updated_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version;
 
 -- name: InsertSystemMessage :one
 INSERT INTO messages (
@@ -185,15 +186,15 @@ INSERT INTO messages (
     system_event_json
 )
 VALUES (?, ?, NULL, 'incoming', 'received', '', ?, ?, 1, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version;
 
 -- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE id = ?;
 
 -- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing';
 
@@ -203,12 +204,12 @@ FROM messages
 WHERE public_id = ?;
 
 -- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?;
 
 -- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -232,6 +233,7 @@ SELECT
     m.signed_envelope_nonce,
     m.status,
     m.error_message,
+    m.status_version,
     m.created_at,
     m.updated_at,
     m.is_system,
@@ -281,6 +283,7 @@ SELECT
     m.signed_envelope_nonce,
     m.status,
     m.error_message,
+    m.status_version,
     m.created_at,
     m.updated_at,
     m.is_system,
@@ -313,7 +316,7 @@ ORDER BY m.id DESC
 LIMIT ?;
 
 -- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -321,12 +324,18 @@ LIMIT 1;
 
 -- name: UpdateMessageStatus :one
 UPDATE messages
-SET status = sqlc.arg(status), error_message = sqlc.arg(error_message), updated_at = sqlc.arg(updated_at)
+SET status = sqlc.arg(status), error_message = sqlc.arg(error_message), status_version = status_version + 1, updated_at = sqlc.arg(updated_at)
 WHERE id = sqlc.arg(id) AND status = sqlc.arg(from_status)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version;
 
 -- name: UpdatePendingMessageStatus :one
 UPDATE messages
-SET status = ?, error_message = ?, updated_at = ?
+SET status = ?, error_message = ?, status_version = status_version + 1, updated_at = ?
 WHERE id = ? AND status = 'pending'
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce;
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version;
+
+-- name: BumpMessageStatusVersion :one
+UPDATE messages
+SET status_version = status_version + 1, updated_at = ?
+WHERE id = ?
+RETURNING status_version;

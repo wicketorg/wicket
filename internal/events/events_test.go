@@ -63,6 +63,7 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 				"conv-1",
 				wicketv1.MessageStatus_MESSAGE_STATUS_FAILED,
 				"unreachable",
+				2,
 			),
 		},
 		{
@@ -75,6 +76,7 @@ func TestEncodeDecodeAllVariants(t *testing.T) {
 				2,
 				1,
 				1,
+				3,
 			),
 		},
 		{
@@ -279,7 +281,7 @@ func TestCorruptedEventFailsDecodeRowAndSubscribeEvents(t *testing.T) {
 			ev1, err := events.Append(
 				t.Context(),
 				st,
-				events.MessageStatusChanged("msg-1", "conv-1", wicketv1.MessageStatus_MESSAGE_STATUS_FAILED, secretPlaintext),
+				events.MessageStatusChanged("msg-1", "conv-1", wicketv1.MessageStatus_MESSAGE_STATUS_FAILED, secretPlaintext, 2),
 				1700000000001,
 			)
 			if err != nil {

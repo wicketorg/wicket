@@ -166,6 +166,7 @@ func ApplyVerifiedRotationTx(
 		CreatedAtUnixMs: msgRow.CreatedAt,
 		IsSystem:        true,
 		SystemEvent:     sysEvent,
+		StatusVersion:   uint64(msgRow.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 	}
 	ev, evErr := events.InsertTx(ctx, st, q, events.MessageCreated(protoMsg), nowMs)
 	if evErr != nil {

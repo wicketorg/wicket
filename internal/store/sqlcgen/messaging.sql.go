@@ -10,6 +10,25 @@ import (
 	"database/sql"
 )
 
+const bumpMessageStatusVersion = `-- name: BumpMessageStatusVersion :one
+UPDATE messages
+SET status_version = status_version + 1, updated_at = ?
+WHERE id = ?
+RETURNING status_version
+`
+
+type BumpMessageStatusVersionParams struct {
+	UpdatedAt int64
+	ID        int64
+}
+
+func (q *Queries) BumpMessageStatusVersion(ctx context.Context, arg BumpMessageStatusVersionParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, bumpMessageStatusVersion, arg.UpdatedAt, arg.ID)
+	var status_version int64
+	err := row.Scan(&status_version)
+	return status_version, err
+}
+
 const countMessagesByPublicID = `-- name: CountMessagesByPublicID :one
 SELECT COUNT(*)
 FROM messages
@@ -114,7 +133,7 @@ func (q *Queries) GetDMConversationByPeerID(ctx context.Context, peerID int64) (
 }
 
 const getLatestMessageByConversationID = `-- name: GetLatestMessageByConversationID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE conversation_id = ?
 ORDER BY id DESC
@@ -145,12 +164,13 @@ func (q *Queries) GetLatestMessageByConversationID(ctx context.Context, conversa
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
 
 const getMessageByConversationAndPublicID = `-- name: GetMessageByConversationAndPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE conversation_id = ? AND public_id = ?
 ORDER BY id DESC
@@ -186,12 +206,13 @@ func (q *Queries) GetMessageByConversationAndPublicID(ctx context.Context, arg G
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
 
 const getMessageByID = `-- name: GetMessageByID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE id = ?
 `
@@ -220,12 +241,13 @@ func (q *Queries) GetMessageByID(ctx context.Context, id int64) (Message, error)
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
 
 const getOwnerMessageByPublicID = `-- name: GetOwnerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE public_id = ? AND direction = 'outgoing'
 `
@@ -254,12 +276,13 @@ func (q *Queries) GetOwnerMessageByPublicID(ctx context.Context, publicID string
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
 
 const getPeerMessageByPublicID = `-- name: GetPeerMessageByPublicID :one
-SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+SELECT id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 FROM messages
 WHERE sender_peer_id = ? AND public_id = ?
 `
@@ -293,6 +316,7 @@ func (q *Queries) GetPeerMessageByPublicID(ctx context.Context, arg GetPeerMessa
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
@@ -377,7 +401,7 @@ INSERT INTO messages (
     updated_at
 )
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 `
 
 type InsertMessageParams struct {
@@ -442,6 +466,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (M
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
@@ -460,7 +485,7 @@ INSERT INTO messages (
     system_event_json
 )
 VALUES (?, ?, NULL, 'incoming', 'received', '', ?, ?, 1, ?)
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 `
 
 type InsertSystemMessageParams struct {
@@ -501,6 +526,7 @@ func (q *Queries) InsertSystemMessage(ctx context.Context, arg InsertSystemMessa
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
@@ -638,6 +664,7 @@ SELECT
     lm.signed_envelope_nonce AS last_message_signed_envelope_nonce,
     lm.status AS last_message_status,
     lm.error_message AS last_message_error_message,
+    CAST(COALESCE(lm.status_version, 0) AS INTEGER) AS last_message_status_version,
     lm.created_at AS last_message_created_at,
     CAST(COALESCE(lm.is_system, 0) AS INTEGER) AS last_message_is_system,
     CAST(COALESCE(lm.system_event_json, '') AS TEXT) AS last_message_system_event_json,
@@ -719,6 +746,7 @@ type ListConversationsWithDetailsRow struct {
 	LastMessageSignedEnvelopeNonce         []byte
 	LastMessageStatus                      sql.NullString
 	LastMessageErrorMessage                sql.NullString
+	LastMessageStatusVersion               int64
 	LastMessageCreatedAt                   sql.NullInt64
 	LastMessageIsSystem                    int64
 	LastMessageSystemEventJson             string
@@ -778,6 +806,7 @@ func (q *Queries) ListConversationsWithDetails(ctx context.Context) ([]ListConve
 			&i.LastMessageSignedEnvelopeNonce,
 			&i.LastMessageStatus,
 			&i.LastMessageErrorMessage,
+			&i.LastMessageStatusVersion,
 			&i.LastMessageCreatedAt,
 			&i.LastMessageIsSystem,
 			&i.LastMessageSystemEventJson,
@@ -822,6 +851,7 @@ SELECT
     m.signed_envelope_nonce,
     m.status,
     m.error_message,
+    m.status_version,
     m.created_at,
     m.updated_at,
     m.is_system,
@@ -876,6 +906,7 @@ type ListMessagesRow struct {
 	SignedEnvelopeNonce         []byte
 	Status                      string
 	ErrorMessage                string
+	StatusVersion               int64
 	CreatedAt                   int64
 	UpdatedAt                   int64
 	IsSystem                    int64
@@ -917,6 +948,7 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 			&i.SignedEnvelopeNonce,
 			&i.Status,
 			&i.ErrorMessage,
+			&i.StatusVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.IsSystem,
@@ -962,6 +994,7 @@ SELECT
     m.signed_envelope_nonce,
     m.status,
     m.error_message,
+    m.status_version,
     m.created_at,
     m.updated_at,
     m.is_system,
@@ -1017,6 +1050,7 @@ type ListMessagesBeforeIDRow struct {
 	SignedEnvelopeNonce         []byte
 	Status                      string
 	ErrorMessage                string
+	StatusVersion               int64
 	CreatedAt                   int64
 	UpdatedAt                   int64
 	IsSystem                    int64
@@ -1058,6 +1092,7 @@ func (q *Queries) ListMessagesBeforeID(ctx context.Context, arg ListMessagesBefo
 			&i.SignedEnvelopeNonce,
 			&i.Status,
 			&i.ErrorMessage,
+			&i.StatusVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.IsSystem,
@@ -1120,9 +1155,9 @@ func (q *Queries) TouchConversation(ctx context.Context, arg TouchConversationPa
 
 const updateMessageStatus = `-- name: UpdateMessageStatus :one
 UPDATE messages
-SET status = ?1, error_message = ?2, updated_at = ?3
+SET status = ?1, error_message = ?2, status_version = status_version + 1, updated_at = ?3
 WHERE id = ?4 AND status = ?5
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 `
 
 type UpdateMessageStatusParams struct {
@@ -1163,15 +1198,16 @@ func (q *Queries) UpdateMessageStatus(ctx context.Context, arg UpdateMessageStat
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }
 
 const updatePendingMessageStatus = `-- name: UpdatePendingMessageStatus :one
 UPDATE messages
-SET status = ?, error_message = ?, updated_at = ?
+SET status = ?, error_message = ?, status_version = status_version + 1, updated_at = ?
 WHERE id = ? AND status = 'pending'
-RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce
+RETURNING id, public_id, conversation_id, sender_peer_id, direction, status, error_message, created_at, updated_at, is_system, system_event_json, cipher_suite, sender_key_id, transit_header, transit_nonce, transit_ciphertext, vault_nonce, vault_ciphertext, signed_envelope_ciphertext, signed_envelope_nonce, status_version
 `
 
 type UpdatePendingMessageStatusParams struct {
@@ -1210,6 +1246,7 @@ func (q *Queries) UpdatePendingMessageStatus(ctx context.Context, arg UpdatePend
 		&i.VaultCiphertext,
 		&i.SignedEnvelopeCiphertext,
 		&i.SignedEnvelopeNonce,
+		&i.StatusVersion,
 	)
 	return i, err
 }

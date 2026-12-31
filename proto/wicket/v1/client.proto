@@ -143,6 +143,7 @@ message Message {
   bytes vault_ciphertext = 19;
   string sender_key_id = 20;
   SignedEnvelope signed_envelope = 21;
+  uint64 status_version = 22;
 }
 
 message Conversation {
@@ -388,6 +389,7 @@ message MessageStatusChanged {
   string conversation_id = 2;
   MessageStatus status = 3;
   string error_message = 4;
+  uint64 status_version = 5;
 }
 
 message ContactAdded {
@@ -426,6 +428,7 @@ message MessageDeliveryChanged {
   int32 delivered_count = 4;
   int32 pending_count = 5;
   int32 failed_count = 6;
+  uint64 status_version = 7;
 }
 
 message InviteeMetadataKey {

@@ -328,7 +328,7 @@ func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
 	if _, err := events.Append(t.Context(), st, events.ContactRemoved("old-peer", "old-conv"), baseMs); err != nil {
 		t.Fatalf("append old event: %v", err)
 	}
-	old2, err := events.Append(t.Context(), st, events.MessageStatusChanged("old-msg", "old-conv", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, ""), baseMs+1)
+	old2, err := events.Append(t.Context(), st, events.MessageStatusChanged("old-msg", "old-conv", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, "", 2), baseMs+1)
 	if err != nil {
 		t.Fatalf("append old event 2: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestSubscribeEventsTailSkipsHistoryAndStreamsLive(t *testing.T) {
 				Ciphertext:  make([]byte, 32),
 			},
 		}),
-		events.MessageStatusChanged("msg-1", "conv-1", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, ""),
+		events.MessageStatusChanged("msg-1", "conv-1", wicketv1.MessageStatus_MESSAGE_STATUS_SENT, "", 2),
 		events.ContactRemoved("peer-1", "conv-1"),
 	}
 

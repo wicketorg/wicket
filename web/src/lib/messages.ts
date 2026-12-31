@@ -51,16 +51,13 @@ export function flattenChronologicalMessages(
   return newestFirst.reverse();
 }
 
-export interface UpsertMessageOptions {
-  allowRetryTransition?: boolean;
-}
-
 export interface MessageStatusSnapshot {
   status: MessageStatus;
   errorMessage: string;
   deliveredCount: number;
   pendingCount: number;
   failedCount: number;
+  statusVersion?: bigint;
 }
 
 function toStatusSnapshot(msg: Message): MessageStatusSnapshot {
@@ -70,19 +67,34 @@ function toStatusSnapshot(msg: Message): MessageStatusSnapshot {
     deliveredCount: msg.deliveredCount,
     pendingCount: msg.pendingCount,
     failedCount: msg.failedCount,
+    statusVersion: msg.statusVersion,
   };
 }
 
 /**
  * Pure monotonic state transition for cached message delivery status and
- * per-recipient counts. Prevents out-of-order SSE events or late RPC responses
- * from regressing terminal statuses or lowering delivered counts.
+ * per-recipient counts. When both snapshots carry a positive server-assigned
+ * statusVersion, higher versions always win (handling FAILED -> PENDING
+ * retries deterministically) and equal/lower versions are ignored. When either
+ * snapshot is unversioned (0n), safe monotonic guards apply.
  */
 export function mergeMessageStatus(
   current: MessageStatusSnapshot,
   incoming: MessageStatusSnapshot,
-  opts?: UpsertMessageOptions,
 ): MessageStatusSnapshot {
+  const currentVersion = current.statusVersion ?? 0n;
+  const incomingVersion = incoming.statusVersion ?? 0n;
+
+  if (currentVersion > 0n && incomingVersion > 0n) {
+    if (incomingVersion < currentVersion) {
+      return current;
+    }
+    if (incomingVersion > currentVersion) {
+      return incoming;
+    }
+    return current;
+  }
+
   if (current.status === MessageStatus.RECEIVED) {
     if (incoming.status !== MessageStatus.RECEIVED) {
       return current;
@@ -105,10 +117,7 @@ export function mergeMessageStatus(
   }
 
   if (current.status === MessageStatus.FAILED) {
-    if (
-      incoming.status === MessageStatus.PENDING &&
-      !opts?.allowRetryTransition
-    ) {
+    if (incoming.status === MessageStatus.PENDING) {
       return current;
     }
     return incoming;
@@ -117,7 +126,6 @@ export function mergeMessageStatus(
   if (
     current.status === MessageStatus.PENDING &&
     incoming.status === MessageStatus.PENDING &&
-    !opts?.allowRetryTransition &&
     incoming.failedCount < current.failedCount
   ) {
     return current;
@@ -133,7 +141,6 @@ export function mergeMessageStatus(
 export function upsertMessageInCache(
   queryClient: QueryClient,
   message: Message,
-  options?: UpsertMessageOptions,
 ): boolean {
   let updated = false;
   queryClient.setQueryData<InfiniteData<ListMessagesResponse>>(
@@ -153,14 +160,17 @@ export function upsertMessageInCache(
         replaced = true;
         const current = page.messages[idx];
         const nextMessage = current
-          ? {
-              ...message,
-              ...mergeMessageStatus(
+          ? (() => {
+              const merged = mergeMessageStatus(
                 toStatusSnapshot(current),
                 toStatusSnapshot(message),
-                options,
-              ),
-            }
+              );
+              return {
+                ...message,
+                ...merged,
+                statusVersion: merged.statusVersion ?? current.statusVersion,
+              };
+            })()
           : message;
         const nextMessages = [...page.messages];
         nextMessages[idx] = nextMessage;
@@ -198,8 +208,8 @@ export function updateMessageStatusInCache(
     messageId: string;
     status: MessageStatus;
     errorMessage: string;
+    statusVersion?: bigint;
   },
-  options?: UpsertMessageOptions,
 ): boolean {
   let found = false;
   queryClient.setQueryData<InfiniteData<ListMessagesResponse>>(
@@ -218,18 +228,25 @@ export function updateMessageStatusInCache(
         const current = nextMessages[idx];
         if (current) {
           const currentSnapshot = toStatusSnapshot(current);
-          const merged = mergeMessageStatus(
-            currentSnapshot,
-            {
-              ...currentSnapshot,
-              status: update.status,
-              errorMessage: update.errorMessage,
-            },
-            options,
-          );
+          const incomingVersion = update.statusVersion ?? 0n;
+          const merged =
+            currentSnapshot.statusVersion &&
+            incomingVersion === currentSnapshot.statusVersion &&
+            currentSnapshot.status === update.status
+              ? {
+                  ...currentSnapshot,
+                  errorMessage: update.errorMessage,
+                }
+              : mergeMessageStatus(currentSnapshot, {
+                  ...currentSnapshot,
+                  status: update.status,
+                  errorMessage: update.errorMessage,
+                  statusVersion: incomingVersion,
+                });
           nextMessages[idx] = {
             ...current,
             ...merged,
+            statusVersion: merged.statusVersion ?? current.statusVersion,
           };
         }
         return { ...page, messages: nextMessages };
@@ -253,8 +270,8 @@ export function updateMessageDeliveryInCache(
     deliveredCount: number;
     pendingCount: number;
     failedCount: number;
+    statusVersion?: bigint;
   },
-  options?: UpsertMessageOptions,
 ): boolean {
   let found = false;
   queryClient.setQueryData<InfiniteData<ListMessagesResponse>>(
@@ -273,20 +290,29 @@ export function updateMessageDeliveryInCache(
         const current = nextMessages[idx];
         if (current) {
           const currentSnapshot = toStatusSnapshot(current);
-          const merged = mergeMessageStatus(
-            currentSnapshot,
-            {
-              ...currentSnapshot,
-              status: update.status,
-              deliveredCount: update.deliveredCount,
-              pendingCount: update.pendingCount,
-              failedCount: update.failedCount,
-            },
-            options,
-          );
+          const incomingVersion = update.statusVersion ?? 0n;
+          const merged =
+            currentSnapshot.statusVersion &&
+            incomingVersion === currentSnapshot.statusVersion &&
+            currentSnapshot.status === update.status
+              ? {
+                  ...currentSnapshot,
+                  deliveredCount: update.deliveredCount,
+                  pendingCount: update.pendingCount,
+                  failedCount: update.failedCount,
+                }
+              : mergeMessageStatus(currentSnapshot, {
+                  ...currentSnapshot,
+                  status: update.status,
+                  deliveredCount: update.deliveredCount,
+                  pendingCount: update.pendingCount,
+                  failedCount: update.failedCount,
+                  statusVersion: incomingVersion,
+                });
           nextMessages[idx] = {
             ...current,
             ...merged,
+            statusVersion: merged.statusVersion ?? current.statusVersion,
           };
         }
         return { ...page, messages: nextMessages };
