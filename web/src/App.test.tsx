@@ -277,6 +277,22 @@ describe("WicketApp handleUnauthenticated", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows Connecting instead of Disconnected while vaultState is checking on cold load", async () => {
+    const { clients, client } = createMockClients();
+    client.getKeyVault.mockImplementation(() => new Promise(() => {}));
+
+    renderApp(clients, "/chats", undefined, {
+      keyCache: createMemoryKeyCache(),
+    });
+
+    expect(await screen.findByText("alice.example.com")).toBeInTheDocument();
+    expect(screen.getByText(/connecting to/i)).toHaveTextContent(
+      "Connecting to alice.example.com…",
+    );
+    expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
+    expect(client.subscribeEvents).not.toHaveBeenCalled();
+  });
+
   it("gates useEventStream while vaultState is needs_setup and connects once Recovery Kit is confirmed", async () => {
     const user = userEvent.setup();
     const { clients, client } = createMockClients();

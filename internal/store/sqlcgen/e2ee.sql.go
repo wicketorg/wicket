@@ -596,16 +596,30 @@ func (q *Queries) UpdatePeerEncryptedNickname(ctx context.Context, arg UpdatePee
 
 const updateRatchetStateCAS = `-- name: UpdateRatchetStateCAS :execrows
 UPDATE ratchet_states
-SET version = version + 1, ciphertext = ?, nonce = ?, updated_at = ?
+SET
+    version = version + 1,
+    ciphertext = ?,
+    nonce = ?,
+    updated_at = ?,
+    conversation_id = CASE
+        WHEN conversation_id IS NULL AND peer_id IS NULL THEN ?
+        ELSE conversation_id
+    END,
+    peer_id = CASE
+        WHEN conversation_id IS NULL AND peer_id IS NULL THEN ?
+        ELSE peer_id
+    END
 WHERE session_id = ? AND version = ?
 `
 
 type UpdateRatchetStateCASParams struct {
-	Ciphertext []byte
-	Nonce      []byte
-	UpdatedAt  int64
-	SessionID  string
-	Version    int64
+	Ciphertext     []byte
+	Nonce          []byte
+	UpdatedAt      int64
+	ConversationID sql.NullInt64
+	PeerID         sql.NullInt64
+	SessionID      string
+	Version        int64
 }
 
 func (q *Queries) UpdateRatchetStateCAS(ctx context.Context, arg UpdateRatchetStateCASParams) (int64, error) {
@@ -613,6 +627,8 @@ func (q *Queries) UpdateRatchetStateCAS(ctx context.Context, arg UpdateRatchetSt
 		arg.Ciphertext,
 		arg.Nonce,
 		arg.UpdatedAt,
+		arg.ConversationID,
+		arg.PeerID,
 		arg.SessionID,
 		arg.Version,
 	)

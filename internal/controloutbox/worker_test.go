@@ -1099,3 +1099,150 @@ func TestControlOutboxPendingPeersNotStarvedByControlDeliveries(t *testing.T) {
 		return lookupErr == nil
 	}, "pending peer promoted while control workers saturated")
 }
+
+type decryptBackoffEvent struct {
+	taskID        int64
+	peerID        int64
+	rpcType       string
+	nextAttemptAt time.Time
+	exhausted     bool
+}
+
+type recordingBackoffObserver struct {
+	controloutbox.NopObserver
+	mu     sync.Mutex
+	events []decryptBackoffEvent
+}
+
+func (o *recordingBackoffObserver) ControlOutboxServerKeyDecryptBackoff(taskID, peerID int64, rpcType string, nextAttemptAt time.Time, exhausted bool) {
+	o.mu.Lock()
+	o.events = append(o.events, decryptBackoffEvent{
+		taskID:        taskID,
+		peerID:        peerID,
+		rpcType:       rpcType,
+		nextAttemptAt: nextAttemptAt,
+		exhausted:     exhausted,
+	})
+	o.mu.Unlock()
+}
+
+func (o *recordingBackoffObserver) snapshot() []decryptBackoffEvent {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	out := make([]decryptBackoffEvent, len(o.events))
+	copy(out, o.events)
+	return out
+}
+
+func TestControlOutboxServerKeyDecryptBackoffAndExhaustion(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	var currentMs atomic.Int64
+	currentMs.Store(now.UnixMilli())
+	nowFn := func() time.Time { return time.UnixMilli(currentMs.Load()) }
+
+	dbPath := filepath.Join(t.TempDir(), "wicket.db")
+	st, err := store.Open(ctx, dbPath, store.WithKEK(bytes.Repeat([]byte{0x42}, 32)))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if _, err = peer.EnsureServerKeys(ctx, st, peercrypto.DefaultRegistry(), nowFn); err != nil {
+		t.Fatalf("EnsureServerKeys: %v", err)
+	}
+	peerRow := insertVerifiedPeer(t, st, "https://decrypt-backoff-peer.example.com")
+
+	// Corrupt active server key ciphertext to trigger atrest.ErrDecryptFailed deterministically.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open raw: %v", err)
+	}
+	if _, err = rawDB.ExecContext(ctx, `UPDATE server_keys SET private_key_ciphertext = X'00112233445566778899AABBCCDDEEFF00112233' WHERE is_active = 1`); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("corrupt server_keys: %v", err)
+	}
+	if err = rawDB.Close(); err != nil {
+		t.Fatalf("close rawDB: %v", err)
+	}
+
+	obs1 := &recordingBackoffObserver{}
+	obs2 := &recordingBackoffObserver{}
+	fanout := controloutbox.NewFanoutObserver(obs1, nil, obs2)
+
+	w, err := controloutbox.NewWorker(st, controloutbox.Config{
+		IsOwnAudience:  func(string) bool { return true },
+		Now:            nowFn,
+		MaxRetryWindow: 5 * time.Second,
+		Backoff:        func(int64) time.Duration { return 3 * time.Second },
+		Observer:       fanout,
+	})
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+
+	var permFailed atomic.Int32
+	w.Register(controloutbox.RPCTypeRotateKey, controloutbox.Handler{
+		RequiresPeerKey: true,
+		Deliver: func(context.Context, controloutbox.DeliveryContext) error {
+			t.Error("Deliver should not be called when active server key fails decryption")
+			return nil
+		},
+		OnPermanentFailure: func(_ context.Context, _ sqlcgen.ControlOutbox, _ string) {
+			permFailed.Add(1)
+		},
+	})
+
+	if err = st.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		_, enqErr := controloutbox.EnqueueTx(ctx, st, q, controloutbox.RPCTypeRotateKey, peerRow.ID, "dedupe-decrypt-backoff", []byte("payload"), now.UnixMilli(), 5*time.Second)
+		return enqErr
+	}); err != nil {
+		t.Fatalf("EnqueueTx: %v", err)
+	}
+
+	// Attempt 1 (t=0s): nextAttemptAt = t+3s <= deadline (t+5s) => backoff retry, not exhausted.
+	if drained := w.DrainDue(ctx); drained != 1 {
+		t.Fatalf("DrainDue #1 = %d, want 1", drained)
+	}
+	ev1 := obs1.snapshot()
+	if len(ev1) != 1 || ev1[0].exhausted {
+		t.Fatalf("observer #1 after attempt 1 = %+v, want 1 non-exhausted event", ev1)
+	}
+	wantNext := now.Add(3 * time.Second)
+	if !ev1[0].nextAttemptAt.Equal(wantNext) {
+		t.Fatalf("nextAttemptAt = %v, want %v", ev1[0].nextAttemptAt, wantNext)
+	}
+	if len(obs2.snapshot()) != 1 {
+		t.Fatalf("fanout observer #2 got %d events, want 1", len(obs2.snapshot()))
+	}
+	if permFailed.Load() != 0 {
+		t.Fatalf("OnPermanentFailure called early: %d", permFailed.Load())
+	}
+
+	// Advance clock to t+3s. Attempt 2: nextAttemptAt = t+6s > deadline (t+5s) => exhausted.
+	currentMs.Store(now.Add(3 * time.Second).UnixMilli())
+	if drained := w.DrainDue(ctx); drained != 1 {
+		t.Fatalf("DrainDue #2 = %d, want 1", drained)
+	}
+	ev2 := obs1.snapshot()
+	if len(ev2) != 2 || !ev2[1].exhausted {
+		t.Fatalf("observer #1 after attempt 2 = %+v, want 2nd event exhausted=true", ev2)
+	}
+	if permFailed.Load() != 1 {
+		t.Fatalf("OnPermanentFailure count = %d, want 1", permFailed.Load())
+	}
+
+	// Task row must be deleted, and peer.consecutive_failures must remain 0 (local error, not peer fault).
+	if _, lookupErr := st.Reader().GetNextControlOutboxAttemptAt(ctx); !errors.Is(lookupErr, sql.ErrNoRows) {
+		t.Fatalf("expected empty control_outbox after exhaustion, err = %v", lookupErr)
+	}
+	updatedPeer, err := st.Reader().GetPeerByID(ctx, peerRow.ID)
+	if err != nil {
+		t.Fatalf("GetPeerByID: %v", err)
+	}
+	if updatedPeer.ConsecutiveFailures != 0 {
+		t.Fatalf("peer ConsecutiveFailures = %d, want 0", updatedPeer.ConsecutiveFailures)
+	}
+}

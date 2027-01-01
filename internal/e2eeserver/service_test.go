@@ -2438,3 +2438,96 @@ func TestAckSenderKeyDistributionFirstVsRepeatAndReplayWindow(t *testing.T) {
 		t.Fatalf("clamped acked_at = %+v, want %d", skewRow.AckedAt, skewCreatedAt)
 	}
 }
+
+func TestPutRatchetStateDistinguishesNotFoundFromConflictAndBackfillsOwner(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	rt := &handlerTransport{handlers: make(map[string]http.Handler)}
+	alice := newTestNode(t, rt, "https://alice-ratchet.example", func() time.Time { return now })
+
+	nonce := bytes.Repeat([]byte{0x11}, 12)
+	ct1 := bytes.Repeat([]byte{0x22}, 48)
+	ct2 := bytes.Repeat([]byte{0x33}, 48)
+
+	// 1. Updating a missing session with expected_version > 0 returns CodeNotFound (distinct from CAS conflict).
+	_, err := alice.app.E2EE.PutRatchetState(ctx, &wicketv1.PutRatchetStateRequest{
+		SessionId:       "dm:missing-peer",
+		ExpectedVersion: 1,
+		Nonce:           nonce,
+		Ciphertext:      ct1,
+	})
+	if connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("PutRatchetState(missing, v=1) code = %v, want NotFound (err=%v)", connect.CodeOf(err), err)
+	}
+	if !errors.Is(err, e2eeserver.ErrRatchetStateNotFound) {
+		t.Fatalf("expected ErrRatchetStateNotFound, got %v", err)
+	}
+	if !strings.Contains(alice.logs.String(), "ratchet_state_not_found_total") {
+		t.Fatalf("expected ratchet_state_not_found_total warning log, got %q", alice.logs.String())
+	}
+
+	// 2. Create dm:<peer> before peer row exists (owner is initially NULL).
+	const earlyPeerPublicID = "peer-created-later"
+	sessionID := "dm:" + earlyPeerPublicID
+	put1, err := alice.app.E2EE.PutRatchetState(ctx, &wicketv1.PutRatchetStateRequest{
+		SessionId:       sessionID,
+		ExpectedVersion: 0,
+		Nonce:           nonce,
+		Ciphertext:      ct1,
+	})
+	if err != nil || put1.GetVersion() != 1 {
+		t.Fatalf("PutRatchetState(create early) = (%v, %v), want v=1", put1, err)
+	}
+
+	// Stale expected_version on existing row returns CodeFailedPrecondition wrapping ErrRatchetStateConflict.
+	_, err = alice.app.E2EE.PutRatchetState(ctx, &wicketv1.PutRatchetStateRequest{
+		SessionId:       sessionID,
+		ExpectedVersion: 2,
+		Nonce:           nonce,
+		Ciphertext:      ct2,
+	})
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !errors.Is(err, e2eeserver.ErrRatchetStateConflict) {
+		t.Fatalf("PutRatchetState(stale v=2) = (%v, %v), want FailedPrecondition/ErrRatchetStateConflict", connect.CodeOf(err), err)
+	}
+
+	// 3. Now insert the peer row and update the ratchet state; peer_id must be backfilled.
+	urlCT, urlNonce, urlIdx, err := alice.app.Store.EncryptPeerBaseURL("https://later-peer.example")
+	if err != nil {
+		t.Fatalf("EncryptPeerBaseURL: %v", err)
+	}
+	peerRow, err := alice.app.Store.Writer().UpsertPeer(ctx, sqlcgen.UpsertPeerParams{
+		PublicID:          earlyPeerPublicID,
+		BaseUrlCiphertext: urlCT,
+		BaseUrlNonce:      urlNonce,
+		BaseUrlBlindIndex: urlIdx,
+		CreatedAt:         now.UnixMilli(),
+		UpdatedAt:         now.UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("UpsertPeer: %v", err)
+	}
+
+	put2, err := alice.app.E2EE.PutRatchetState(ctx, &wicketv1.PutRatchetStateRequest{
+		SessionId:       sessionID,
+		ExpectedVersion: 1,
+		Nonce:           nonce,
+		Ciphertext:      ct2,
+	})
+	if err != nil || put2.GetVersion() != 2 {
+		t.Fatalf("PutRatchetState(update backfill) = (%v, %v), want v=2", put2, err)
+	}
+
+	// Deleting the peer must now cascade-delete the backfilled ratchet_states row.
+	if _, err = alice.app.Store.Writer().DeletePeerByID(ctx, peerRow.ID); err != nil {
+		t.Fatalf("DeletePeerByID: %v", err)
+	}
+	afterDelete, err := alice.app.E2EE.GetRatchetState(ctx, &wicketv1.GetRatchetStateRequest{SessionId: sessionID})
+	if err != nil {
+		t.Fatalf("GetRatchetState after cascade: %v", err)
+	}
+	if afterDelete.GetExists() {
+		t.Fatal("expected backfilled ratchet_states row to be cascade-deleted when peer was deleted")
+	}
+}

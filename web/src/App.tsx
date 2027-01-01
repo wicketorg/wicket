@@ -332,8 +332,13 @@ function AuthenticatedAppInner({
     );
   }
 
+  const displayedEventStreamStatus =
+    eventStreamStatus === "disabled" && vaultState.phase === "checking"
+      ? "connecting"
+      : eventStreamStatus;
+
   return (
-    <EventStreamStatusContext value={eventStreamStatus}>
+    <EventStreamStatusContext value={displayedEventStreamStatus}>
       <div className="flex min-h-dvh flex-col">
         <UnlockBanner />
         <div className="flex min-h-0 flex-1 flex-col">

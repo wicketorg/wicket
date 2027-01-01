@@ -1,7 +1,11 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { onlineManager, QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor } from "@testing-library/react";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { GetAuthStatusResponseSchema } from "../gen/wicket/v1/auth_pb";
 import {
@@ -35,8 +39,14 @@ import {
   encryptTestVaultBody,
   renderApp,
 } from "../test/mockClients";
-import { queryKeys } from "./api";
-import { applyEventToCache } from "./events";
+import { ApiProvider, queryKeys } from "./api";
+import {
+  applyEventToCache,
+  createInitialEventStreamState,
+  type EventStreamConfig,
+  reduceEventStreamState,
+  useEventStream,
+} from "./events";
 
 function streamReadyEvent(cursor = 0n): SubscribeEventsResponse {
   return create(SubscribeEventsResponseSchema, {
@@ -1343,5 +1353,352 @@ describe("applyEventToCache group and DM request events", () => {
     expect(grpData?.pages[0]?.messages[0]?.deliveredCount).toBe(1);
     expect(grpData?.pages[0]?.messages[0]?.pendingCount).toBe(1);
     expect(grpData?.pages[0]?.messages[0]?.failedCount).toBe(0);
+  });
+});
+
+describe("reduceEventStreamState", () => {
+  const config: EventStreamConfig = {
+    initialRetryDelayMs: 1000,
+    maxRetryDelayMs: 4000,
+  };
+
+  it("models all stream phases and enforces transition guards", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const disabled = createInitialEventStreamState(false, false, config);
+      expect(disabled).toEqual({ phase: "disabled" });
+
+      // Invalid transitions from disabled are ignored with a warning
+      const readyWhileDisabled = reduceEventStreamState(
+        disabled,
+        { type: "STREAM_READY", cursor: 5n },
+        config,
+      );
+      expect(readyWhileDisabled.state).toEqual({ phase: "disabled" });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      const unauthWhileDisabled = reduceEventStreamState(
+        disabled,
+        { type: "UNAUTHENTICATED" },
+        config,
+      );
+      expect(unauthWhileDisabled.state).toEqual({ phase: "disabled" });
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+
+      // Browser offline/online are ignored when disabled
+      expect(
+        reduceEventStreamState(disabled, { type: "BROWSER_OFFLINE" }, config)
+          .state,
+      ).toEqual({ phase: "disabled" });
+
+      // Connecting -> streamReady -> connected
+      const enabled = createInitialEventStreamState(true, false, config);
+      expect(enabled).toEqual({
+        phase: "connecting",
+        afterEventId: 0n,
+        retryDelayMs: 1000,
+        needsResync: false,
+        hasConnectedOnce: false,
+      });
+
+      const ready1 = reduceEventStreamState(
+        enabled,
+        { type: "STREAM_READY", cursor: 10n },
+        config,
+      );
+      expect(ready1.state).toEqual({
+        phase: "connected",
+        afterEventId: 10n,
+        retryDelayMs: 1000,
+        needsResync: false,
+        hasConnectedOnce: true,
+      });
+      expect(ready1.shouldResync).toBe(false);
+      expect(ready1.shouldNotifyReconnect).toBe(false);
+
+      // Duplicate event is detected without regressing cursor
+      const dup = reduceEventStreamState(
+        ready1.state,
+        { type: "STREAM_EVENT", eventId: 9n },
+        config,
+      );
+      expect(dup.isDuplicateEvent).toBe(true);
+      expect(dup.state.phase).toBe("connected");
+      if (dup.state.phase === "connected") {
+        expect(dup.state.afterEventId).toBe(10n);
+      }
+
+      // Disconnect with cursorPruned resets cursor to 0n and marks needsResync
+      const disc = reduceEventStreamState(
+        ready1.state,
+        { type: "STREAM_DISCONNECTED", offline: false, cursorPruned: true },
+        config,
+      );
+      expect(disc.backoffBaseMs).toBe(1000);
+      expect(disc.state).toEqual({
+        phase: "reconnecting",
+        afterEventId: 0n,
+        retryDelayMs: 2000,
+        needsResync: true,
+        hasConnectedOnce: true,
+      });
+
+      // Offline -> online transitions offline to reconnecting without losing cursor/backoff
+      const off = reduceEventStreamState(
+        disc.state,
+        { type: "BROWSER_OFFLINE" },
+        config,
+      ).state;
+      expect(off.phase).toBe("offline");
+      const on = reduceEventStreamState(
+        off,
+        { type: "BROWSER_ONLINE", offline: false },
+        config,
+      ).state;
+      expect(on.phase).toBe("reconnecting");
+
+      // Next streamReady triggers resync and reconnect notification, resets backoff
+      const ready2 = reduceEventStreamState(
+        on,
+        { type: "STREAM_READY", cursor: 25n },
+        config,
+      );
+      expect(ready2.shouldResync).toBe(true);
+      expect(ready2.shouldNotifyReconnect).toBe(true);
+      expect(ready2.state).toEqual({
+        phase: "connected",
+        afterEventId: 25n,
+        retryDelayMs: 1000,
+        needsResync: false,
+        hasConnectedOnce: true,
+      });
+
+      // Unauthenticated stops stream and ignores browser offline/online
+      const unauth = reduceEventStreamState(
+        ready2.state,
+        { type: "UNAUTHENTICATED" },
+        config,
+      ).state;
+      expect(unauth).toEqual({ phase: "unauthenticated" });
+      expect(
+        reduceEventStreamState(unauth, { type: "BROWSER_OFFLINE" }, config)
+          .state,
+      ).toEqual({ phase: "unauthenticated" });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});
+
+function StreamHarness({
+  enabled,
+  onUnauthenticated,
+  wait,
+}: {
+  enabled: boolean;
+  onUnauthenticated?: () => Promise<boolean>;
+  wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+}) {
+  const status = useEventStream({
+    enabled,
+    onUnauthenticated,
+    initialRetryDelayMs: 100,
+    wait,
+  });
+  return <output data-testid="stream-status">{status}</output>;
+}
+
+describe("useEventStream explicit lifecycle transitions", () => {
+  it("resets status to disabled when enabled flips true -> false and restarts cleanly on false -> true", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { rerender } = render(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <StreamHarness enabled={true} wait={async () => undefined} />
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    act(() => {
+      streams[0]?.push(streamReadyEvent(42n));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-status")).toHaveTextContent(
+        "connected",
+      );
+    });
+
+    // Flip enabled true -> false: status must reset to "disabled" and abort active stream
+    rerender(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <StreamHarness enabled={false} wait={async () => undefined} />
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-status")).toHaveTextContent("disabled");
+    });
+    expect(streams[0]?.aborted).toBe(true);
+
+    // Flip enabled false -> true: restarts cleanly from connecting with cursor 0n
+    rerender(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <StreamHarness enabled={true} wait={async () => undefined} />
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    expect(streams[1]?.afterEventId).toBe(0n);
+    expect(screen.getByTestId("stream-status")).toHaveTextContent("connecting");
+  });
+
+  it("transitions to unauthenticated and stops retrying when onUnauthenticated is omitted", async () => {
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const waitSpy = vi.fn(async () => undefined);
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <ApiProvider clients={clients}>
+        <QueryClientProvider client={queryClient}>
+          <StreamHarness enabled={true} wait={waitSpy} />
+        </QueryClientProvider>
+      </ApiProvider>,
+    );
+
+    await waitFor(() => {
+      expect(streams).toHaveLength(1);
+    });
+
+    act(() => {
+      streams[0]?.push(streamReadyEvent(7n));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-status")).toHaveTextContent(
+        "connected",
+      );
+    });
+
+    // Fail with Unauthenticated without an onUnauthenticated handler
+    act(() => {
+      streams[0]?.fail(
+        new ConnectError("session revoked", Code.Unauthenticated),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("stream-status")).toHaveTextContent(
+        "unauthenticated",
+      );
+    });
+    expect(streams).toHaveLength(1);
+    expect(waitSpy).not.toHaveBeenCalled();
+
+    // Browser offline/online events must not overwrite unauthenticated status
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(screen.getByTestId("stream-status")).toHaveTextContent(
+      "unauthenticated",
+    );
+  });
+
+  it("transitions to unauthenticated and logs a warning when onUnauthenticated rejects", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { clients, client } = createMockClients();
+    const streams: ControlledStream[] = [];
+    const waitSpy = vi.fn(async () => undefined);
+    const handlerError = new Error("auth check failed");
+
+    client.subscribeEvents.mockImplementation((req, opts) => {
+      const s = createControlledStream(req.afterEventId ?? 0n, opts?.signal);
+      streams.push(s);
+      return s.iterable;
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    try {
+      render(
+        <ApiProvider clients={clients}>
+          <QueryClientProvider client={queryClient}>
+            <StreamHarness
+              enabled={true}
+              onUnauthenticated={async () => {
+                throw handlerError;
+              }}
+              wait={waitSpy}
+            />
+          </QueryClientProvider>
+        </ApiProvider>,
+      );
+
+      await waitFor(() => {
+        expect(streams).toHaveLength(1);
+      });
+
+      act(() => {
+        streams[0]?.push(streamReadyEvent(9n));
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("stream-status")).toHaveTextContent(
+          "connected",
+        );
+      });
+
+      act(() => {
+        streams[0]?.fail(
+          new ConnectError("session revoked", Code.Unauthenticated),
+        );
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("stream-status")).toHaveTextContent(
+          "unauthenticated",
+        );
+      });
+      expect(streams).toHaveLength(1);
+      expect(waitSpy).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        "[events] onUnauthenticated handler failed:",
+        handlerError,
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

@@ -23,7 +23,208 @@ import {
 } from "./messages";
 
 export type EventStreamStatus =
-  "connecting" | "connected" | "reconnecting" | "offline";
+  | "disabled"
+  | "offline"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "unauthenticated";
+
+export interface ActiveEventStreamFields {
+  readonly afterEventId: bigint;
+  readonly retryDelayMs: number;
+  readonly needsResync: boolean;
+  readonly hasConnectedOnce: boolean;
+}
+
+export type EventStreamState =
+  | { readonly phase: "disabled" }
+  | ({ readonly phase: "offline" } & ActiveEventStreamFields)
+  | ({ readonly phase: "connecting" } & ActiveEventStreamFields)
+  | ({ readonly phase: "connected" } & ActiveEventStreamFields)
+  | ({ readonly phase: "reconnecting" } & ActiveEventStreamFields)
+  | { readonly phase: "unauthenticated" };
+
+export interface EventStreamConfig {
+  readonly initialRetryDelayMs: number;
+  readonly maxRetryDelayMs: number;
+}
+
+export type EventStreamAction =
+  | { readonly type: "STREAM_READY"; readonly cursor: bigint }
+  | { readonly type: "STREAM_EVENT"; readonly eventId: bigint }
+  | {
+      readonly type: "STREAM_DISCONNECTED";
+      readonly offline: boolean;
+      readonly cursorPruned: boolean;
+    }
+  | { readonly type: "UNAUTHENTICATED" }
+  | { readonly type: "BROWSER_OFFLINE" }
+  | { readonly type: "BROWSER_ONLINE"; readonly offline: boolean };
+
+export interface EventStreamTransition {
+  readonly state: EventStreamState;
+  readonly shouldResync: boolean;
+  readonly shouldNotifyReconnect: boolean;
+  readonly isDuplicateEvent: boolean;
+  readonly backoffBaseMs: number;
+}
+
+export function createInitialEventStreamState(
+  enabled: boolean,
+  offline: boolean,
+  config: EventStreamConfig,
+): EventStreamState {
+  if (!enabled) {
+    return { phase: "disabled" };
+  }
+  return {
+    phase: offline ? "offline" : "connecting",
+    afterEventId: 0n,
+    retryDelayMs: config.initialRetryDelayMs,
+    needsResync: false,
+    hasConnectedOnce: false,
+  };
+}
+
+function maxBigInt(a: bigint, b: bigint): bigint {
+  if (a > b) {
+    return a;
+  }
+  return b;
+}
+
+function isActiveStreamState(
+  state: EventStreamState,
+): state is Extract<
+  EventStreamState,
+  { phase: "offline" | "connecting" | "connected" | "reconnecting" }
+> {
+  return state.phase !== "disabled" && state.phase !== "unauthenticated";
+}
+
+function noEffectTransition(state: EventStreamState): EventStreamTransition {
+  return {
+    state,
+    shouldResync: false,
+    shouldNotifyReconnect: false,
+    isDuplicateEvent: false,
+    backoffBaseMs: 0,
+  };
+}
+
+export function reduceEventStreamState(
+  state: EventStreamState,
+  action: EventStreamAction,
+  config: EventStreamConfig,
+): EventStreamTransition {
+  switch (action.type) {
+    case "STREAM_READY": {
+      if (!isActiveStreamState(state)) {
+        console.warn(
+          "[events] Ignoring STREAM_READY in stopped phase:",
+          state.phase,
+        );
+        return noEffectTransition(state);
+      }
+      const afterEventId = maxBigInt(action.cursor, state.afterEventId);
+      return {
+        state: {
+          phase: "connected",
+          afterEventId,
+          retryDelayMs: config.initialRetryDelayMs,
+          needsResync: false,
+          hasConnectedOnce: true,
+        },
+        shouldResync: state.needsResync,
+        shouldNotifyReconnect: state.hasConnectedOnce,
+        isDuplicateEvent: false,
+        backoffBaseMs: 0,
+      };
+    }
+    case "STREAM_EVENT": {
+      if (!isActiveStreamState(state)) {
+        console.warn(
+          "[events] Ignoring STREAM_EVENT in stopped phase:",
+          state.phase,
+        );
+        return {
+          ...noEffectTransition(state),
+          isDuplicateEvent: true,
+        };
+      }
+      const isDuplicateEvent =
+        action.eventId > 0n && action.eventId <= state.afterEventId;
+      const afterEventId = maxBigInt(action.eventId, state.afterEventId);
+      return {
+        state: {
+          ...state,
+          phase: "connected",
+          afterEventId,
+        },
+        shouldResync: false,
+        shouldNotifyReconnect: false,
+        isDuplicateEvent,
+        backoffBaseMs: 0,
+      };
+    }
+    case "STREAM_DISCONNECTED": {
+      if (!isActiveStreamState(state)) {
+        console.warn(
+          "[events] Ignoring STREAM_DISCONNECTED in stopped phase:",
+          state.phase,
+        );
+        return noEffectTransition(state);
+      }
+      const afterEventId = action.cursorPruned ? 0n : state.afterEventId;
+      const needsResync =
+        state.needsResync || action.cursorPruned || afterEventId === 0n;
+      const backoffBaseMs = state.retryDelayMs;
+      const nextRetryDelayMs = Math.min(
+        state.retryDelayMs * 2,
+        config.maxRetryDelayMs,
+      );
+      return {
+        state: {
+          phase: action.offline ? "offline" : "reconnecting",
+          afterEventId,
+          retryDelayMs: nextRetryDelayMs,
+          needsResync,
+          hasConnectedOnce: state.hasConnectedOnce,
+        },
+        shouldResync: false,
+        shouldNotifyReconnect: false,
+        isDuplicateEvent: false,
+        backoffBaseMs,
+      };
+    }
+    case "UNAUTHENTICATED": {
+      if (state.phase === "disabled") {
+        console.warn("[events] Ignoring UNAUTHENTICATED in disabled phase");
+        return noEffectTransition(state);
+      }
+      return noEffectTransition({ phase: "unauthenticated" });
+    }
+    case "BROWSER_OFFLINE": {
+      if (!isActiveStreamState(state)) {
+        return noEffectTransition(state);
+      }
+      return noEffectTransition({
+        ...state,
+        phase: "offline",
+      });
+    }
+    case "BROWSER_ONLINE": {
+      if (action.offline || state.phase !== "offline") {
+        return noEffectTransition(state);
+      }
+      return noEffectTransition({
+        ...state,
+        phase: "reconnecting",
+      });
+    }
+  }
+}
 
 export const EventStreamStatusContext =
   createContext<EventStreamStatus>("connected");
@@ -54,10 +255,6 @@ const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 
 function isNavigatorOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
-}
-
-function getInitialStatus(): EventStreamStatus {
-  return isNavigatorOffline() ? "offline" : "connecting";
 }
 
 function invalidateAllStreamQueries(queryClient: QueryClient): void {
@@ -245,7 +442,13 @@ export function useEventStream(
 
   const { client } = useWicketClients();
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<EventStreamStatus>(getInitialStatus);
+  const [status, setStatus] = useState<EventStreamStatus>(
+    () =>
+      createInitialEventStreamState(enabled, isNavigatorOffline(), {
+        initialRetryDelayMs,
+        maxRetryDelayMs,
+      }).phase,
+  );
 
   const onUnauthenticatedRef = useRef(onUnauthenticated);
   const onSenderKeyDistributionRef = useRef(onSenderKeyDistribution);
@@ -277,37 +480,52 @@ export function useEventStream(
   ]);
 
   useEffect(() => {
+    const config: EventStreamConfig = {
+      initialRetryDelayMs,
+      maxRetryDelayMs,
+    };
+
     if (!enabled) {
+      startTransition(() => {
+        setStatus("disabled");
+      });
       return;
     }
 
     const controller = new AbortController();
     let sleepController: AbortController | null = null;
+    let machineState: EventStreamState = createInitialEventStreamState(
+      true,
+      isNavigatorOffline(),
+      config,
+    );
 
     const cancelSleep = () => {
       sleepController?.abort();
     };
 
-    const setStatusTransition = (
-      next:
-        | EventStreamStatus
-        | ((prev: EventStreamStatus) => EventStreamStatus),
-    ) => {
+    const syncStatus = (next: EventStreamStatus) => {
+      if (controller.signal.aborted) {
+        return;
+      }
       startTransition(() => {
         setStatus(next);
       });
     };
 
+    const dispatch = (action: EventStreamAction): EventStreamTransition => {
+      const transition = reduceEventStreamState(machineState, action, config);
+      machineState = transition.state;
+      syncStatus(machineState.phase);
+      return transition;
+    };
+
     const onOffline = () => {
-      setStatusTransition("offline");
+      dispatch({ type: "BROWSER_OFFLINE" });
     };
 
     const onOnline = () => {
-      if (!isNavigatorOffline()) {
-        setStatusTransition((prev) =>
-          prev === "offline" ? "reconnecting" : prev,
-        );
-      }
+      dispatch({ type: "BROWSER_ONLINE", offline: isNavigatorOffline() });
       cancelSleep();
     };
 
@@ -328,47 +546,39 @@ export function useEventStream(
       document.addEventListener("visibilitychange", onVisibilityChange);
     }
 
-    setStatusTransition(getInitialStatus());
+    syncStatus(machineState.phase);
 
     const run = async () => {
-      let afterEventId = 0n;
-      let retryDelayMs = initialRetryDelayMs;
-      let needsResync = false;
-      let hasConnectedOnce = false;
-
-      while (!controller.signal.aborted) {
+      while (!controller.signal.aborted && isActiveStreamState(machineState)) {
+        let cursorPruned = false;
         try {
           const stream = client.subscribeEvents(
-            { afterEventId },
+            { afterEventId: machineState.afterEventId },
             { signal: controller.signal },
           );
           for await (const resp of stream) {
             if (controller.signal.aborted) {
               return;
             }
-            setStatusTransition("connected");
             if (resp.event.case === "streamReady") {
-              retryDelayMs = initialRetryDelayMs;
-              const cursor = resp.event.value.cursor;
-              if (cursor > afterEventId) {
-                afterEventId = cursor;
-              }
-              if (needsResync) {
-                needsResync = false;
+              const transition = dispatch({
+                type: "STREAM_READY",
+                cursor: resp.event.value.cursor,
+              });
+              if (transition.shouldResync) {
                 invalidateAllStreamQueries(queryClient);
               }
-              if (hasConnectedOnce) {
+              if (transition.shouldNotifyReconnect) {
                 onReconnectRef.current?.();
-              } else {
-                hasConnectedOnce = true;
               }
               continue;
             }
-            if (resp.eventId > 0n && resp.eventId <= afterEventId) {
+            const transition = dispatch({
+              type: "STREAM_EVENT",
+              eventId: resp.eventId,
+            });
+            if (transition.isDuplicateEvent) {
               continue;
-            }
-            if (resp.eventId > afterEventId) {
-              afterEventId = resp.eventId;
             }
             if (
               resp.event.case === "senderKeyDistributionReceived" &&
@@ -408,8 +618,26 @@ export function useEventStream(
             return;
           }
           if (isUnauthenticatedError(err)) {
-            const stillSignedIn = await onUnauthenticatedRef.current?.();
-            if (!stillSignedIn || controller.signal.aborted) {
+            const unauthHandler = onUnauthenticatedRef.current;
+            if (!unauthHandler) {
+              dispatch({ type: "UNAUTHENTICATED" });
+              return;
+            }
+            let stillSignedIn = false;
+            try {
+              stillSignedIn = await unauthHandler();
+            } catch (handlerErr) {
+              console.warn(
+                "[events] onUnauthenticated handler failed:",
+                handlerErr,
+              );
+              stillSignedIn = false;
+            }
+            if (controller.signal.aborted) {
+              return;
+            }
+            if (!stillSignedIn) {
+              dispatch({ type: "UNAUTHENTICATED" });
               return;
             }
           }
@@ -417,8 +645,7 @@ export function useEventStream(
             err instanceof ConnectError &&
             err.code === Code.FailedPrecondition
           ) {
-            afterEventId = 0n;
-            needsResync = true;
+            cursorPruned = true;
           }
         }
 
@@ -426,15 +653,14 @@ export function useEventStream(
           return;
         }
 
-        if (afterEventId === 0n) {
-          needsResync = true;
-        }
+        const disconnectTransition = dispatch({
+          type: "STREAM_DISCONNECTED",
+          offline: isNavigatorOffline(),
+          cursorPruned,
+        });
 
-        setStatusTransition(isNavigatorOffline() ? "offline" : "reconnecting");
-
-        const halfDelay = retryDelayMs / 2;
+        const halfDelay = disconnectTransition.backoffBaseMs / 2;
         const delay = halfDelay + randomRef.current() * halfDelay;
-        retryDelayMs = Math.min(retryDelayMs * 2, maxRetryDelayMs);
 
         const sleepAbort = new AbortController();
         sleepController = sleepAbort;
@@ -470,5 +696,14 @@ export function useEventStream(
     };
   }, [client, enabled, initialRetryDelayMs, maxRetryDelayMs, queryClient]);
 
+  if (!enabled) {
+    return "disabled";
+  }
+  if (status === "disabled") {
+    return createInitialEventStreamState(true, isNavigatorOffline(), {
+      initialRetryDelayMs,
+      maxRetryDelayMs,
+    }).phase;
+  }
   return status;
 }

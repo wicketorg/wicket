@@ -91,6 +91,38 @@ type AppConfig struct {
 	Logger *slog.Logger
 }
 
+// BackgroundState describes the lifecycle state of App's background workers.
+type BackgroundState uint8
+
+const (
+	BgNotStarted BackgroundState = iota
+	BgRunning
+	BgStoppedBeforeStart
+	BgStopping
+	BgStoppedClean
+	BgStopTimedOut
+)
+
+// String returns a human-readable representation of BackgroundState.
+func (s BackgroundState) String() string {
+	switch s {
+	case BgNotStarted:
+		return "not_started"
+	case BgRunning:
+		return "running"
+	case BgStoppedBeforeStart:
+		return "stopped_before_start"
+	case BgStopping:
+		return "stopping"
+	case BgStoppedClean:
+		return "stopped_clean"
+	case BgStopTimedOut:
+		return "stop_timed_out"
+	default:
+		return fmt.Sprintf("unknown(%d)", uint8(s))
+	}
+}
+
 // App owns the SQLite store, services, event broker, background workers, and
 // composed HTTP handler for a Wicket server instance.
 type App struct {
@@ -113,11 +145,9 @@ type App struct {
 	pruneCfg   store.PruneConfig
 	logger     *slog.Logger
 	bgMu       sync.Mutex
+	bgState    BackgroundState
 	bgCancel   context.CancelFunc
 	bgWG       sync.WaitGroup
-	bgStarted  bool
-	bgStopped  bool
-	bgTimedOut bool
 	bgWaitDone chan struct{}
 	closeOnce  func() error
 }
@@ -151,7 +181,7 @@ func NewApp(ctx context.Context, cfg AppConfig) (app *App, retErr error) {
 		nowFn = time.Now
 	}
 
-	broker := events.NewBroker()
+	broker := events.NewBrokerWithLogger(logger)
 	dbPath := filepath.Join(cfg.DataDir, "wicket.db")
 	st, err := store.Open(ctx, dbPath,
 		store.WithEventBroker(broker),
@@ -411,18 +441,44 @@ func (a *App) Handler() http.Handler {
 	return a.handler
 }
 
+// BackgroundState returns the current lifecycle state of background workers.
+func (a *App) BackgroundState() BackgroundState {
+	a.bgMu.Lock()
+	defer a.bgMu.Unlock()
+	return a.bgState
+}
+
+func (a *App) ensureBgWaitDoneLocked() chan struct{} {
+	if a.bgWaitDone != nil {
+		return a.bgWaitDone
+	}
+	done := make(chan struct{})
+	a.bgWaitDone = done
+	go func() {
+		a.bgWG.Wait()
+		a.bgMu.Lock()
+		if a.bgState == BgRunning || a.bgState == BgStopping || a.bgState == BgStopTimedOut {
+			a.bgState = BgStoppedClean
+		}
+		a.bgMu.Unlock()
+		close(done)
+	}()
+	return done
+}
+
 // StartBackground starts the outbox delivery worker and periodic event pruner.
 // Calling StartBackground more than once or after StopBackground/Close is a no-op.
 func (a *App) StartBackground(ctx context.Context) {
 	a.bgMu.Lock()
 	defer a.bgMu.Unlock()
 
-	if a.bgStarted || a.bgStopped {
+	if a.bgState != BgNotStarted {
+		a.logger.Warn("app: StartBackground ignored in current state", "state", a.bgState.String())
 		return
 	}
 	bgCtx, cancel := context.WithCancel(ctx)
 	a.bgCancel = cancel
-	a.bgStarted = true
+	a.bgState = BgRunning
 
 	a.bgWG.Go(func() {
 		a.Store.RunEventPruner(bgCtx, a.pruneCfg)
@@ -436,14 +492,22 @@ func (a *App) StartBackground(ctx context.Context) {
 	a.bgWG.Go(func() {
 		a.E2EE.RunPairingSweeper(bgCtx, 0)
 	})
+	a.ensureBgWaitDoneLocked()
 }
 
 // SignalBackgroundStop immediately cancels background workers and closes the
 // event broker so active event streams exit. SignalBackgroundStop is idempotent.
 func (a *App) SignalBackgroundStop() {
 	a.bgMu.Lock()
-	a.bgStopped = true
-	cancel := a.bgCancel
+	var cancel context.CancelFunc
+	switch a.bgState {
+	case BgNotStarted:
+		a.bgState = BgStoppedBeforeStart
+	case BgRunning:
+		a.bgState = BgStopping
+		cancel = a.bgCancel
+	case BgStoppedBeforeStart, BgStopping, BgStoppedClean, BgStopTimedOut:
+	}
 	a.bgMu.Unlock()
 
 	if cancel != nil {
@@ -453,22 +517,17 @@ func (a *App) SignalBackgroundStop() {
 }
 
 // WaitBackground waits for background workers to exit or returns ctx.Err() if
-// ctx expires first. If WaitBackground times out, Close skips waiting again.
+// ctx expires first. If WaitBackground times out after SignalBackgroundStop,
+// Close skips waiting again unless workers exit in the meantime.
 func (a *App) WaitBackground(ctx context.Context) error {
 	a.bgMu.Lock()
-	if !a.bgStarted {
+	switch a.bgState {
+	case BgNotStarted, BgStoppedBeforeStart, BgStoppedClean:
 		a.bgMu.Unlock()
 		return nil
+	case BgRunning, BgStopping, BgStopTimedOut:
 	}
-	if a.bgWaitDone == nil {
-		done := make(chan struct{})
-		a.bgWaitDone = done
-		go func() {
-			a.bgWG.Wait()
-			close(done)
-		}()
-	}
-	done := a.bgWaitDone
+	done := a.ensureBgWaitDoneLocked()
 	a.bgMu.Unlock()
 
 	select {
@@ -482,8 +541,19 @@ func (a *App) WaitBackground(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		a.bgMu.Lock()
-		a.bgTimedOut = true
-		a.bgMu.Unlock()
+		defer a.bgMu.Unlock()
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		switch a.bgState {
+		case BgStopping:
+			a.bgState = BgStopTimedOut
+		case BgRunning:
+			a.logger.Warn("app: WaitBackground timed out before SignalBackgroundStop", "state", a.bgState.String())
+		case BgNotStarted, BgStoppedBeforeStart, BgStoppedClean, BgStopTimedOut:
+		}
 		return ctx.Err()
 	}
 }
@@ -507,7 +577,7 @@ func (a *App) Close() error {
 func (a *App) close() error {
 	a.SignalBackgroundStop()
 	a.bgMu.Lock()
-	timedOut := a.bgTimedOut
+	timedOut := a.bgState == BgStopTimedOut
 	a.bgMu.Unlock()
 	if !timedOut {
 		waitCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)

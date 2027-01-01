@@ -47,8 +47,13 @@ import wasmUrl from "./wasm/wicket_crypto_core_bg.wasm?url";
 
 export type CryptoCoreWasm = ReturnType<typeof buildBindings>;
 
-let loadPromise: Promise<CryptoCoreWasm> | null = null;
-let initialized: CryptoCoreWasm | null = null;
+export type WasmLoaderState =
+  | { readonly phase: "unloaded" }
+  | { readonly phase: "loading"; readonly promise: Promise<CryptoCoreWasm> }
+  | { readonly phase: "ready"; readonly wasm: CryptoCoreWasm }
+  | { readonly phase: "failed"; readonly error: unknown };
+
+let loaderState: WasmLoaderState = { phase: "unloaded" };
 
 function isNodeRuntime(): boolean {
   return typeof process !== "undefined" && Boolean(process.versions?.node);
@@ -117,27 +122,58 @@ function buildBindings() {
   };
 }
 
+export function getWasmLoaderState(): WasmLoaderState {
+  return loaderState;
+}
+
+export function isCryptoCoreWasmReady(): boolean {
+  return loaderState.phase === "ready";
+}
+
 export function loadCryptoCoreWasm(): Promise<CryptoCoreWasm> {
-  if (!loadPromise) {
-    loadPromise = initModule()
-      .then(() => {
-        initialized = buildBindings();
-        return initialized;
-      })
-      .catch((err: unknown) => {
-        loadPromise = null;
-        initialized = null;
-        throw err;
-      });
+  switch (loaderState.phase) {
+    case "ready":
+      return Promise.resolve(loaderState.wasm);
+    case "loading":
+      return loaderState.promise;
+    case "unloaded":
+    case "failed": {
+      const promise = initModule()
+        .then(() => {
+          const wasm = buildBindings();
+          loaderState = { phase: "ready", wasm };
+          return wasm;
+        })
+        .catch((err: unknown) => {
+          loaderState = { phase: "failed", error: err };
+          console.warn(
+            "[wasmLoader] crypto-core WASM initialization failed:",
+            err,
+          );
+          throw err;
+        });
+      loaderState = { phase: "loading", promise };
+      return promise;
+    }
   }
-  return loadPromise;
 }
 
 export function getCryptoCoreWasm(): CryptoCoreWasm {
-  if (!initialized) {
-    throw new Error(
-      "crypto-core WASM is not initialized; call await loadCryptoCoreWasm() first",
-    );
+  switch (loaderState.phase) {
+    case "ready":
+      return loaderState.wasm;
+    case "unloaded":
+      throw new Error(
+        "crypto-core WASM is not initialized (state: unloaded); call await loadCryptoCoreWasm() first",
+      );
+    case "loading":
+      throw new Error(
+        "crypto-core WASM is still loading (state: loading); await loadCryptoCoreWasm() before calling getCryptoCoreWasm()",
+      );
+    case "failed":
+      throw new Error(
+        "crypto-core WASM failed to initialize (state: failed); retry with await loadCryptoCoreWasm()",
+        { cause: loaderState.error },
+      );
   }
-  return initialized;
 }

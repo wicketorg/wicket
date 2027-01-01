@@ -65,7 +65,55 @@ const CONNECTION_DOT_CLASS: Record<EventStreamStatus, string> = {
   connecting: "bg-amber-600 dark:bg-amber-400",
   reconnecting: "bg-amber-600 dark:bg-amber-400",
   offline: "bg-wk-muted",
+  disabled: "bg-wk-muted",
+  unauthenticated: "bg-wk-muted",
 };
+
+function ConnectionStatusLabel({
+  status,
+  host,
+}: {
+  status: EventStreamStatus;
+  host: string;
+}) {
+  switch (status) {
+    case "offline":
+      return "Offline";
+    case "disabled":
+      return "Disconnected";
+    case "unauthenticated":
+      return "Session expired";
+    case "connected":
+      return (
+        <>
+          Connected to{" "}
+          <span translate="no" className="font-mono text-wk-text">
+            {host}
+          </span>
+        </>
+      );
+    case "connecting":
+      return (
+        <>
+          Connecting to{" "}
+          <span translate="no" className="font-mono text-wk-text">
+            {host}
+          </span>
+          …
+        </>
+      );
+    case "reconnecting":
+      return (
+        <>
+          Reconnecting to{" "}
+          <span translate="no" className="font-mono text-wk-text">
+            {host}
+          </span>
+          …
+        </>
+      );
+  }
+}
 
 export function ConnectionStatus({
   status,
@@ -84,21 +132,7 @@ export function ConnectionStatus({
         className={`h-2 w-2 shrink-0 rounded-full ${CONNECTION_DOT_CLASS[status]}`}
       />
       <span className="min-w-0 truncate">
-        {status === "offline" ? (
-          "Offline"
-        ) : (
-          <>
-            {status === "connected"
-              ? "Connected to "
-              : status === "connecting"
-                ? "Connecting to "
-                : "Reconnecting to "}
-            <span translate="no" className="font-mono text-wk-text">
-              {host}
-            </span>
-            {status === "connected" ? null : "…"}
-          </>
-        )}
+        <ConnectionStatusLabel status={status} host={host} />
       </span>
     </div>
   );
