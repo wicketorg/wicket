@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ type challengeKind uint8
 
 const (
 	challengeSetup challengeKind = iota + 1
+	challengeRecovery
 	challengeLogin
 	challengeAddPasskey
 )
@@ -33,7 +35,6 @@ type challengeEntry struct {
 
 	// Setup/recovery fields (unused for login and add-passkey).
 	authTokenID int64
-	isRecovery  bool
 	displayName string
 }
 
@@ -79,8 +80,8 @@ func (c *challengeStore) put(ctx context.Context, entry challengeEntry) (string,
 	return id, nil
 }
 
-func (c *challengeStore) consume(id string, expectedKind challengeKind) (challengeEntry, bool) {
-	if id == "" {
+func (c *challengeStore) consume(id string, expectedKinds ...challengeKind) (challengeEntry, bool) {
+	if id == "" || len(expectedKinds) == 0 {
 		return challengeEntry{}, false
 	}
 
@@ -95,7 +96,7 @@ func (c *challengeStore) consume(id string, expectedKind challengeKind) (challen
 	if !ok {
 		return challengeEntry{}, false
 	}
-	if entry.kind != expectedKind {
+	if !slices.Contains(expectedKinds, entry.kind) {
 		return challengeEntry{}, false
 	}
 	delete(c.entries, id)

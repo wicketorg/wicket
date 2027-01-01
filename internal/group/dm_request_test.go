@@ -964,7 +964,7 @@ func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
 	}
 }
 
-func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
+func TestRequestDirectMessagePermanentFailureMarksFailed(t *testing.T) {
 	t.Parallel()
 
 	router := newMeshRouter()
@@ -998,11 +998,11 @@ func TestRequestDirectMessagePermanentFailureMarksDeclined(t *testing.T) {
 	}
 	firstReqID := firstResp.GetRequest().GetRequestId()
 
-	// Wait for control_outbox permanent failure callback to transition the outgoing request to declined.
+	// Wait for control_outbox permanent failure callback to transition the outgoing request to failed (not declined).
 	waitFor(t, func() bool {
 		row, getErr := alice.store.Reader().GetDMRequestByRequestID(t.Context(), firstReqID)
-		return getErr == nil && row.Status == group.DMRequestStatusDeclined
-	}, "permanent failure to transition outgoing DM request to declined")
+		return getErr == nil && row.Status == group.DMRequestStatusFailed
+	}, "permanent failure to transition outgoing DM request to failed")
 
 	// Restore Charlie's handler and verify Alice is not stuck and can send a fresh request.
 	router.mu.Lock()
@@ -1139,4 +1139,83 @@ func TestDMRequestPriorDeclineDoesNotBlockMutualAutoAccept(t *testing.T) {
 		p, pErr := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
 		return pErr == nil && p.IsContact == 1
 	}, "Alice to promote Charlie after mutual auto-accept")
+}
+
+func TestBlockedPeerCannotSendOrAcceptDMRequest(t *testing.T) {
+	t.Parallel()
+
+	router := newMeshRouter()
+	alice, _, charlie, groupID := setupThreePeerSharedGroup(t, router, "Blocked DM Guard")
+
+	aliceCharliePeer, err := alice.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), alice.store.PeerBaseURLBlindIndex(charlie.baseURL))
+	if err != nil {
+		t.Fatalf("lookup Charlie on Alice: %v", err)
+	}
+	charlieAlicePeer, err := charlie.store.Reader().GetPeerByBaseURLBlindIndex(t.Context(), charlie.store.PeerBaseURLBlindIndex(alice.baseURL))
+	if err != nil {
+		t.Fatalf("lookup Alice on Charlie: %v", err)
+	}
+
+	// 1. Blocking Charlie prevents Alice from sending a DM request to Charlie.
+	if _, err = alice.groupSvc.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
+		PeerId:  aliceCharliePeer.PublicID,
+		Blocked: true,
+	}); err != nil {
+		t.Fatalf("SetPeerBlocked(true): %v", err)
+	}
+	if _, err = alice.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
+		PeerId:        aliceCharliePeer.PublicID,
+		SharedGroupId: groupID,
+	}); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "peer is blocked") {
+		t.Fatalf("SendDMRequest(blocked) = %v (code %v), want PermissionDenied 'peer is blocked'", err, connect.CodeOf(err))
+	}
+
+	// 2. Unblock Charlie, let Charlie send a DM request to Alice, then block Charlie again.
+	if _, err = alice.groupSvc.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
+		PeerId:  aliceCharliePeer.PublicID,
+		Blocked: false,
+	}); err != nil {
+		t.Fatalf("SetPeerBlocked(false): %v", err)
+	}
+	sendResp, err := charlie.groupSvc.SendDMRequest(t.Context(), &wicketv1.SendDMRequestRequest{
+		PeerId:        charlieAlicePeer.PublicID,
+		SharedGroupId: groupID,
+	})
+	if err != nil {
+		t.Fatalf("Charlie SendDMRequest: %v", err)
+	}
+	reqID := sendResp.GetRequest().GetRequestId()
+
+	waitFor(t, func() bool {
+		resp, listErr := alice.groupSvc.ListDMRequests(t.Context(), &wicketv1.ListDMRequestsRequest{})
+		return listErr == nil && len(resp.GetRequests()) == 1
+	}, "Alice to receive Charlie's DM request")
+
+	if _, err = alice.groupSvc.SetPeerBlocked(t.Context(), &wicketv1.SetPeerBlockedRequest{
+		PeerId:  aliceCharliePeer.PublicID,
+		Blocked: true,
+	}); err != nil {
+		t.Fatalf("SetPeerBlocked(true) after incoming DM request: %v", err)
+	}
+
+	// Accepting a pending DM request from a blocked peer must be rejected.
+	if _, err = alice.groupSvc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
+		RequestId: reqID,
+		Accept:    true,
+	}); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "peer is blocked") {
+		t.Fatalf("RespondDMRequest(accept=true, blocked) = %v (code %v), want PermissionDenied 'peer is blocked'", err, connect.CodeOf(err))
+	}
+	reloaded, err := alice.store.Reader().GetPeerByID(t.Context(), aliceCharliePeer.ID)
+	if err != nil || reloaded.IsContact != 0 || reloaded.IsBlocked != 1 {
+		t.Fatalf("Charlie after blocked accept = (is_contact=%d is_blocked=%d err=%v), want (0, 1, nil)", reloaded.IsContact, reloaded.IsBlocked, err)
+	}
+
+	// Declining a pending DM request from a blocked peer still succeeds cleanly.
+	declineResp, err := alice.groupSvc.RespondDMRequest(t.Context(), &wicketv1.RespondDMRequestRequest{
+		RequestId: reqID,
+		Accept:    false,
+	})
+	if err != nil || declineResp.GetRequest().GetStatus() != group.DMRequestStatusDeclined {
+		t.Fatalf("RespondDMRequest(accept=false, blocked) = (%+v, %v), want declined", declineResp, err)
+	}
 }

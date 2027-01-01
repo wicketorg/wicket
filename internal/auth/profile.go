@@ -57,13 +57,44 @@ func (s *Service) UpdateDisplayName(
 		return nil, connect.NewError(connect.CodeInvalidArgument, err.Error()).WithCause(err)
 	}
 
-	updated, err := s.store.Writer().UpdateDisplayName(ctx, sqlcgen.UpdateDisplayNameParams{
-		DisplayName: displayName,
-		UpdatedAt:   s.now().UnixMilli(),
+	nowMs := s.now().UnixMilli()
+	var updated sqlcgen.ServerIdentity
+	err = s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
+		initialized, initErr := isServerInitialized(ctx, q)
+		if initErr != nil {
+			return initErr
+		}
+		if !initialized {
+			s.cfg.Logger.Warn("rejected UpdateDisplayName on uninitialized server")
+			return connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
+		}
+		row, updErr := q.UpdateDisplayName(ctx, sqlcgen.UpdateDisplayNameParams{
+			DisplayName: displayName,
+			UpdatedAt:   nowMs,
+		})
+		if updErr != nil {
+			if errors.Is(updErr, sql.ErrNoRows) {
+				s.cfg.Logger.Warn("server_identity row missing on initialized server during UpdateDisplayName; recreating singleton row")
+				created, upsertErr := q.UpsertServerIdentity(ctx, sqlcgen.UpsertServerIdentityParams{
+					DisplayName:   displayName,
+					InitializedAt: sql.NullInt64{Int64: nowMs, Valid: true},
+					CreatedAt:     nowMs,
+					UpdatedAt:     nowMs,
+				})
+				if upsertErr != nil {
+					return fmt.Errorf("upsert server identity: %w", upsertErr)
+				}
+				updated = created
+				return nil
+			}
+			return fmt.Errorf("update display name: %w", updErr)
+		}
+		updated = row
+		return nil
 	})
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, connect.NewError(connect.CodeFailedPrecondition, "server is not initialized")
+		if _, ok := errors.AsType[*connect.Error](err); ok {
+			return nil, err
 		}
 		return nil, connect.Errorf(connect.CodeInternal, "update display name: %v", err).WithCause(err)
 	}
@@ -166,14 +197,14 @@ func (s *Service) FinishAddPasskey(
 		name = "Passkey"
 	}
 
-	entry, ok := s.challenges.consume(challengeID, challengeAddPasskey)
-	if !ok {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired add-passkey challenge")
-	}
-
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(req.GetCredentialJson())
 	if err != nil {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "parse credential response: %v", err).WithCause(err)
+	}
+
+	entry, ok := s.challenges.consume(challengeID, challengeAddPasskey)
+	if !ok {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "invalid or expired add-passkey challenge")
 	}
 
 	user := ownerUser{displayName: entry.displayName}

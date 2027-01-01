@@ -15,6 +15,7 @@ const (
 	DefaultEventMaxKeep           = int64(10_000)
 	DefaultPendingSKDistRetention = 30 * 24 * time.Hour
 	DefaultAckedSKDistRetention   = 14 * 24 * time.Hour
+	DefaultSessionIdleMax         = 7 * 24 * time.Hour
 )
 
 // PruneConfig controls how old or excess rows are pruned from the events table.
@@ -26,6 +27,7 @@ type PruneConfig struct {
 	MaxKeep                int64
 	PendingSKDistRetention time.Duration
 	AckedSKDistRetention   time.Duration
+	SessionIdleMax         time.Duration
 	Now                    func() time.Time
 	OnError                func(error)
 }
@@ -39,6 +41,7 @@ func DefaultPruneConfig() PruneConfig {
 		MaxKeep:                DefaultEventMaxKeep,
 		PendingSKDistRetention: DefaultPendingSKDistRetention,
 		AckedSKDistRetention:   DefaultAckedSKDistRetention,
+		SessionIdleMax:         DefaultSessionIdleMax,
 	}
 }
 
@@ -58,11 +61,18 @@ func (s *Store) PruneEvents(ctx context.Context, cfg PruneConfig) (int64, error)
 	if ackedSKDistRetention <= 0 {
 		ackedSKDistRetention = DefaultAckedSKDistRetention
 	}
+	sessionIdleMax := cfg.SessionIdleMax
+	if sessionIdleMax <= 0 {
+		sessionIdleMax = DefaultSessionIdleMax
+	}
 
 	var deleted int64
 	err := s.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		now := nowFn()
-		if _, err := q.DeleteExpiredSessions(ctx, now.UnixMilli()); err != nil {
+		if _, err := q.DeleteExpiredSessions(ctx, sqlcgen.DeleteExpiredSessionsParams{
+			NowMs:        now.UnixMilli(),
+			IdleCutoffMs: now.Add(-sessionIdleMax).UnixMilli(),
+		}); err != nil {
 			return err
 		}
 		if _, err := q.PruneAckedPendingSenderKeyDistributions(ctx, sql.NullInt64{

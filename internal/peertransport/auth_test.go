@@ -129,7 +129,7 @@ func seedPeer(t *testing.T, st *store.Store, id testIdentity, baseURL string, is
 			return kErr
 		}
 		if isContact {
-			if cErr := q.PromotePeerToContact(t.Context(), sqlcgen.PromotePeerToContactParams{
+			if _, cErr := q.PromotePeerToContact(t.Context(), sqlcgen.PromotePeerToContactParams{
 				UpdatedAt: nowMs,
 				ID:        peerRow.ID,
 			}); cErr != nil {
@@ -365,12 +365,13 @@ func TestAuthenticatorForgedEnvelopeDoesNotDrainPeerKeyLimiter(t *testing.T) {
 
 	valid := signDeliverMessage(t, coder, id, testAudience, "real")
 	for i := range 2 {
-		peer, vErr := auth.Verify(t.Context(), valid, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
-		if vErr != nil {
-			t.Fatalf("valid %d unexpectedly failed: %v", i+1, vErr)
+		outcome := auth.VerifyOutcome(t.Context(), valid, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
+		verified, ok := outcome.(AuthVerified)
+		if !ok {
+			t.Fatalf("valid %d outcome = %T, want AuthVerified", i+1, outcome)
 		}
-		if !peer.IsContact || peer.KeyID != id.keyID || peer.Bootstrapped {
-			t.Fatalf("unexpected verified peer: %+v", peer)
+		if !verified.Peer.IsContact || verified.Peer.KeyID != id.keyID {
+			t.Fatalf("unexpected verified peer: %+v", verified.Peer)
 		}
 	}
 	_, vErr := auth.Verify(t.Context(), valid, wicketv1connect.PeerServiceDeliverMessageProcedure, VerifyOptions{}, &dst)
@@ -603,7 +604,7 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 	}
 	var dst wicketv1.DeliverMessageRequest
 	var calls atomic.Int64
-	got, vErr := auth.Verify(
+	outcome := auth.VerifyOutcome(
 		t.Context(),
 		env,
 		wicketv1connect.PeerServiceDeliverMessageProcedure,
@@ -614,24 +615,24 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 					req.MessageId = "bootstrapped-id"
 				}
 				return &VerifiedPeer{
-					KeyID:        id.keyID,
-					SuiteID:      id.suiteID,
-					PublicKey:    id.pub,
-					BaseURL:      "https://joiner.example.com",
-					Bootstrapped: true,
+					KeyID:     id.keyID,
+					SuiteID:   id.suiteID,
+					PublicKey: id.pub,
+					BaseURL:   "https://joiner.example.com",
 				}, nil
 			},
 		},
 		&dst,
 	)
-	if vErr != nil {
-		t.Fatalf("Verify with Bootstrapped=true failed: %v", vErr)
+	boot, ok := outcome.(AuthBootstrapped)
+	if !ok {
+		t.Fatalf("VerifyOutcome with OnUnknownKey = %T (%+v), want AuthBootstrapped", outcome, outcome)
 	}
-	if !got.Bootstrapped || dst.GetMessageId() != "bootstrapped-id" || calls.Load() != 1 {
-		t.Fatalf("unexpected result: peer=%+v message_id=%q calls=%d", got, dst.GetMessageId(), calls.Load())
+	if boot.Peer.KeyID != id.keyID || dst.GetMessageId() != "bootstrapped-id" || calls.Load() != 1 {
+		t.Fatalf("unexpected result: outcome=%+v message_id=%q calls=%d", boot, dst.GetMessageId(), calls.Load())
 	}
 
-	// Even if OnUnknownKey leaves Bootstrapped false, Verify must force it true.
+	// Verify() wrapper still succeeds for bootstrapped peers.
 	var dstUnset wicketv1.DeliverMessageRequest
 	gotUnset, unsetErr := auth.Verify(
 		t.Context(),
@@ -653,9 +654,9 @@ func TestAuthenticatorOnUnknownKeyBootstrappedSkipsDuplicateVerify(t *testing.T)
 		&dstUnset,
 	)
 	if unsetErr != nil {
-		t.Fatalf("Verify with Bootstrapped=false from OnUnknownKey failed: %v", unsetErr)
+		t.Fatalf("Verify with OnUnknownKey failed: %v", unsetErr)
 	}
-	if !gotUnset.Bootstrapped || dstUnset.GetMessageId() != "forced-bootstrap" {
+	if gotUnset.KeyID != id.keyID || dstUnset.GetMessageId() != "forced-bootstrap" {
 		t.Fatalf("unexpected result: peer=%+v message_id=%q", gotUnset, dstUnset.GetMessageId())
 	}
 }

@@ -1,5 +1,27 @@
 import { defaultRng, KEY_BYTES, NONCE_BYTES, toBufferSource } from "./bytes";
 
+export type KeyCacheStoreName =
+  "keys" | "peer-pins" | "ratchet-versions" | "pending-distributions";
+
+export type KeyCacheOperation = "read" | "write" | "delete" | "clear";
+
+export class KeyCachePersistenceError extends Error {
+  readonly store: KeyCacheStoreName;
+  readonly operation: KeyCacheOperation;
+
+  constructor(
+    store: KeyCacheStoreName,
+    operation: KeyCacheOperation,
+    message: string,
+    cause?: unknown,
+  ) {
+    super(message, { cause });
+    this.name = "KeyCachePersistenceError";
+    this.store = store;
+    this.operation = operation;
+  }
+}
+
 export interface LocalPeerPinRecord {
   version: string;
   ownerIdentityId: string;
@@ -73,6 +95,69 @@ function openKeyDb(): Promise<IDBDatabase> {
   });
 }
 
+const UNSIGNED_DECIMAL_RE = /^\d+$/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsePeerPinRecord(raw: unknown, peerId: string): LocalPeerPinRecord {
+  if (!isPlainRecord(raw)) {
+    throw new Error(`Corrupted peer pin record for peer ${peerId}`);
+  }
+  const {
+    version,
+    ownerIdentityId,
+    identityX25519Pub,
+    identityMlkem768Pub,
+    identityEd25519Pub,
+    serverKeys: rawServerKeys,
+  } = raw;
+  if (
+    typeof ownerIdentityId !== "string" ||
+    ownerIdentityId.length === 0 ||
+    typeof version !== "string" ||
+    !UNSIGNED_DECIMAL_RE.test(version) ||
+    typeof identityX25519Pub !== "string" ||
+    typeof identityMlkem768Pub !== "string" ||
+    typeof identityEd25519Pub !== "string" ||
+    !isPlainRecord(rawServerKeys)
+  ) {
+    throw new Error(`Corrupted peer pin record for peer ${peerId}`);
+  }
+  const serverKeys: Record<string, { suiteId: string; publicKey: string }> = {};
+  for (const [keyId, entry] of Object.entries(rawServerKeys)) {
+    if (
+      !isPlainRecord(entry) ||
+      typeof entry.suiteId !== "string" ||
+      typeof entry.publicKey !== "string"
+    ) {
+      throw new Error(
+        `Corrupted peer pin serverKeys entry "${keyId}" for peer ${peerId}`,
+      );
+    }
+    serverKeys[keyId] = {
+      suiteId: entry.suiteId,
+      publicKey: entry.publicKey,
+    };
+  }
+  return {
+    version,
+    ownerIdentityId,
+    identityX25519Pub,
+    identityMlkem768Pub,
+    identityEd25519Pub,
+    serverKeys,
+  };
+}
+
+function parseRatchetVersionRecord(raw: unknown, sessionId: string): bigint {
+  if (typeof raw !== "string" || !UNSIGNED_DECIMAL_RE.test(raw)) {
+    throw new Error(`Corrupted ratchet version floor for session ${sessionId}`);
+  }
+  return BigInt(raw);
+}
+
 function clonePeerPinRecord(record: LocalPeerPinRecord): LocalPeerPinRecord {
   const serverKeys: Record<string, { suiteId: string; publicKey: string }> = {};
   for (const [keyId, entry] of Object.entries(record.serverKeys)) {
@@ -97,12 +182,15 @@ function readPeerPinRecord(
     const store = tx.objectStore(PEER_PINS_STORE_NAME);
     const req = store.get(peerId);
     req.onsuccess = () => {
-      const value = req.result as LocalPeerPinRecord | undefined;
-      if (!value?.ownerIdentityId || !value.version) {
-        resolve(null);
-        return;
+      try {
+        if (req.result === undefined) {
+          resolve(null);
+          return;
+        }
+        resolve(parsePeerPinRecord(req.result, peerId));
+      } catch (err) {
+        reject(err);
       }
-      resolve(clonePeerPinRecord(value));
     };
     req.onerror = () =>
       reject(req.error ?? new Error("Failed to read peer pin mirror"));
@@ -144,15 +232,14 @@ function readRatchetVersionRecord(
     const store = tx.objectStore(RATCHET_VERSIONS_STORE_NAME);
     const req = store.get(sessionId);
     req.onsuccess = () => {
-      const value = req.result as string | undefined;
-      if (!value) {
-        resolve(null);
-        return;
-      }
       try {
-        resolve(BigInt(value));
-      } catch {
-        resolve(null);
+        if (req.result === undefined) {
+          resolve(null);
+          return;
+        }
+        resolve(parseRatchetVersionRecord(req.result, sessionId));
+      } catch (err) {
+        reject(err);
       }
     };
     req.onerror = () =>
@@ -168,10 +255,28 @@ function writeRatchetVersionRecord(
   return new Promise((resolve, reject) => {
     const tx = db.transaction(RATCHET_VERSIONS_STORE_NAME, "readwrite");
     const store = tx.objectStore(RATCHET_VERSIONS_STORE_NAME);
-    const req = store.put(version.toString(), sessionId);
-    req.onsuccess = () => resolve();
-    req.onerror = () =>
-      reject(req.error ?? new Error("Failed to write ratchet version floor"));
+    const getReq = store.get(sessionId);
+    getReq.onsuccess = () => {
+      try {
+        if (getReq.result !== undefined) {
+          const existing = parseRatchetVersionRecord(getReq.result, sessionId);
+          if (version < existing) {
+            resolve();
+            return;
+          }
+        }
+        const putReq = store.put(version.toString(), sessionId);
+        putReq.onsuccess = () => resolve();
+        putReq.onerror = () =>
+          reject(
+            putReq.error ?? new Error("Failed to write ratchet version floor"),
+          );
+      } catch (err) {
+        reject(err);
+      }
+    };
+    getReq.onerror = () =>
+      reject(getReq.error ?? new Error("Failed to read ratchet version floor"));
   });
 }
 
@@ -429,9 +534,13 @@ export function createIndexedDbKeyCache(): KeyCache {
       try {
         db = await openKeyDb();
         return await readPeerPinRecord(db, peerId);
-      } catch {
-        const hit = memoryPins.get(peerId);
-        return hit ? clonePeerPinRecord(hit) : null;
+      } catch (err) {
+        throw new KeyCachePersistenceError(
+          "peer-pins",
+          "read",
+          `Failed to load TOFU pin for peer ${peerId} from IndexedDB.`,
+          err,
+        );
       } finally {
         db?.close();
       }
@@ -441,32 +550,43 @@ export function createIndexedDbKeyCache(): KeyCache {
       peerId: string,
       record: LocalPeerPinRecord,
     ): Promise<void> {
-      memoryPins.set(peerId, clonePeerPinRecord(record));
       if (!isIndexedDbAvailable()) {
+        memoryPins.set(peerId, clonePeerPinRecord(record));
         return;
       }
       let db: IDBDatabase | null = null;
       try {
         db = await openKeyDb();
         await writePeerPinRecord(db, peerId, record);
-      } catch {
-        // Fall back to the in-memory mirror if IndexedDB write fails.
+      } catch (err) {
+        throw new KeyCachePersistenceError(
+          "peer-pins",
+          "write",
+          `Failed to persist TOFU pin for peer ${peerId} to IndexedDB.`,
+          err,
+        );
       } finally {
         db?.close();
       }
     },
 
     async clearPeerPins(): Promise<void> {
-      memoryPins.clear();
       if (!isIndexedDbAvailable()) {
+        memoryPins.clear();
         return;
       }
       let db: IDBDatabase | null = null;
       try {
         db = await openKeyDb();
         await clearPeerPinRecords(db);
-      } catch {
-        // Ignore clear failures when storage is unavailable or already empty.
+        memoryPins.clear();
+      } catch (err) {
+        throw new KeyCachePersistenceError(
+          "peer-pins",
+          "clear",
+          "Failed to clear TOFU pins in IndexedDB.",
+          err,
+        );
       } finally {
         db?.close();
       }
@@ -480,8 +600,13 @@ export function createIndexedDbKeyCache(): KeyCache {
       try {
         db = await openKeyDb();
         return await readRatchetVersionRecord(db, sessionId);
-      } catch {
-        return memoryVersions.get(sessionId) ?? null;
+      } catch (err) {
+        throw new KeyCachePersistenceError(
+          "ratchet-versions",
+          "read",
+          `Failed to load ratchet version floor for ${sessionId} from IndexedDB.`,
+          err,
+        );
       } finally {
         db?.close();
       }
@@ -491,36 +616,47 @@ export function createIndexedDbKeyCache(): KeyCache {
       sessionId: string,
       version: bigint,
     ): Promise<void> {
-      const prev = memoryVersions.get(sessionId);
-      if (prev !== undefined && version < prev) {
-        return;
-      }
-      memoryVersions.set(sessionId, version);
       if (!isIndexedDbAvailable()) {
+        const prev = memoryVersions.get(sessionId);
+        if (prev !== undefined && version < prev) {
+          return;
+        }
+        memoryVersions.set(sessionId, version);
         return;
       }
       let db: IDBDatabase | null = null;
       try {
         db = await openKeyDb();
         await writeRatchetVersionRecord(db, sessionId, version);
-      } catch {
-        // Fall back to the in-memory mirror if IndexedDB write fails.
+      } catch (err) {
+        throw new KeyCachePersistenceError(
+          "ratchet-versions",
+          "write",
+          `Failed to persist ratchet version floor for ${sessionId} to IndexedDB.`,
+          err,
+        );
       } finally {
         db?.close();
       }
     },
 
     async clearRatchetVersions(): Promise<void> {
-      memoryVersions.clear();
       if (!isIndexedDbAvailable()) {
+        memoryVersions.clear();
         return;
       }
       let db: IDBDatabase | null = null;
       try {
         db = await openKeyDb();
         await clearRatchetVersionRecords(db);
-      } catch {
-        // Ignore clear failures when storage is unavailable or already empty.
+        memoryVersions.clear();
+      } catch (err) {
+        throw new KeyCachePersistenceError(
+          "ratchet-versions",
+          "clear",
+          "Failed to clear ratchet version floors in IndexedDB.",
+          err,
+        );
       } finally {
         db?.close();
       }

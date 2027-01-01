@@ -8,6 +8,14 @@ import (
 	"database/sql"
 )
 
+type ActivePeerKey struct {
+	PeerID    int64
+	SuiteID   string
+	KeyID     string
+	PublicKey []byte
+	CreatedAt int64
+}
+
 type AuthToken struct {
 	ID        int64
 	Kind      string

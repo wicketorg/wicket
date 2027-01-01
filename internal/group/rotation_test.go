@@ -2,6 +2,7 @@ package group_test
 
 import (
 	"bytes"
+	"database/sql"
 	"testing"
 	"time"
 	"uuid"
@@ -155,12 +156,22 @@ func TestFoldAndMaterializeAfterLocalRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = alice.store.Writer().UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
-		PeerID:    bobPeerOnAlice.ID,
-		SuiteID:   bobNewKey.SuiteID,
-		KeyID:     rotRes.NewKeyID,
-		PublicKey: bobNewKey.PublicKey,
-		CreatedAt: time.Now().UnixMilli(),
+	pinNowMs := time.Now().UnixMilli()
+	if err = alice.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if retErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: pinNowMs + peercrypto.KeyRotationGracePeriod.Milliseconds(), Valid: true},
+			KeyID:      rotRes.OldKeyID,
+		}); retErr != nil {
+			return retErr
+		}
+		_, upErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    bobPeerOnAlice.ID,
+			SuiteID:   bobNewKey.SuiteID,
+			KeyID:     rotRes.NewKeyID,
+			PublicKey: bobNewKey.PublicKey,
+			CreatedAt: pinNowMs,
+		})
+		return upErr
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,12 +248,21 @@ func TestGroupInviteAcrossInviterKeyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = bob.store.Writer().UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
-		PeerID:    alicePeerOnBob.ID,
-		SuiteID:   aliceK2.SuiteID,
-		KeyID:     rotRes.NewKeyID,
-		PublicKey: aliceK2.PublicKey,
-		CreatedAt: nowMs,
+	if err = bob.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if retErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: nowMs + peercrypto.KeyRotationGracePeriod.Milliseconds(), Valid: true},
+			KeyID:      rotRes.OldKeyID,
+		}); retErr != nil {
+			return retErr
+		}
+		_, upErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    alicePeerOnBob.ID,
+			SuiteID:   aliceK2.SuiteID,
+			KeyID:     rotRes.NewKeyID,
+			PublicKey: aliceK2.PublicKey,
+			CreatedAt: nowMs,
+		})
+		return upErr
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -393,12 +413,22 @@ func TestDeliverGroupEventRejectsBackdatedEventAcrossKeyRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = bob.store.Writer().UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
-		PeerID:    alicePeerOnBob.ID,
-		SuiteID:   aliceK2.SuiteID,
-		KeyID:     rotRes.NewKeyID,
-		PublicKey: aliceK2.PublicKey,
-		CreatedAt: time.Now().UnixMilli(),
+	pinNowMs := time.Now().UnixMilli()
+	if err = bob.store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if retErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: pinNowMs + peercrypto.KeyRotationGracePeriod.Milliseconds(), Valid: true},
+			KeyID:      rotRes.OldKeyID,
+		}); retErr != nil {
+			return retErr
+		}
+		_, upErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
+			PeerID:    alicePeerOnBob.ID,
+			SuiteID:   aliceK2.SuiteID,
+			KeyID:     rotRes.NewKeyID,
+			PublicKey: aliceK2.PublicKey,
+			CreatedAt: pinNowMs,
+		})
+		return upErr
 	}); err != nil {
 		t.Fatal(err)
 	}

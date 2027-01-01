@@ -23,21 +23,24 @@ ORDER BY created_at DESC, id DESC;
 
 -- name: ConsumeInvite :execrows
 UPDATE invites
-SET consumed_at = ?, consumed_by_peer_id = ?
-WHERE id = ?
+SET consumed_at = MAX(created_at, CAST(sqlc.arg(consumed_at) AS INTEGER)),
+    consumed_by_peer_id = sqlc.arg(consumed_by_peer_id)
+WHERE id = sqlc.arg(id)
   AND consumed_at IS NULL
   AND revoked_at IS NULL
-  AND expires_at > ?;
+  AND expires_at > sqlc.arg(expires_at);
 
 -- name: RevokeInviteByPublicID :execrows
 UPDATE invites
-SET revoked_at = ?
-WHERE public_id = ?
+SET revoked_at = MAX(created_at, CAST(sqlc.arg(revoked_at) AS INTEGER))
+WHERE public_id = sqlc.arg(public_id)
   AND consumed_at IS NULL
-  AND revoked_at IS NULL;
+  AND revoked_at IS NULL
+  AND expires_at > sqlc.arg(expires_at);
 
 -- name: RevokePendingInvites :execrows
 UPDATE invites
-SET revoked_at = ?
+SET revoked_at = MAX(created_at, CAST(sqlc.arg(revoked_at) AS INTEGER))
 WHERE consumed_at IS NULL
-  AND revoked_at IS NULL;
+  AND revoked_at IS NULL
+  AND expires_at > sqlc.arg(expires_at);

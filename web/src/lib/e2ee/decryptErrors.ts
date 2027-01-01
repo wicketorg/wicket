@@ -1,4 +1,5 @@
 import { ConnectError } from "@connectrpc/connect";
+import { KeyCachePersistenceError } from "./storage";
 
 export const PERMANENT_DECRYPT_ERROR_MESSAGES = [
   "Unexpected sender key distribution content type",
@@ -41,7 +42,11 @@ export const PERMANENT_DECRYPT_ERROR_MESSAGES = [
  * whether to ack & discard a distribution vs. leave it queued for retry).
  */
 export function isPermanentDecryptError(err: unknown): boolean {
-  if (err instanceof ConnectError || err instanceof TypeError) {
+  if (
+    err instanceof ConnectError ||
+    err instanceof TypeError ||
+    err instanceof KeyCachePersistenceError
+  ) {
     return false;
   }
   if (

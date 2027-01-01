@@ -13,6 +13,8 @@ import {
   UNDECRYPTABLE_TEXT,
 } from "./manager";
 
+const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
+
 function sameStringMap(
   a: ReadonlyMap<string, string>,
   b: ReadonlyMap<string, string>,
@@ -28,19 +30,39 @@ function sameStringMap(
   return true;
 }
 
-function updateMapIfChanged(
-  setter: React.Dispatch<React.SetStateAction<Map<string, string>>>,
-  next: Map<string, string>,
+function setMapIfChanged(
+  setter: React.Dispatch<React.SetStateAction<ReadonlyMap<string, string>>>,
+  next: ReadonlyMap<string, string>,
 ): void {
   setter((prev) => (sameStringMap(prev, next) ? prev : next));
+}
+
+function mergeMapIfChanged(
+  setter: React.Dispatch<React.SetStateAction<ReadonlyMap<string, string>>>,
+  updates: ReadonlyMap<string, string>,
+): void {
+  setter((prev) => {
+    let changed = false;
+    const merged = new Map(prev);
+    for (const [k, v] of updates) {
+      if (merged.get(k) !== v) {
+        merged.set(k, v);
+        changed = true;
+      }
+    }
+    return changed ? merged : prev;
+  });
 }
 
 export function useDecryptedMessages(
   messages: readonly Message[],
   chunkSize = HISTORY_DECRYPT_CHUNK_SIZE,
 ): ReadonlyMap<string, string> {
-  const { manager, status, version } = useE2EE();
-  const [texts, setTexts] = useState<Map<string, string>>(() => new Map());
+  const { manager, status, scopeVersions } = useE2EE();
+  const scopeVersion = scopeVersions.messages;
+  const [values, setValues] = useState<ReadonlyMap<string, string>>(
+    () => EMPTY_STRING_MAP,
+  );
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
@@ -54,8 +76,8 @@ export function useDecryptedMessages(
   useEffect(() => {
     let cancelled = false;
     const currentMessages = messagesRef.current;
-    if (!sig || currentMessages.length === 0 || version < 0) {
-      updateMapIfChanged(setTexts, new Map());
+    if (!sig || currentMessages.length === 0 || scopeVersion < 0) {
+      setMapIfChanged(setValues, EMPTY_STRING_MAP);
       return;
     }
 
@@ -74,9 +96,9 @@ export function useDecryptedMessages(
         pending.push(msg);
       }
     }
-    updateMapIfChanged(setTexts, initial);
 
-    if (pending.length === 0 || status !== "unlocked") {
+    setMapIfChanged(setValues, initial);
+    if (status !== "unlocked" || pending.length === 0) {
       return;
     }
 
@@ -85,33 +107,32 @@ export function useDecryptedMessages(
         if (cancelled) {
           return;
         }
-        setTexts((prev) => {
-          let changed = false;
-          const next = new Map(prev);
-          for (const [id, text] of partial) {
-            if (next.get(id) !== text) {
-              next.set(id, text);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
+        mergeMapIfChanged(setValues, partial);
+      })
+      .then((finalResults) => {
+        if (cancelled) {
+          return;
+        }
+        mergeMapIfChanged(setValues, finalResults);
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [manager, sig, status, version, chunkSize]);
+  }, [manager, sig, status, scopeVersion, chunkSize]);
 
-  return texts;
+  return values;
 }
 
 export function useDecryptedGroupNames(
   conversations: readonly Conversation[],
 ): ReadonlyMap<string, string> {
-  const { manager, status, version } = useE2EE();
-  const [names, setNames] = useState<Map<string, string>>(() => new Map());
+  const { manager, status, scopeVersions } = useE2EE();
+  const scopeVersion = scopeVersions.groupNames;
+  const [values, setValues] = useState<ReadonlyMap<string, string>>(
+    () => EMPTY_STRING_MAP,
+  );
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
 
@@ -123,8 +144,8 @@ export function useDecryptedGroupNames(
   useEffect(() => {
     let cancelled = false;
     const groups = conversationsRef.current.filter((c) => c.kind === "group");
-    if (!sig || groups.length === 0 || version < 0) {
-      updateMapIfChanged(setNames, new Map());
+    if (!sig || groups.length === 0 || scopeVersion < 0) {
+      setMapIfChanged(setValues, EMPTY_STRING_MAP);
       return;
     }
 
@@ -138,15 +159,18 @@ export function useDecryptedGroupNames(
         pending.push(g);
       }
     }
-    updateMapIfChanged(setNames, seeded);
 
-    if (pending.length === 0 || status !== "unlocked") {
+    setMapIfChanged(setValues, seeded);
+    if (status !== "unlocked" || pending.length === 0) {
       return;
     }
 
     void (async () => {
       const next = new Map(seeded);
       for (const g of pending) {
+        if (cancelled) {
+          return;
+        }
         try {
           const decrypted = await manager.decryptGroupNameBlob(
             g.id,
@@ -160,24 +184,27 @@ export function useDecryptedGroupNames(
         }
       }
       if (!cancelled) {
-        updateMapIfChanged(setNames, next);
+        setMapIfChanged(setValues, next);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [manager, sig, status, version]);
+  }, [manager, sig, status, scopeVersion]);
 
-  return names;
+  return values;
 }
 
 export function useDecryptedInviteNames(
   invites: readonly GroupInvite[],
   contacts: readonly Contact[],
 ): ReadonlyMap<string, string> {
-  const { manager, status, version } = useE2EE();
-  const [names, setNames] = useState<Map<string, string>>(() => new Map());
+  const { manager, status, scopeVersions } = useE2EE();
+  const scopeVersion = scopeVersions.groupNames;
+  const [values, setValues] = useState<ReadonlyMap<string, string>>(
+    () => EMPTY_STRING_MAP,
+  );
   const invitesRef = useRef(invites);
   const contactsRef = useRef(contacts);
   invitesRef.current = invites;
@@ -194,8 +221,8 @@ export function useDecryptedInviteNames(
   useEffect(() => {
     let cancelled = false;
     const currentInvites = invitesRef.current;
-    if (!sig || currentInvites.length === 0 || version < 0) {
-      updateMapIfChanged(setNames, new Map());
+    if (!sig || currentInvites.length === 0 || scopeVersion < 0) {
+      setMapIfChanged(setValues, EMPTY_STRING_MAP);
       return;
     }
     const currentContacts = contactsSig ? contactsRef.current : [];
@@ -210,15 +237,18 @@ export function useDecryptedInviteNames(
         pending.push(inv);
       }
     }
-    updateMapIfChanged(setNames, seeded);
 
-    if (pending.length === 0 || status !== "unlocked") {
+    setMapIfChanged(setValues, seeded);
+    if (status !== "unlocked" || pending.length === 0) {
       return;
     }
 
     void (async () => {
       const next = new Map(seeded);
       for (const inv of pending) {
+        if (cancelled) {
+          return;
+        }
         try {
           const decrypted = await manager.decryptGroupInviteMetadata(
             inv,
@@ -232,16 +262,16 @@ export function useDecryptedInviteNames(
         }
       }
       if (!cancelled) {
-        updateMapIfChanged(setNames, next);
+        setMapIfChanged(setValues, next);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [manager, sig, contactsSig, status, version]);
+  }, [manager, sig, contactsSig, status, scopeVersion]);
 
-  return names;
+  return values;
 }
 
 export function useDecryptedContactNames(
@@ -251,8 +281,11 @@ export function useDecryptedContactNames(
     encryptedNickname: Uint8Array;
   }[],
 ): ReadonlyMap<string, string> {
-  const { manager, status, version } = useE2EE();
-  const [names, setNames] = useState<Map<string, string>>(() => new Map());
+  const { manager, status, scopeVersions } = useE2EE();
+  const scopeVersion = scopeVersions.contactNicknames;
+  const [values, setValues] = useState<ReadonlyMap<string, string>>(
+    () => EMPTY_STRING_MAP,
+  );
   const contactsRef = useRef(contacts);
   contactsRef.current = contacts;
 
@@ -263,8 +296,8 @@ export function useDecryptedContactNames(
   useEffect(() => {
     let cancelled = false;
     const currentContacts = contactsRef.current;
-    if (!sig || currentContacts.length === 0 || version < 0) {
-      updateMapIfChanged(setNames, new Map());
+    if (!sig || currentContacts.length === 0 || scopeVersion < 0) {
+      setMapIfChanged(setValues, EMPTY_STRING_MAP);
       return;
     }
 
@@ -283,15 +316,18 @@ export function useDecryptedContactNames(
         seeded.set(c.id, c.displayName);
       }
     }
-    updateMapIfChanged(setNames, seeded);
 
-    if (pending.length === 0 || status !== "unlocked") {
+    setMapIfChanged(setValues, seeded);
+    if (status !== "unlocked" || pending.length === 0) {
       return;
     }
 
     void (async () => {
       const next = new Map(seeded);
       for (const c of pending) {
+        if (cancelled) {
+          return;
+        }
         try {
           const label = await manager.decryptNickname(c);
           next.set(c.id, label);
@@ -300,24 +336,27 @@ export function useDecryptedContactNames(
         }
       }
       if (!cancelled) {
-        updateMapIfChanged(setNames, next);
+        setMapIfChanged(setValues, next);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [manager, sig, status, version]);
+  }, [manager, sig, status, scopeVersion]);
 
-  return names;
+  return values;
 }
 
 export function useDecryptedSystemEventNames(
   groupId: string,
   messages: readonly Message[],
 ): ReadonlyMap<string, string> {
-  const { manager, status, version } = useE2EE();
-  const [names, setNames] = useState<Map<string, string>>(() => new Map());
+  const { manager, status, scopeVersions } = useE2EE();
+  const scopeVersion = scopeVersions.groupNames;
+  const [values, setValues] = useState<ReadonlyMap<string, string>>(
+    () => EMPTY_STRING_MAP,
+  );
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
 
@@ -337,19 +376,21 @@ export function useDecryptedSystemEventNames(
         m.systemEvent?.type === "GROUP_RENAMED" &&
         m.systemEvent.encryptedNewName.byteLength > 0,
     );
-    if (
-      !sig ||
-      renameMsgs.length === 0 ||
-      status !== "unlocked" ||
-      version < 0
-    ) {
-      updateMapIfChanged(setNames, new Map());
+    if (!sig || renameMsgs.length === 0 || scopeVersion < 0) {
+      setMapIfChanged(setValues, EMPTY_STRING_MAP);
+      return;
+    }
+    if (status !== "unlocked") {
+      setMapIfChanged(setValues, EMPTY_STRING_MAP);
       return;
     }
 
     void (async () => {
       const next = new Map<string, string>();
       for (const m of renameMsgs) {
+        if (cancelled) {
+          return;
+        }
         const blob = m.systemEvent?.encryptedNewName;
         if (!blob) {
           continue;
@@ -364,16 +405,16 @@ export function useDecryptedSystemEventNames(
         }
       }
       if (!cancelled) {
-        updateMapIfChanged(setNames, next);
+        setMapIfChanged(setValues, next);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [groupId, manager, sig, status, version]);
+  }, [groupId, manager, sig, status, scopeVersion]);
 
-  return names;
+  return values;
 }
 
 export function getDisplayTextOrFallback(

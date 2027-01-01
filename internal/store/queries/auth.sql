@@ -62,7 +62,8 @@ WHERE id != ?;
 
 -- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions
-WHERE expires_at <= ?;
+WHERE expires_at <= sqlc.arg(now_ms)
+   OR last_seen_at < sqlc.arg(idle_cutoff_ms);
 
 -- name: InsertAuthToken :one
 INSERT INTO auth_tokens (kind, token_hash, created_at, expires_at, used_at)
@@ -85,7 +86,7 @@ SELECT EXISTS(
 
 -- name: ConsumeAuthToken :execrows
 UPDATE auth_tokens
-SET used_at = CAST(sqlc.arg(now_ms) AS INTEGER)
+SET used_at = MAX(created_at, CAST(sqlc.arg(now_ms) AS INTEGER))
 WHERE id = sqlc.arg(id)
   AND used_at IS NULL
   AND (expires_at IS NULL OR expires_at > CAST(sqlc.arg(now_ms) AS INTEGER));

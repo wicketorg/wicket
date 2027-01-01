@@ -613,6 +613,61 @@ func (q *Queries) IsGroupInviteConsumed(ctx context.Context, arg IsGroupInviteCo
 	return consumed, err
 }
 
+const listExpiredPendingGroupInvites = `-- name: ListExpiredPendingGroupInvites :many
+SELECT id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
+FROM group_invites
+WHERE status = 'pending' AND expires_at <= ?
+ORDER BY created_at ASC, id ASC
+`
+
+func (q *Queries) ListExpiredPendingGroupInvites(ctx context.Context, expiresAt int64) ([]GroupInvite, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredPendingGroupInvites, expiresAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GroupInvite{}
+	for rows.Next() {
+		var i GroupInvite
+		if err := rows.Scan(
+			&i.ID,
+			&i.InviteID,
+			&i.GroupID,
+			&i.Direction,
+			&i.InviterBaseUrlCiphertext,
+			&i.InviterBaseUrlNonce,
+			&i.InviterDisplayNameCiphertext,
+			&i.InviterDisplayNameNonce,
+			&i.InviterKeyID,
+			&i.InviteeBaseUrlCiphertext,
+			&i.InviteeBaseUrlNonce,
+			&i.InviteeDisplayNameCiphertext,
+			&i.InviteeDisplayNameNonce,
+			&i.InviteeKeyID,
+			&i.ProofCiphertext,
+			&i.ProofNonce,
+			&i.SnapshotCiphertext,
+			&i.SnapshotNonce,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.EncryptedName,
+			&i.EncryptedMetadataKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGroupEventIDsByGroupID = `-- name: ListGroupEventIDsByGroupID :many
 SELECT event_id
 FROM group_events
@@ -760,29 +815,12 @@ SELECT
     p.is_contact,
     p.is_blocked,
     p.consecutive_failures,
-    CAST(COALESCE((
-        SELECT pk.key_id
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), '') AS TEXT) AS key_id,
-    CAST(COALESCE((
-        SELECT pk.public_key
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), x'') AS BLOB) AS public_key,
-    CAST(COALESCE((
-        SELECT pk.suite_id
-        FROM peer_keys pk
-        WHERE pk.peer_id = p.id
-        ORDER BY (pk.valid_until IS NULL) DESC, pk.id DESC
-        LIMIT 1
-    ), '') AS TEXT) AS suite_id
+    CAST(COALESCE(pk.key_id, '') AS TEXT) AS key_id,
+    CAST(COALESCE(pk.public_key, x'') AS BLOB) AS public_key,
+    CAST(COALESCE(pk.suite_id, '') AS TEXT) AS suite_id
 FROM conversation_members cm
 JOIN peers p ON p.id = cm.peer_id
+LEFT JOIN active_peer_keys pk ON pk.peer_id = p.id
 WHERE cm.conversation_id = ?
 ORDER BY cm.created_at ASC, cm.id ASC
 `
@@ -1186,6 +1224,7 @@ const updateGroupInviteStatus = `-- name: UpdateGroupInviteStatus :one
 UPDATE group_invites
 SET status = ?, updated_at = ?
 WHERE invite_id = ?
+  AND status = 'pending'
 RETURNING id, invite_id, group_id, direction, inviter_base_url_ciphertext, inviter_base_url_nonce, inviter_display_name_ciphertext, inviter_display_name_nonce, inviter_key_id, invitee_base_url_ciphertext, invitee_base_url_nonce, invitee_display_name_ciphertext, invitee_display_name_nonce, invitee_key_id, proof_ciphertext, proof_nonce, snapshot_ciphertext, snapshot_nonce, status, expires_at, created_at, updated_at, encrypted_name, encrypted_metadata_key
 `
 

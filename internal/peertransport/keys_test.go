@@ -62,6 +62,12 @@ func TestResolveActivePeerKey(t *testing.T) {
 		}); firstErr != nil {
 			return firstErr
 		}
+		if retireErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: nowMs + peercrypto.KeyRotationGracePeriod.Milliseconds(), Valid: true},
+			KeyID:      first.keyID,
+		}); retireErr != nil {
+			return retireErr
+		}
 		_, secondErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
 			PeerID:    peerRow.ID,
 			SuiteID:   second.suiteID,
@@ -80,5 +86,16 @@ func TestResolveActivePeerKey(t *testing.T) {
 	}
 	if got.KeyID != second.keyID {
 		t.Fatalf("ResolveActivePeerKey KeyID = %q, want latest %q", got.KeyID, second.keyID)
+	}
+
+	// Retiring the active key leaves no active key; ResolveActivePeerKey must not fall back to retired/expired keys.
+	if err = st.Writer().SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+		ValidUntil: sql.NullInt64{Int64: nowMs - 1, Valid: true},
+		KeyID:      second.keyID,
+	}); err != nil {
+		t.Fatalf("retire second key: %v", err)
+	}
+	if _, err = ResolveActivePeerKey(t.Context(), st.Reader(), peerRow.ID); !errors.Is(err, ErrNoActivePeerKey) || !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ResolveActivePeerKey with only retired/expired keys = %v, want ErrNoActivePeerKey (wrapping sql.ErrNoRows)", err)
 	}
 }

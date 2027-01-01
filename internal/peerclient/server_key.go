@@ -54,14 +54,44 @@ type VerifiedServerKey struct {
 	OwnerE2EEBinding *wicketv1.OwnerE2EEBinding
 }
 
-type negativeCacheEntry struct {
+// ServerKeyCacheKind classifies the state of a URL entry in the server-key cache.
+type ServerKeyCacheKind uint8
+
+const (
+	ServerKeyCachePositive ServerKeyCacheKind = iota + 1
+	ServerKeyCacheNegative
+	ServerKeyCacheMismatch
+)
+
+// ServerKeyCacheEntry is the typed cache snapshot for a normalized peer URL.
+type ServerKeyCacheEntry struct {
+	Kind      ServerKeyCacheKind
+	Key       *VerifiedServerKey // non-nil only when Kind == ServerKeyCachePositive
+	Err       error              // non-nil when Kind == ServerKeyCacheNegative or ServerKeyCacheMismatch
+	ExpiresAt time.Time
+}
+
+type mismatchCacheEntry struct {
 	err       error
 	expiresAt time.Time
 }
 
-type positiveCacheEntry struct {
-	key       VerifiedServerKey
-	expiresAt time.Time
+type serverKeyCacheRecord struct {
+	kind       ServerKeyCacheKind // ServerKeyCachePositive | ServerKeyCacheNegative | ServerKeyCacheMismatch
+	key        *VerifiedServerKey
+	err        error
+	expiresAt  time.Time
+	mismatches map[string]mismatchCacheEntry
+}
+
+func (r serverKeyCacheRecord) effectiveExpiresAt() time.Time {
+	exp := r.expiresAt
+	for _, m := range r.mismatches {
+		if m.expiresAt.After(exp) {
+			exp = m.expiresAt
+		}
+	}
+	return exp
 }
 
 type serverKeyFetcher struct {
@@ -75,10 +105,8 @@ type serverKeyFetcher struct {
 	group    singleflight.Group
 	onDoChan func()
 
-	negMu         sync.Mutex
-	negCache      map[string]negativeCacheEntry
-	mismatchCache map[string]negativeCacheEntry
-	posCache      map[string]positiveCacheEntry
+	cacheMu sync.Mutex
+	cache   map[string]serverKeyCacheRecord
 }
 
 func newServerKeyFetcher(c *Client, cfg Config, timeout time.Duration) *serverKeyFetcher {
@@ -101,9 +129,7 @@ func newServerKeyFetcher(c *Client, cfg Config, timeout time.Duration) *serverKe
 		negativeCacheTTL: negTTL,
 		positiveCacheTTL: DefaultPositiveCacheTTL,
 		timeout:          timeout,
-		negCache:         make(map[string]negativeCacheEntry),
-		mismatchCache:    make(map[string]negativeCacheEntry),
-		posCache:         make(map[string]positiveCacheEntry),
+		cache:            make(map[string]serverKeyCacheRecord),
 	}
 }
 
@@ -112,25 +138,34 @@ func (c *Client) NegativeCacheTTL() time.Duration {
 	return c.serverKeys.negativeCacheTTL
 }
 
+// LookupServerKeyCache returns the unified server-key cache state for
+// (targetURL, expectedKeyID). Negative entries take precedence over any prior
+// positive/mismatch state (overwritten atomically by setNegative). When a
+// positive entry exists and expectedKeyID has an unexpired mismatch entry,
+// ServerKeyCacheMismatch is returned.
+func (c *Client) LookupServerKeyCache(targetURL, expectedKeyID string) (ServerKeyCacheEntry, bool) {
+	normURL, err := NormalizeBaseURL(targetURL)
+	if err != nil {
+		return ServerKeyCacheEntry{}, false
+	}
+	return c.serverKeys.lookup(normURL, expectedKeyID)
+}
+
 // CachedServerKey returns the most recently verified GetServerKey result for
 // targetURL if it has not expired.
 func (c *Client) CachedServerKey(targetURL string) (VerifiedServerKey, bool) {
-	normURL, err := NormalizeBaseURL(targetURL)
-	if err != nil {
+	entry, ok := c.LookupServerKeyCache(targetURL, "")
+	if !ok || entry.Kind != ServerKeyCachePositive || entry.Key == nil {
 		return VerifiedServerKey{}, false
 	}
-	return c.serverKeys.getPositive(normURL)
+	return *entry.Key, true
 }
 
 // HasCachedServerKeyFailure reports whether targetURL has an active negative
 // cache entry from a recent failed GetServerKey fetch.
 func (c *Client) HasCachedServerKeyFailure(targetURL string) bool {
-	normURL, err := NormalizeBaseURL(targetURL)
-	if err != nil {
-		return false
-	}
-	_, ok := c.serverKeys.getNegative(normURL)
-	return ok
+	entry, ok := c.LookupServerKeyCache(targetURL, "")
+	return ok && entry.Kind == ServerKeyCacheNegative
 }
 
 // HasCachedServerKeyMismatch reports whether (targetURL, expectedKeyID) has an
@@ -140,12 +175,8 @@ func (c *Client) HasCachedServerKeyMismatch(targetURL, expectedKeyID string) boo
 	if expectedKeyID == "" {
 		return false
 	}
-	normURL, err := NormalizeBaseURL(targetURL)
-	if err != nil {
-		return false
-	}
-	_, ok := c.serverKeys.getMismatch(normURL, expectedKeyID)
-	return ok
+	entry, ok := c.LookupServerKeyCache(targetURL, expectedKeyID)
+	return ok && entry.Kind == ServerKeyCacheMismatch
 }
 
 // FetchVerifiedServerKey dials targetURL with a fresh 32-byte random nonce,
@@ -168,12 +199,12 @@ func (c *Client) FetchVerifiedServerKey(ctx context.Context, targetURL, expected
 		return VerifiedServerKey{}, err
 	}
 
-	if cachedErr, ok := c.serverKeys.getNegative(normURL); ok {
-		return VerifiedServerKey{}, cachedErr
-	}
-	if expectedKeyID != "" {
-		if cachedErr, ok := c.serverKeys.getMismatch(normURL, expectedKeyID); ok {
-			return VerifiedServerKey{}, cachedErr
+	if entry, ok := c.serverKeys.lookup(normURL, expectedKeyID); ok {
+		switch entry.Kind {
+		case ServerKeyCacheNegative, ServerKeyCacheMismatch:
+			return VerifiedServerKey{}, entry.Err
+		case ServerKeyCachePositive:
+			// Positive cache is used for pre-dial filtering, not to skip GetServerKey dials.
 		}
 	}
 
@@ -307,96 +338,179 @@ func verifyServerKeyResponse(
 	}, nil
 }
 
-func (f *serverKeyFetcher) getNegative(normURL string) (error, bool) {
+func (f *serverKeyFetcher) lookup(normURL, expectedKeyID string) (ServerKeyCacheEntry, bool) {
 	now := f.now()
-	f.negMu.Lock()
-	defer f.negMu.Unlock()
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
 
-	entry, ok := f.negCache[normURL]
+	rec, ok := f.cache[normURL]
 	if !ok {
+		return ServerKeyCacheEntry{}, false
+	}
+
+	switch rec.kind {
+	case ServerKeyCacheNegative:
+		if !rec.expiresAt.After(now) {
+			delete(f.cache, normURL)
+			return ServerKeyCacheEntry{}, false
+		}
+		return ServerKeyCacheEntry{
+			Kind:      ServerKeyCacheNegative,
+			Err:       fmt.Errorf("%w: %w", ErrServerKeyCached, rec.err),
+			ExpiresAt: rec.expiresAt,
+		}, true
+
+	case ServerKeyCachePositive:
+		if expectedKeyID != "" && len(rec.mismatches) > 0 {
+			if m, hasMismatch := rec.mismatches[expectedKeyID]; hasMismatch {
+				if m.expiresAt.After(now) {
+					return ServerKeyCacheEntry{
+						Kind:      ServerKeyCacheMismatch,
+						Err:       fmt.Errorf("%w: %w", ErrServerKeyCached, m.err),
+						ExpiresAt: m.expiresAt,
+					}, true
+				}
+				delete(rec.mismatches, expectedKeyID)
+				f.cache[normURL] = rec
+			}
+		}
+		if !rec.expiresAt.After(now) {
+			pruneExpiredMismatches(rec.mismatches, now)
+			if len(rec.mismatches) == 0 {
+				delete(f.cache, normURL)
+			} else {
+				rec.kind = ServerKeyCacheMismatch
+				rec.key = nil
+				rec.expiresAt = maxMismatchExpiry(rec.mismatches)
+				f.cache[normURL] = rec
+			}
+			return ServerKeyCacheEntry{}, false
+		}
+		cloned := cloneVerifiedServerKey(*rec.key)
+		return ServerKeyCacheEntry{
+			Kind:      ServerKeyCachePositive,
+			Key:       &cloned,
+			ExpiresAt: rec.expiresAt,
+		}, true
+
+	case ServerKeyCacheMismatch:
+		if expectedKeyID != "" && len(rec.mismatches) > 0 {
+			if m, hasMismatch := rec.mismatches[expectedKeyID]; hasMismatch {
+				if m.expiresAt.After(now) {
+					return ServerKeyCacheEntry{
+						Kind:      ServerKeyCacheMismatch,
+						Err:       fmt.Errorf("%w: %w", ErrServerKeyCached, m.err),
+						ExpiresAt: m.expiresAt,
+					}, true
+				}
+				delete(rec.mismatches, expectedKeyID)
+			}
+		}
+		pruneExpiredMismatches(rec.mismatches, now)
+		if len(rec.mismatches) == 0 {
+			delete(f.cache, normURL)
+		} else {
+			rec.expiresAt = maxMismatchExpiry(rec.mismatches)
+			f.cache[normURL] = rec
+		}
+		return ServerKeyCacheEntry{}, false
+
+	default:
+		delete(f.cache, normURL)
+		return ServerKeyCacheEntry{}, false
+	}
+}
+
+func (f *serverKeyFetcher) getNegative(normURL string) (error, bool) {
+	entry, ok := f.lookup(normURL, "")
+	if !ok || entry.Kind != ServerKeyCacheNegative {
 		return nil, false
 	}
-	if !entry.expiresAt.After(now) {
-		delete(f.negCache, normURL)
-		return nil, false
-	}
-	return fmt.Errorf("%w: %w", ErrServerKeyCached, entry.err), true
+	return entry.Err, true
 }
 
 func (f *serverKeyFetcher) setNegative(normURL string, err error) {
 	now := f.now()
-	f.negMu.Lock()
-	defer f.negMu.Unlock()
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
 
-	evictExpiredAndBound(f.negCache, normURL, now, func(e negativeCacheEntry) time.Time { return e.expiresAt })
-	f.negCache[normURL] = negativeCacheEntry{
+	evictExpiredAndBound(f.cache, normURL, now, func(r serverKeyCacheRecord) time.Time { return r.effectiveExpiresAt() })
+	f.cache[normURL] = serverKeyCacheRecord{
+		kind:      ServerKeyCacheNegative,
 		err:       err,
 		expiresAt: now.Add(f.negativeCacheTTL),
 	}
-}
-
-func mismatchKey(normURL, expectedKeyID string) string {
-	return normURL + "\x00" + expectedKeyID
-}
-
-func (f *serverKeyFetcher) getMismatch(normURL, expectedKeyID string) (error, bool) {
-	now := f.now()
-	key := mismatchKey(normURL, expectedKeyID)
-	f.negMu.Lock()
-	defer f.negMu.Unlock()
-
-	entry, ok := f.mismatchCache[key]
-	if !ok {
-		return nil, false
-	}
-	if !entry.expiresAt.After(now) {
-		delete(f.mismatchCache, key)
-		return nil, false
-	}
-	return fmt.Errorf("%w: %w", ErrServerKeyCached, entry.err), true
 }
 
 func (f *serverKeyFetcher) setMismatch(normURL, expectedKeyID string, err error) {
 	now := f.now()
-	key := mismatchKey(normURL, expectedKeyID)
-	f.negMu.Lock()
-	defer f.negMu.Unlock()
+	exp := now.Add(f.negativeCacheTTL)
 
-	evictExpiredAndBound(f.mismatchCache, key, now, func(e negativeCacheEntry) time.Time { return e.expiresAt })
-	f.mismatchCache[key] = negativeCacheEntry{
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
+
+	evictExpiredAndBound(f.cache, normURL, now, func(r serverKeyCacheRecord) time.Time { return r.effectiveExpiresAt() })
+	rec, ok := f.cache[normURL]
+	if !ok || rec.kind == ServerKeyCacheNegative {
+		rec = serverKeyCacheRecord{
+			kind:      ServerKeyCacheMismatch,
+			expiresAt: exp,
+		}
+	}
+	if rec.mismatches == nil {
+		rec.mismatches = make(map[string]mismatchCacheEntry)
+	}
+	evictExpiredAndBound(rec.mismatches, expectedKeyID, now, func(e mismatchCacheEntry) time.Time { return e.expiresAt })
+	rec.mismatches[expectedKeyID] = mismatchCacheEntry{
 		err:       err,
-		expiresAt: now.Add(f.negativeCacheTTL),
+		expiresAt: exp,
 	}
-}
-
-func (f *serverKeyFetcher) getPositive(normURL string) (VerifiedServerKey, bool) {
-	now := f.now()
-	f.negMu.Lock()
-	defer f.negMu.Unlock()
-
-	entry, ok := f.posCache[normURL]
-	if !ok {
-		return VerifiedServerKey{}, false
+	if rec.kind == ServerKeyCacheMismatch && exp.After(rec.expiresAt) {
+		rec.expiresAt = exp
 	}
-	if !entry.expiresAt.After(now) {
-		delete(f.posCache, normURL)
-		return VerifiedServerKey{}, false
-	}
-	return cloneVerifiedServerKey(entry.key), true
+	f.cache[normURL] = rec
 }
 
 func (f *serverKeyFetcher) setPositive(normURL string, key VerifiedServerKey) {
 	now := f.now()
-	f.negMu.Lock()
-	defer f.negMu.Unlock()
+	cloned := cloneVerifiedServerKey(key)
 
-	delete(f.negCache, normURL)
-	delete(f.mismatchCache, mismatchKey(normURL, key.KeyID))
-	evictExpiredAndBound(f.posCache, normURL, now, func(e positiveCacheEntry) time.Time { return e.expiresAt })
-	f.posCache[normURL] = positiveCacheEntry{
-		key:       cloneVerifiedServerKey(key),
-		expiresAt: now.Add(f.positiveCacheTTL),
+	f.cacheMu.Lock()
+	defer f.cacheMu.Unlock()
+
+	evictExpiredAndBound(f.cache, normURL, now, func(r serverKeyCacheRecord) time.Time { return r.effectiveExpiresAt() })
+	var mismatches map[string]mismatchCacheEntry
+	if prev, ok := f.cache[normURL]; ok && prev.kind == ServerKeyCachePositive && prev.key != nil && prev.key.KeyID == cloned.KeyID {
+		pruneExpiredMismatches(prev.mismatches, now)
+		delete(prev.mismatches, cloned.KeyID)
+		if len(prev.mismatches) > 0 {
+			mismatches = prev.mismatches
+		}
 	}
+	f.cache[normURL] = serverKeyCacheRecord{
+		kind:       ServerKeyCachePositive,
+		key:        &cloned,
+		expiresAt:  now.Add(f.positiveCacheTTL),
+		mismatches: mismatches,
+	}
+}
+
+func pruneExpiredMismatches(m map[string]mismatchCacheEntry, now time.Time) {
+	for k, e := range m {
+		if !e.expiresAt.After(now) {
+			delete(m, k)
+		}
+	}
+}
+
+func maxMismatchExpiry(m map[string]mismatchCacheEntry) time.Time {
+	var latest time.Time
+	for _, e := range m {
+		if e.expiresAt.After(latest) {
+			latest = e.expiresAt
+		}
+	}
+	return latest
 }
 
 func evictExpiredAndBound[V any](m map[string]V, newKey string, now time.Time, expiresAt func(V) time.Time) {

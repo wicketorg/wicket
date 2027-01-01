@@ -6,23 +6,39 @@ func (c *Client) SetOnSingleflightJoin(fn func()) {
 	c.serverKeys.onDoChan = fn
 }
 
-// NegativeCacheLen returns the current number of entries in the negative cache.
+// NegativeCacheLen returns the current number of negative entries in the cache.
 func (c *Client) NegativeCacheLen() int {
-	c.serverKeys.negMu.Lock()
-	defer c.serverKeys.negMu.Unlock()
-	return len(c.serverKeys.negCache)
+	c.serverKeys.cacheMu.Lock()
+	defer c.serverKeys.cacheMu.Unlock()
+	count := 0
+	for _, rec := range c.serverKeys.cache {
+		if rec.kind == ServerKeyCacheNegative {
+			count++
+		}
+	}
+	return count
 }
 
-// PositiveCacheLen returns the current number of entries in the positive cache.
+// PositiveCacheLen returns the current number of positive entries in the cache.
 func (c *Client) PositiveCacheLen() int {
-	c.serverKeys.negMu.Lock()
-	defer c.serverKeys.negMu.Unlock()
-	return len(c.serverKeys.posCache)
+	c.serverKeys.cacheMu.Lock()
+	defer c.serverKeys.cacheMu.Unlock()
+	count := 0
+	for _, rec := range c.serverKeys.cache {
+		if rec.kind == ServerKeyCachePositive {
+			count++
+		}
+	}
+	return count
 }
 
-// MismatchCacheLen returns the current number of entries in the mismatch cache.
+// MismatchCacheLen returns the current number of mismatch entries in the cache.
 func (c *Client) MismatchCacheLen() int {
-	c.serverKeys.negMu.Lock()
-	defer c.serverKeys.negMu.Unlock()
-	return len(c.serverKeys.mismatchCache)
+	c.serverKeys.cacheMu.Lock()
+	defer c.serverKeys.cacheMu.Unlock()
+	count := 0
+	for _, rec := range c.serverKeys.cache {
+		count += len(rec.mismatches)
+	}
+	return count
 }

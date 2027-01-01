@@ -358,8 +358,9 @@ func (s *Service) RevokeInvite(
 	nowMs := s.now().UnixMilli()
 	err := s.store.WithTx(ctx, func(q *sqlcgen.Queries) error {
 		rows, revokeErr := q.RevokeInviteByPublicID(ctx, sqlcgen.RevokeInviteByPublicIDParams{
-			RevokedAt: sql.NullInt64{Int64: nowMs, Valid: true},
+			RevokedAt: nowMs,
 			PublicID:  id,
+			ExpiresAt: nowMs,
 		})
 		if revokeErr != nil {
 			return fmt.Errorf("revoke invite: %w", revokeErr)
@@ -375,13 +376,20 @@ func (s *Service) RevokeInvite(
 			}
 			return fmt.Errorf("lookup invite: %w", lookupErr)
 		}
-		if inv.ConsumedAt.Valid {
+		state := ClassifyInvite(inv, nowMs)
+		s.logger.Warn("invite revoke transition rejected", "invite_id", id, "state", state)
+		switch state {
+		case InviteConsumed:
 			return connect.NewError(connect.CodeFailedPrecondition, "invite has already been used")
-		}
-		if inv.RevokedAt.Valid {
+		case InviteRevoked:
 			return connect.NewError(connect.CodeFailedPrecondition, "invite has already been revoked")
+		case InviteExpired:
+			return connect.NewError(connect.CodeFailedPrecondition, "invite has expired")
+		case InvitePending:
+			return connect.NewError(connect.CodeNotFound, "invite not found")
+		default:
+			return connect.NewError(connect.CodeNotFound, "invite not found")
 		}
-		return connect.NewError(connect.CodeNotFound, "invite not found")
 	})
 	if err != nil {
 		if _, ok := errors.AsType[*connect.Error](err); ok {
@@ -419,6 +427,9 @@ func (s *Service) RedeemInvite(
 		return nil, connect.NewError(connect.CodeInvalidArgument, "you cannot redeem your own invite")
 	}
 
+	if err = checkPeerNotBlockedByKeyOrURL(ctx, s.store, s.store.Reader(), targetBaseURL, parsed.Fingerprint); err != nil {
+		return nil, toConnectError(err)
+	}
 	if err = checkPeerIdentity(ctx, s.store, s.store.Reader(), targetBaseURL, parsed.Fingerprint); err != nil {
 		return nil, toConnectError(err)
 	}
@@ -676,7 +687,7 @@ func (s *Service) AcceptInvite(
 		}
 
 		consumed, consumeErr := q.ConsumeInvite(ctx, sqlcgen.ConsumeInviteParams{
-			ConsumedAt:       sql.NullInt64{Int64: nowMs, Valid: true},
+			ConsumedAt:       nowMs,
 			ConsumedByPeerID: sql.NullInt64{Int64: peerRow.ID, Valid: true},
 			ID:               inv.ID,
 			ExpiresAt:        nowMs,
@@ -1103,6 +1114,23 @@ func checkPeerNotBlocked(ctx context.Context, q *sqlcgen.Queries, keyID string) 
 	return nil
 }
 
+func checkPeerNotBlockedByKeyOrURL(ctx context.Context, st *store.Store, q *sqlcgen.Queries, baseURL, keyID string) error {
+	if err := checkPeerNotBlocked(ctx, q, keyID); err != nil {
+		return err
+	}
+	peerRow, err := q.GetPeerByBaseURLBlindIndex(ctx, st.PeerBaseURLBlindIndex(baseURL))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("lookup peer block status by base URL: %w", err)
+	}
+	if peerRow.IsBlocked != 0 {
+		return connect.NewError(connect.CodePermissionDenied, "peer is blocked")
+	}
+	return nil
+}
+
 // checkPeerIdentity refuses a new key for a known base URL and a known key at
 // another base URL. The key is the peer identity; a pinned key is never replaced.
 func checkPeerIdentity(ctx context.Context, st *store.Store, q *sqlcgen.Queries, baseURL, keyID string) error {
@@ -1137,6 +1165,46 @@ func checkPeerIdentityWithBlindIndex(ctx context.Context, q *sqlcgen.Queries, bl
 	return nil
 }
 
+// InviteState represents the lifecycle state of a 1-on-1 contact invite.
+type InviteState uint8
+
+const (
+	InvitePending InviteState = iota + 1
+	InviteConsumed
+	InviteRevoked
+	InviteExpired
+)
+
+func (s InviteState) String() string {
+	switch s {
+	case InvitePending:
+		return "pending"
+	case InviteConsumed:
+		return "consumed"
+	case InviteRevoked:
+		return "revoked"
+	case InviteExpired:
+		return "expired"
+	default:
+		return "unknown"
+	}
+}
+
+// ClassifyInvite classifies an invites row at nowMs with consistent precedence:
+// Consumed -> Revoked -> Expired -> Pending.
+func ClassifyInvite(inv sqlcgen.Invite, nowMs int64) InviteState {
+	if inv.ConsumedAt.Valid {
+		return InviteConsumed
+	}
+	if inv.RevokedAt.Valid {
+		return InviteRevoked
+	}
+	if inv.ExpiresAt <= nowMs {
+		return InviteExpired
+	}
+	return InvitePending
+}
+
 func lookupValidInvite(ctx context.Context, q *sqlcgen.Queries, tokenHash []byte, nowMs int64) (sqlcgen.Invite, error) {
 	inv, err := q.GetInviteByTokenHash(ctx, tokenHash)
 	if err != nil {
@@ -1145,16 +1213,18 @@ func lookupValidInvite(ctx context.Context, q *sqlcgen.Queries, tokenHash []byte
 		}
 		return sqlcgen.Invite{}, fmt.Errorf("lookup invite by token hash: %w", err)
 	}
-	if inv.RevokedAt.Valid {
-		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, "this invite has been revoked")
-	}
-	if inv.ConsumedAt.Valid {
+	switch ClassifyInvite(inv, nowMs) {
+	case InviteConsumed:
 		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, "this invite has already been used")
-	}
-	if inv.ExpiresAt <= nowMs {
+	case InviteRevoked:
+		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, "this invite has been revoked")
+	case InviteExpired:
 		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, "this invite has expired")
+	case InvitePending:
+		return inv, nil
+	default:
+		return sqlcgen.Invite{}, connect.NewError(connect.CodeFailedPrecondition, "this invite is no longer valid")
 	}
-	return inv, nil
 }
 
 func toConnectError(err error) error {
@@ -1185,6 +1255,9 @@ func upsertPeerAndKeyTx(
 		UpdatedAt:             p.nowMs,
 	})
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return sqlcgen.Peer{}, connect.NewError(connect.CodePermissionDenied, "peer is blocked")
+		}
 		return sqlcgen.Peer{}, fmt.Errorf("upsert peer: %w", err)
 	}
 

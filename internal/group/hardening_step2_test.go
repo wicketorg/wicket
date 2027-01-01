@@ -986,7 +986,7 @@ func TestVerifyMemberJoinedProofRejectsExpiredKeysAndExcessTTL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = st.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
-		if retErr := q.RetireServerKey(t.Context(), sqlcgen.RetireServerKeyParams{
+		if _, retErr := q.RetireServerKey(t.Context(), sqlcgen.RetireServerKeyParams{
 			RetiredAt: sql.NullInt64{Int64: nowMs, Valid: true},
 			ID:        localK1.ID,
 		}); retErr != nil {

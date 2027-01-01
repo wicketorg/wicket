@@ -350,7 +350,7 @@ func TestCascadeDeletes(t *testing.T) {
 			return txErr
 		}
 		if _, txErr = q.ConsumeInvite(ctx, sqlcgen.ConsumeInviteParams{
-			ConsumedAt:       sql.NullInt64{Int64: now, Valid: true},
+			ConsumedAt:       now,
 			ConsumedByPeerID: sql.NullInt64{Int64: peer.ID, Valid: true},
 			ID:               inv.ID,
 			ExpiresAt:        now,

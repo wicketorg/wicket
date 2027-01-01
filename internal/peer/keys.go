@@ -12,6 +12,26 @@ import (
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
+// ServerKeyState represents the lifecycle state of a local server signing key.
+type ServerKeyState uint8
+
+const (
+	ServerKeyActive ServerKeyState = iota + 1
+	ServerKeyGrace
+	ServerKeyExpired
+)
+
+// ClassifyServerKey classifies a local server_keys row at nowMs.
+func ClassifyServerKey(k sqlcgen.ServerKey, nowMs int64) ServerKeyState {
+	if k.IsActive != 0 && !k.RetiredAt.Valid {
+		return ServerKeyActive
+	}
+	if k.RetiredAt.Valid && k.RetiredAt.Int64+peercrypto.KeyRotationGracePeriod.Milliseconds() >= nowMs {
+		return ServerKeyGrace
+	}
+	return ServerKeyExpired
+}
+
 // EnsureServerKeys idempotently ensures an active mldsa65-ed25519-v1 signing
 // keypair exists in server_keys and returns it with its decrypted private key.
 func EnsureServerKeys(

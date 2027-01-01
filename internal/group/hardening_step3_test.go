@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 	"uuid"
@@ -15,8 +16,11 @@ import (
 	"github.com/wicketorg/wicket/gen/wicket/v1/wicketv1connect"
 	"github.com/wicketorg/wicket/internal/controloutbox"
 	"github.com/wicketorg/wicket/internal/edge"
+	"github.com/wicketorg/wicket/internal/events"
+	"github.com/wicketorg/wicket/internal/peer"
 	"github.com/wicketorg/wicket/internal/peercrypto"
 	"github.com/wicketorg/wicket/internal/peertransport"
+	"github.com/wicketorg/wicket/internal/store"
 	"github.com/wicketorg/wicket/internal/store/sqlcgen"
 )
 
@@ -1317,7 +1321,7 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 		t.Fatalf("6th event code = %v, want ResourceExhausted", connect.CodeOf(err))
 	}
 
-	// PromotePeerToContact clears is_blocked = 0.
+	// PromotePeerToContact refuses blocked peers (0 rows affected) and succeeds once unblocked.
 	if err = st.Writer().SetPeerBlocked(t.Context(), sqlcgen.SetPeerBlockedParams{
 		IsBlocked: 1,
 		UpdatedAt: nowMs,
@@ -1325,11 +1329,30 @@ func TestGroupPeerRateLimitsAndBlockedPeer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SetPeerBlocked db: %v", err)
 	}
-	if err = st.Writer().PromotePeerToContact(t.Context(), sqlcgen.PromotePeerToContactParams{
+	promRows, err := st.Writer().PromotePeerToContact(t.Context(), sqlcgen.PromotePeerToContactParams{
 		UpdatedAt: nowMs + 1,
 		ID:        bobPeer.ID,
+	})
+	if err != nil || promRows != 0 {
+		t.Fatalf("PromotePeerToContact(blocked) = (rows=%d, err=%v), want (0, nil)", promRows, err)
+	}
+	bobBlocked, err := st.Reader().GetPeerByID(t.Context(), bobPeer.ID)
+	if err != nil || bobBlocked.IsBlocked != 1 || bobBlocked.IsContact != 0 {
+		t.Fatalf("after blocked promote: is_contact=%d is_blocked=%d err=%v, want 0 / 1", bobBlocked.IsContact, bobBlocked.IsBlocked, err)
+	}
+	if err = st.Writer().SetPeerBlocked(t.Context(), sqlcgen.SetPeerBlockedParams{
+		IsBlocked: 0,
+		UpdatedAt: nowMs + 2,
+		ID:        bobPeer.ID,
 	}); err != nil {
-		t.Fatalf("PromotePeerToContact: %v", err)
+		t.Fatalf("SetPeerBlocked(0) db: %v", err)
+	}
+	promRows, err = st.Writer().PromotePeerToContact(t.Context(), sqlcgen.PromotePeerToContactParams{
+		UpdatedAt: nowMs + 3,
+		ID:        bobPeer.ID,
+	})
+	if err != nil || promRows != 1 {
+		t.Fatalf("PromotePeerToContact(unblocked) = (rows=%d, err=%v), want (1, nil)", promRows, err)
 	}
 	bobAfter, err := st.Reader().GetPeerByID(t.Context(), bobPeer.ID)
 	if err != nil || bobAfter.IsBlocked != 0 || bobAfter.IsContact != 1 {
@@ -1507,5 +1530,329 @@ func TestDeliverGroupInviteSupersedesAndSanitizes(t *testing.T) {
 	}, nil, nil, []sqlcgen.ServerKey{{KeyID: localKey.KeyID}})
 	if renameEv == nil || renameEv.GetType() != EventGroupRenamed || !bytes.Equal(renameEv.GetEncryptedNewName(), encNewName) {
 		t.Fatalf("rename system event = %+v, want type %q encrypted_new_name %x", renameEv, EventGroupRenamed, encNewName)
+	}
+}
+
+func TestListGroupInvitesLazyExpiryEmitsSSEEvent(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+	broker := events.NewBroker()
+	st, err := store.Open(
+		t.Context(),
+		filepath.Join(t.TempDir(), "wicket.db"),
+		store.WithEventBroker(broker),
+		store.WithKEK(bytes.Repeat([]byte{0x42}, 32)),
+	)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	localKey, err := peer.EnsureServerKeys(t.Context(), st, peercrypto.DefaultRegistry(), nowFn)
+	if err != nil {
+		t.Fatalf("EnsureServerKeys: %v", err)
+	}
+	svc, err := NewService(st, Config{
+		PublicURL:     "https://owner.example.com",
+		IsOwnAudience: func(a string) bool { return a == "https://owner.example.com" },
+		Now:           nowFn,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	inviteID := uuid.NewV7().String()
+	groupID := uuid.NewV7().String()
+	createdMs := now.UnixMilli()
+	expiresMs := now.Add(time.Hour).UnixMilli()
+
+	inviterURLCT, inviterURLNonce, err := st.EncryptGroupInviteInviterBaseURL(inviteID, "https://owner.example.com")
+	if err != nil {
+		t.Fatalf("encrypt inviter base_url: %v", err)
+	}
+	inviterNameCT, inviterNameNonce, err := st.EncryptGroupInviteInviterDisplayName(inviteID, "Owner")
+	if err != nil {
+		t.Fatalf("encrypt inviter display_name: %v", err)
+	}
+	inviteeURLCT, inviteeURLNonce, err := st.EncryptGroupInviteInviteeBaseURL(inviteID, "https://bob.example.com")
+	if err != nil {
+		t.Fatalf("encrypt invitee base_url: %v", err)
+	}
+	inviteeNameCT, inviteeNameNonce, err := st.EncryptGroupInviteInviteeDisplayName(inviteID, "Bob")
+	if err != nil {
+		t.Fatalf("encrypt invitee display_name: %v", err)
+	}
+	snapBytes, err := proto.Marshal(&wicketv1.GroupSnapshot{
+		GroupId:          groupID,
+		EncryptedName:    testEncNameInt("ExpiringGroup"),
+		SnapshotAtUnixMs: createdMs,
+		SuiteId:          localKey.SuiteID,
+		SignerKeyId:      localKey.KeyID,
+		Roster: []*wicketv1.GroupMemberRef{{
+			BaseUrl:     "https://owner.example.com",
+			DisplayName: "Owner",
+			KeyId:       localKey.KeyID,
+			Role:        RoleOwner,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	proofCT, proofNonce, err := st.EncryptGroupInviteProof(inviteID, []byte("proof"))
+	if err != nil {
+		t.Fatalf("encrypt proof: %v", err)
+	}
+	snapCT, snapNonce, err := st.EncryptGroupInviteSnapshot(inviteID, snapBytes)
+	if err != nil {
+		t.Fatalf("encrypt snapshot: %v", err)
+	}
+	if _, err = st.Writer().InsertGroupInvite(t.Context(), sqlcgen.InsertGroupInviteParams{
+		InviteID:                     inviteID,
+		GroupID:                      groupID,
+		EncryptedName:                testEncNameInt("ExpiringGroup"),
+		Direction:                    inviteDirectionOutgoing,
+		InviterBaseUrlCiphertext:     inviterURLCT,
+		InviterBaseUrlNonce:          inviterURLNonce,
+		InviterDisplayNameCiphertext: inviterNameCT,
+		InviterDisplayNameNonce:      inviterNameNonce,
+		InviterKeyID:                 localKey.KeyID,
+		InviteeBaseUrlCiphertext:     inviteeURLCT,
+		InviteeBaseUrlNonce:          inviteeURLNonce,
+		InviteeDisplayNameCiphertext: inviteeNameCT,
+		InviteeDisplayNameNonce:      inviteeNameNonce,
+		InviteeKeyID:                 "bob-key-id",
+		ProofCiphertext:              proofCT,
+		ProofNonce:                   proofNonce,
+		SnapshotCiphertext:           snapCT,
+		SnapshotNonce:                snapNonce,
+		Status:                       InviteStatusPending,
+		ExpiresAt:                    expiresMs,
+		CreatedAt:                    createdMs,
+		UpdatedAt:                    createdMs,
+	}); err != nil {
+		t.Fatalf("InsertGroupInvite: %v", err)
+	}
+
+	sub, unsub := broker.Subscribe()
+	defer unsub()
+
+	// Advance clock past expiry so ListGroupInvites lazily expires the invite.
+	now = now.Add(2 * time.Hour)
+
+	resp, err := svc.ListGroupInvites(t.Context(), &wicketv1.ListGroupInvitesRequest{})
+	if err != nil {
+		t.Fatalf("ListGroupInvites: %v", err)
+	}
+	if len(resp.GetInvites()) != 1 || resp.GetInvites()[0].GetStatus() != InviteStatusExpired {
+		t.Fatalf("ListGroupInvites = %+v, want 1 expired invite", resp.GetInvites())
+	}
+
+	select {
+	case <-sub:
+	case <-t.Context().Done():
+		t.Fatal("timed out waiting for GroupInviteUpdated broker notification")
+	}
+
+	evRows, evErr := st.Reader().ListEventsAfter(t.Context(), sqlcgen.ListEventsAfterParams{
+		ID:    0,
+		Limit: 10,
+	})
+	if evErr != nil {
+		t.Fatalf("ListEventsAfter: %v", evErr)
+	}
+	found := false
+	for _, row := range evRows {
+		if row.EventType != events.TypeGroupInviteUpdated {
+			continue
+		}
+		decoded, decErr := events.DecodeRow(st, row)
+		if decErr != nil {
+			t.Fatalf("DecodeRow: %v", decErr)
+		}
+		inv := decoded.GetGroupInviteUpdated().GetInvite()
+		if inv != nil && inv.GetInviteId() == inviteID && inv.GetStatus() == InviteStatusExpired {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected GroupInviteUpdated SSE event with invite_id=%q status=expired", inviteID)
+	}
+}
+
+func TestRevokeGroupInviteLazilyExpiresUnSweptInvite(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	broker := events.NewBroker()
+	st, err := store.Open(
+		t.Context(),
+		filepath.Join(t.TempDir(), "revoke-expired-group-invite.db"),
+		store.WithEventBroker(broker),
+		store.WithKEK(bytes.Repeat([]byte{0x44}, 32)),
+	)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	localKey, err := peer.EnsureServerKeys(t.Context(), st, peercrypto.DefaultRegistry(), nowFn)
+	if err != nil {
+		t.Fatalf("EnsureServerKeys: %v", err)
+	}
+	svc, err := NewService(st, Config{
+		PublicURL:     "https://owner.example.com",
+		IsOwnAudience: func(a string) bool { return a == "https://owner.example.com" },
+		Now:           nowFn,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	createResp, err := svc.CreateGroup(t.Context(), &wicketv1.CreateGroupRequest{
+		EncryptedName: testEncNameInt("RevokeExpiredGroup"),
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	groupID := createResp.GetConversation().GetId()
+
+	inviteID := uuid.NewV7().String()
+	createdMs := now.UnixMilli()
+	expiresMs := now.Add(time.Hour).UnixMilli()
+
+	inviterURLCT, inviterURLNonce, err := st.EncryptGroupInviteInviterBaseURL(inviteID, "https://owner.example.com")
+	if err != nil {
+		t.Fatalf("encrypt inviter base_url: %v", err)
+	}
+	inviterNameCT, inviterNameNonce, err := st.EncryptGroupInviteInviterDisplayName(inviteID, "Owner")
+	if err != nil {
+		t.Fatalf("encrypt inviter display_name: %v", err)
+	}
+	inviteeURLCT, inviteeURLNonce, err := st.EncryptGroupInviteInviteeBaseURL(inviteID, "https://bob.example.com")
+	if err != nil {
+		t.Fatalf("encrypt invitee base_url: %v", err)
+	}
+	inviteeNameCT, inviteeNameNonce, err := st.EncryptGroupInviteInviteeDisplayName(inviteID, "Bob")
+	if err != nil {
+		t.Fatalf("encrypt invitee display_name: %v", err)
+	}
+	snapBytes, err := proto.Marshal(&wicketv1.GroupSnapshot{
+		GroupId:          groupID,
+		EncryptedName:    testEncNameInt("RevokeExpiredGroup"),
+		SnapshotAtUnixMs: createdMs,
+		SuiteId:          localKey.SuiteID,
+		SignerKeyId:      localKey.KeyID,
+		Roster: []*wicketv1.GroupMemberRef{{
+			BaseUrl:     "https://owner.example.com",
+			DisplayName: "Owner",
+			KeyId:       localKey.KeyID,
+			Role:        RoleOwner,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	proofCT, proofNonce, err := st.EncryptGroupInviteProof(inviteID, []byte("proof"))
+	if err != nil {
+		t.Fatalf("encrypt proof: %v", err)
+	}
+	snapCT, snapNonce, err := st.EncryptGroupInviteSnapshot(inviteID, snapBytes)
+	if err != nil {
+		t.Fatalf("encrypt snapshot: %v", err)
+	}
+	if _, err = st.Writer().InsertGroupInvite(t.Context(), sqlcgen.InsertGroupInviteParams{
+		InviteID:                     inviteID,
+		GroupID:                      groupID,
+		EncryptedName:                testEncNameInt("RevokeExpiredGroup"),
+		Direction:                    inviteDirectionOutgoing,
+		InviterBaseUrlCiphertext:     inviterURLCT,
+		InviterBaseUrlNonce:          inviterURLNonce,
+		InviterDisplayNameCiphertext: inviterNameCT,
+		InviterDisplayNameNonce:      inviterNameNonce,
+		InviterKeyID:                 localKey.KeyID,
+		InviteeBaseUrlCiphertext:     inviteeURLCT,
+		InviteeBaseUrlNonce:          inviteeURLNonce,
+		InviteeDisplayNameCiphertext: inviteeNameCT,
+		InviteeDisplayNameNonce:      inviteeNameNonce,
+		InviteeKeyID:                 "bob-key-id",
+		ProofCiphertext:              proofCT,
+		ProofNonce:                   proofNonce,
+		SnapshotCiphertext:           snapCT,
+		SnapshotNonce:                snapNonce,
+		Status:                       InviteStatusPending,
+		ExpiresAt:                    expiresMs,
+		CreatedAt:                    createdMs,
+		UpdatedAt:                    createdMs,
+	}); err != nil {
+		t.Fatalf("InsertGroupInvite: %v", err)
+	}
+
+	sub, unsub := broker.Subscribe()
+	defer unsub()
+
+	// Advance clock past expiry without running any sweeper, then attempt revoke.
+	now = now.Add(2 * time.Hour)
+
+	_, err = svc.RevokeGroupInvite(t.Context(), &wicketv1.RevokeGroupInviteRequest{
+		InviteId: inviteID,
+	})
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("RevokeGroupInvite(expired) code = %v (%v), want FailedPrecondition", connect.CodeOf(err), err)
+	}
+
+	invRow, err := st.Reader().GetGroupInviteByInviteID(t.Context(), inviteID)
+	if err != nil {
+		t.Fatalf("GetGroupInviteByInviteID: %v", err)
+	}
+	if invRow.Status != InviteStatusExpired {
+		t.Fatalf("group invite status = %q, want %q", invRow.Status, InviteStatusExpired)
+	}
+
+	consumed, err := st.Reader().IsGroupInviteConsumed(t.Context(), sqlcgen.IsGroupInviteConsumedParams{
+		GroupID:  groupID,
+		InviteID: inviteID,
+	})
+	if err != nil {
+		t.Fatalf("IsGroupInviteConsumed: %v", err)
+	}
+	if consumed {
+		t.Fatal("expected expired group invite NOT to be recorded in group_consumed_invites")
+	}
+
+	select {
+	case <-sub:
+	case <-t.Context().Done():
+		t.Fatal("timed out waiting for GroupInviteUpdated broker notification")
+	}
+
+	evRows, evErr := st.Reader().ListEventsAfter(t.Context(), sqlcgen.ListEventsAfterParams{
+		ID:    0,
+		Limit: 20,
+	})
+	if evErr != nil {
+		t.Fatalf("ListEventsAfter: %v", evErr)
+	}
+	found := false
+	for _, row := range evRows {
+		if row.EventType != events.TypeGroupInviteUpdated {
+			continue
+		}
+		decoded, decErr := events.DecodeRow(st, row)
+		if decErr != nil {
+			t.Fatalf("DecodeRow: %v", decErr)
+		}
+		inv := decoded.GetGroupInviteUpdated().GetInvite()
+		if inv != nil && inv.GetInviteId() == inviteID && inv.GetStatus() == InviteStatusExpired {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected GroupInviteUpdated SSE event with invite_id=%q status=expired", inviteID)
 	}
 }

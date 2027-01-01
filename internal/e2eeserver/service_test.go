@@ -7,6 +7,7 @@ import (
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -1249,8 +1250,14 @@ func TestReviewFixesOPKIdempotencyAndSenderKeyIDAcrossRotation(t *testing.T) {
 		t.Fatalf("DeliverMessage: %v", err)
 	}
 
-	// Simulate Alice rotating her key so Bob records a newer peer_keys row K2.
+	// Simulate Alice rotating her key so Bob retires K1 and records a newer peer_keys row K2.
 	if err = bob.app.Store.WithTx(t.Context(), func(q *sqlcgen.Queries) error {
+		if retErr := q.SetPeerKeyValidUntil(t.Context(), sqlcgen.SetPeerKeyValidUntilParams{
+			ValidUntil: sql.NullInt64{Int64: now.UnixMilli() + peercrypto.KeyRotationGracePeriod.Milliseconds(), Valid: true},
+			KeyID:      aliceK1.KeyID,
+		}); retErr != nil {
+			return retErr
+		}
 		_, kErr := q.UpsertPeerKey(t.Context(), sqlcgen.UpsertPeerKeyParams{
 			PeerID:    aliceRowOnBob.ID,
 			SuiteID:   aliceK1.SuiteID,
