@@ -896,4 +896,382 @@ describe("SettingsPage", () => {
     await Promise.resolve();
     expect(screen.queryByText("Stale verify failure")).not.toBeInTheDocument();
   });
+
+  it("Tier 4 (#44): replacing an active step-up prompt moves focus to the new prompt and cleans up the prior prompt", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    client.beginAddPasskey.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+    client.signOutEverywhere.mockRejectedValueOnce(
+      new ConnectError("step-up required", Code.PermissionDenied),
+    );
+
+    renderApp(clients, "/settings");
+
+    // Trigger step-up in Passkeys section first.
+    await user.click(
+      await screen.findByRole("button", { name: /add passkey/i }),
+    );
+    const firstConfirm = await screen.findByRole("button", {
+      name: "Confirm with your passkey",
+    });
+    expect(firstConfirm).toHaveFocus();
+
+    // Trigger a second step-up in Session section without dismissing the first.
+    await user.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+
+    // Only one step-up prompt exists, and it belongs to Session with focus on its confirm button.
+    const confirmButtons = screen.getAllByRole("button", {
+      name: "Confirm with your passkey",
+    });
+    expect(confirmButtons).toHaveLength(1);
+    expect(confirmButtons[0]).toHaveFocus();
+
+    // Cancelling the replacement restores focus to Sign out everywhere.
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    ).toHaveFocus();
+  });
+
+  it("Tier 4 (#44): keeps encryption sub-panels mutually exclusive and resets them when E2EE locks", async () => {
+    const user = userEvent.setup();
+    const { clients } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    // Open Pair another device panel.
+    await user.click(
+      await screen.findByRole("button", { name: "Pair another device" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Pair another device" }),
+    ).toBeInTheDocument();
+
+    // Opening Recovery Kit closes Pairing panel.
+    await user.click(screen.getByRole("button", { name: "View Recovery Kit" }));
+    expect(
+      await screen.findByText(/save your recovery kit/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Pair another device" }),
+    ).not.toBeInTheDocument();
+
+    // Opening Reset local sync state closes Recovery Kit.
+    await user.click(
+      screen.getByRole("button", { name: "Reset local sync state" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Confirm reset sync state" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/save your recovery kit/i),
+    ).not.toBeInTheDocument();
+
+    // Locking E2EE auto-resets any open encryption sub-panel.
+    await act(async () => {
+      await e2ee.manager.signOut();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Confirm reset sync state" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("Tier 4 (#44): surfaces server logout failures cleanly through onError without clearing session state", async () => {
+    const user = userEvent.setup();
+    const { clients, auth } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+    auth.logout.mockRejectedValueOnce(
+      new ConnectError("backend unavailable", Code.Unavailable),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /backend unavailable/i,
+    );
+  });
+
+  it("clears an in-flight pairing verification when View Recovery Kit is clicked and getRecoveryKit rejects", async () => {
+    const user = userEvent.setup();
+    const { clients } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    let rejectVerify!: (err: Error) => void;
+    vi.spyOn(e2ee.manager, "preparePairingApproval").mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectVerify = reject;
+        }),
+    );
+    vi.spyOn(e2ee.manager, "getRecoveryKit").mockRejectedValueOnce(
+      new Error("Recovery kit unavailable"),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Pair another device" }),
+    );
+    await user.type(
+      screen.getByLabelText("Pairing code from new device"),
+      "wicket-pair-v2:verify-race",
+    );
+    await user.click(screen.getByRole("button", { name: "Verify code" }));
+    expect(screen.getByRole("button", { name: "Checking…" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "View Recovery Kit" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Recovery kit unavailable",
+    );
+    expect(
+      screen.queryByRole("heading", { name: "Pair another device" }),
+    ).not.toBeInTheDocument();
+
+    // Late rejection from the cancelled pairing verification must be ignored.
+    await act(async () => {
+      rejectVerify(new Error("Stale verify error"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Recovery kit unavailable",
+    );
+    expect(
+      screen.queryByRole("heading", { name: "Pair another device" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears an in-flight pairing approval when View Recovery Kit is clicked and getRecoveryKit rejects", async () => {
+    const user = userEvent.setup();
+    const { clients } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    const preview = {
+      sessionId: "sess-approve-race",
+      sas: "123 456",
+      expiresAtMs: e2ee.manager.nowMs() + 60_000,
+      ephemeralPub: new Uint8Array(32),
+    };
+    vi.spyOn(e2ee.manager, "preparePairingApproval").mockResolvedValueOnce(
+      preview,
+    );
+    let resolveApprove!: () => void;
+    vi.spyOn(e2ee.manager, "approvePairingRequest").mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveApprove = resolve;
+        }),
+    );
+    vi.spyOn(e2ee.manager, "getRecoveryKit").mockRejectedValueOnce(
+      new Error("Recovery kit load failed"),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Pair another device" }),
+    );
+    await user.type(
+      screen.getByLabelText("Pairing code from new device"),
+      "wicket-pair-v2:approve-race",
+    );
+    await user.click(screen.getByRole("button", { name: "Verify code" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Approve & send" }),
+    );
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "View Recovery Kit" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Recovery kit load failed",
+    );
+    expect(
+      screen.queryByRole("heading", { name: "Pair another device" }),
+    ).not.toBeInTheDocument();
+
+    // Late completion from the cancelled pairing approval must not post a stale notice.
+    await act(async () => {
+      resolveApprove();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByText(/pairing approval sent/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Recovery kit load failed",
+    );
+  });
+
+  it("ignores late resetLocalFreshnessMarks settlement after vault locks", async () => {
+    const user = userEvent.setup();
+    const { clients } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    let resolveReset!: () => void;
+    vi.spyOn(e2ee.manager, "resetLocalFreshnessMarks").mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveReset = resolve;
+        }),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Reset local sync state" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Confirm reset sync state" }),
+    );
+    expect(screen.getByRole("button", { name: "Resetting…" })).toBeDisabled();
+
+    act(() => {
+      e2ee.manager.lock();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Resetting…" }),
+      ).not.toBeInTheDocument();
+    });
+
+    await act(async () => {
+      resolveReset();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByText(/local sync state reset/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("ignores late enablePrfUnlock step-up error after vault locks", async () => {
+    const user = userEvent.setup();
+    const { clients, webauthn } = createMockClients();
+    const e2ee = await createUnlockedTestE2EE(clients.client);
+
+    webauthn.startAuthentication.mockImplementationOnce(async () => ({
+      id: "cred-prf-lock",
+      rawId: "AQIDBA",
+      type: "public-key",
+      response: {
+        clientDataJSON: "BQ",
+        authenticatorData: "Bg",
+        signature: "Bw",
+      },
+      clientExtensionResults: {
+        prf: {
+          results: {
+            first: new Uint8Array(32).fill(0x55).buffer,
+          },
+        },
+      } as AuthenticationExtensionsClientOutputs,
+    }));
+
+    let rejectEnable!: (err: unknown) => void;
+    vi.spyOn(e2ee.manager, "enablePrfUnlock").mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectEnable = reject;
+        }),
+    );
+
+    renderApp(clients, "/settings", undefined, e2ee.options);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Enable passkey fast-unlock" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Enabling…" })).toBeDisabled();
+    });
+
+    act(() => {
+      e2ee.manager.lock();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: "Enabling…" }),
+      ).not.toBeInTheDocument();
+    });
+
+    await act(async () => {
+      rejectEnable(new ConnectError("step-up required", Code.PermissionDenied));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByText("This action needs a recent passkey sign-in."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/passkey fast-unlock enabled/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("restores focus to Rotate server key only after an in-flight rotation settles", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+
+    type RotateResp = ReturnType<
+      typeof create<typeof RotateServerKeyResponseSchema>
+    >;
+    let resolveRotate!: (resp: RotateResp) => void;
+    client.rotateServerKey.mockImplementationOnce(
+      () =>
+        new Promise<RotateResp>((resolve) => {
+          resolveRotate = resolve;
+        }),
+    );
+
+    renderApp(clients, "/settings");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Rotate server key" }),
+    );
+    const confirmBtn = screen.getByRole("button", {
+      name: "Confirm rotation",
+    });
+    expect(confirmBtn).toHaveFocus();
+
+    await user.click(confirmBtn);
+    expect(screen.getByRole("button", { name: "Rotating…" })).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Rotate server key" }),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      resolveRotate(
+        create(RotateServerKeyResponseSchema, {
+          keyId: "key-fp-async",
+          rotatedAtUnixMs: 1700000800000n,
+          notifiedPeerCount: 2,
+        }),
+      );
+    });
+
+    expect(
+      await within(screen.getByRole("main")).findByRole("status"),
+    ).toHaveTextContent(
+      "Server key rotated. New key ID: key-fp-async. Notifying 2 peers.",
+    );
+    await waitFor(() => {
+      const rotateBtn = screen.getByRole("button", {
+        name: "Rotate server key",
+      });
+      expect(rotateBtn).toBeEnabled();
+      expect(rotateBtn).toHaveFocus();
+    });
+  });
 });

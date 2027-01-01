@@ -42,14 +42,69 @@ const (
 	minEnvTokenLen           = 32
 )
 
+// ListenerConfig is the closed sum type describing how `wicket serve` and
+// `wicket healthcheck` bind and speak HTTP/TLS.
+type ListenerConfig interface{ listenerConfig() }
+
+// PlainHTTPListener serves unencrypted HTTP (including h2c) on Addr.
+type PlainHTTPListener struct {
+	Addr string
+}
+
+// ManualTLSListener serves HTTPS on Addr using operator-supplied PEM files.
+type ManualTLSListener struct {
+	Addr     string
+	CertFile string
+	KeyFile  string
+}
+
+// ACMEListener serves HTTPS on :443 and ACME HTTP-01 on :80 for Domain.
+type ACMEListener struct {
+	Domain string
+}
+
+func (PlainHTTPListener) listenerConfig() {}
+func (ManualTLSListener) listenerConfig() {}
+func (ACMEListener) listenerConfig()      {}
+
+// ResolveListenerConfig validates the listener flags/env combination and returns
+// the single resolved ListenerConfig shared by `wicket serve` and `wicket healthcheck`.
+func ResolveListenerConfig(listen, domain, tlsCert, tlsKey string) (ListenerConfig, error) {
+	listen = strings.TrimSpace(listen)
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	tlsCert = strings.TrimSpace(tlsCert)
+	tlsKey = strings.TrimSpace(tlsKey)
+
+	if (tlsCert == "") != (tlsKey == "") {
+		return nil, errors.New("--tls-cert and --tls-key must both be provided")
+	}
+	if domain != "" {
+		if tlsCert != "" || tlsKey != "" {
+			return nil, errors.New("--domain cannot be combined with --tls-cert or --tls-key")
+		}
+		if strings.Contains(domain, "://") || strings.ContainsAny(domain, "/: \t") {
+			return nil, fmt.Errorf("--domain must be a bare hostname without scheme, port, or path: %q", domain)
+		}
+		return ACMEListener{Domain: domain}, nil
+	}
+	if listen == "" {
+		return nil, errors.New("--listen must not be empty")
+	}
+	if tlsCert != "" {
+		return ManualTLSListener{
+			Addr:     listen,
+			CertFile: tlsCert,
+			KeyFile:  tlsKey,
+		}, nil
+	}
+	return PlainHTTPListener{Addr: listen}, nil
+}
+
 // ServeConfig holds resolved configuration for `wicket serve`.
 type ServeConfig struct {
 	DataDir           string
-	Domain            string
-	Listen            string
+	Listener          ListenerConfig
 	PublicURL         string
-	TLSCert           string
-	TLSKey            string
 	AllowPrivatePeers bool
 	SetupToken        string
 	RecoveryToken     string
@@ -137,13 +192,14 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 		allowPrivateDefault = parsed
 	}
 
+	domain := strings.TrimSpace(getenv("WICKET_DOMAIN"))
+	listen := cmp.Or(strings.TrimSpace(getenv("WICKET_LISTEN")), defaultListenAddr)
+	tlsCert := strings.TrimSpace(getenv("WICKET_TLS_CERT"))
+	tlsKey := strings.TrimSpace(getenv("WICKET_TLS_KEY"))
+
 	cfg := ServeConfig{
 		DataDir:           cmp.Or(strings.TrimSpace(getenv("WICKET_DATA_DIR")), defaultDataDir),
-		Domain:            strings.TrimSpace(getenv("WICKET_DOMAIN")),
-		Listen:            cmp.Or(strings.TrimSpace(getenv("WICKET_LISTEN")), defaultListenAddr),
 		PublicURL:         strings.TrimSpace(getenv("WICKET_PUBLIC_URL")),
-		TLSCert:           strings.TrimSpace(getenv("WICKET_TLS_CERT")),
-		TLSKey:            strings.TrimSpace(getenv("WICKET_TLS_KEY")),
 		AllowPrivatePeers: allowPrivateDefault,
 		SetupToken:        strings.TrimSpace(getenv("WICKET_SETUP_TOKEN")),
 		RecoveryToken:     strings.TrimSpace(getenv("WICKET_RECOVERY_TOKEN")),
@@ -155,11 +211,11 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	fs := flag.NewFlagSet("wicket serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for wicket.db and certs/ (env: WICKET_DATA_DIR)")
-	fs.StringVar(&cfg.Domain, "domain", cfg.Domain, "domain for direct ACME TLS on :443 and :80 (env: WICKET_DOMAIN)")
-	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "listen address when --domain is unset (env: WICKET_LISTEN)")
+	fs.StringVar(&domain, "domain", domain, "domain for direct ACME TLS on :443 and :80 (env: WICKET_DOMAIN)")
+	fs.StringVar(&listen, "listen", listen, "listen address when --domain is unset (env: WICKET_LISTEN)")
 	fs.StringVar(&cfg.PublicURL, "public-url", cfg.PublicURL, "external HTTPS origin (required when --domain is unset; env: WICKET_PUBLIC_URL)")
-	fs.StringVar(&cfg.TLSCert, "tls-cert", cfg.TLSCert, "path to TLS certificate PEM (env: WICKET_TLS_CERT)")
-	fs.StringVar(&cfg.TLSKey, "tls-key", cfg.TLSKey, "path to TLS private key PEM (env: WICKET_TLS_KEY)")
+	fs.StringVar(&tlsCert, "tls-cert", tlsCert, "path to TLS certificate PEM (env: WICKET_TLS_CERT)")
+	fs.StringVar(&tlsKey, "tls-key", tlsKey, "path to TLS private key PEM (env: WICKET_TLS_KEY)")
 	fs.StringVar(&cfg.ClientIPHeader, "client-ip-header", cfg.ClientIPHeader, "proxy header that holds the client IP; set only if the proxy always overwrites it (env: WICKET_CLIENT_IP_HEADER)")
 	fs.StringVar(&rawTrustedProxies, "trusted-proxies", rawTrustedProxies, "comma-separated proxy IPs or CIDRs trusted to send --client-ip-header (env: WICKET_TRUSTED_PROXIES)")
 	fs.BoolVar(&cfg.AllowPrivatePeers, "allow-private-peers", cfg.AllowPrivatePeers, "allow loopback and private network HTTPS peers (env: WICKET_ALLOW_PRIVATE_PEERS)")
@@ -172,11 +228,7 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 	}
 
 	cfg.DataDir = strings.TrimSpace(cfg.DataDir)
-	cfg.Domain = strings.ToLower(strings.TrimSpace(cfg.Domain))
-	cfg.Listen = strings.TrimSpace(cfg.Listen)
 	cfg.PublicURL = strings.TrimSpace(cfg.PublicURL)
-	cfg.TLSCert = strings.TrimSpace(cfg.TLSCert)
-	cfg.TLSKey = strings.TrimSpace(cfg.TLSKey)
 	cfg.ClientIPHeader = strings.TrimSpace(cfg.ClientIPHeader)
 
 	trustedProxies, err := parseTrustedProxies(rawTrustedProxies)
@@ -198,27 +250,23 @@ func ParseServeConfig(args []string, getenv func(string) string, stderr io.Write
 		}
 	}
 
-	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
-		return ServeConfig{}, errors.New("--tls-cert and --tls-key must both be provided")
+	listener, err := ResolveListenerConfig(listen, domain, tlsCert, tlsKey)
+	if err != nil {
+		return ServeConfig{}, err
 	}
+	cfg.Listener = listener
 
-	if cfg.Domain != "" {
-		if cfg.TLSCert != "" || cfg.TLSKey != "" {
-			return ServeConfig{}, errors.New("--domain cannot be combined with --tls-cert or --tls-key")
-		}
-		if strings.Contains(cfg.Domain, "://") || strings.ContainsAny(cfg.Domain, "/: \t") {
-			return ServeConfig{}, fmt.Errorf("--domain must be a bare hostname without scheme, port, or path: %q", cfg.Domain)
-		}
+	switch l := listener.(type) {
+	case ACMEListener:
 		if cfg.PublicURL == "" {
-			cfg.PublicURL = "https://" + cfg.Domain
+			cfg.PublicURL = "https://" + l.Domain
 		}
-	} else {
+	case ManualTLSListener, PlainHTTPListener:
 		if cfg.PublicURL == "" {
 			return ServeConfig{}, errors.New("--public-url (or WICKET_PUBLIC_URL) is required when --domain is not set")
 		}
-		if cfg.Listen == "" {
-			return ServeConfig{}, errors.New("--listen must not be empty")
-		}
+	default:
+		return ServeConfig{}, fmt.Errorf("unsupported listener config: %T", listener)
 	}
 
 	normalized, err := peerclient.NormalizeBaseURL(cfg.PublicURL)
@@ -323,22 +371,38 @@ func runServe(ctx context.Context, args []string, opts CLIOptions) error {
 
 	app.StartBackground(ctx)
 
-	if cfg.Domain != "" {
-		return serveACME(ctx, app, cfg, opts)
+	switch l := cfg.Listener.(type) {
+	case ACMEListener:
+		return serveACME(ctx, app, cfg, l, opts)
+	case ManualTLSListener, PlainHTTPListener:
+		return serveSingleListener(ctx, app, cfg, opts)
+	default:
+		return fmt.Errorf("unsupported listener config: %T", cfg.Listener)
 	}
-	return serveSingleListener(ctx, app, cfg, opts)
 }
 
 func serveSingleListener(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) error {
-	useTLS := cfg.TLSCert != "" && cfg.TLSKey != ""
+	var addr, certFile, keyFile string
+	var useTLS bool
+	switch l := cfg.Listener.(type) {
+	case PlainHTTPListener:
+		addr = l.Addr
+	case ManualTLSListener:
+		addr = l.Addr
+		certFile = l.CertFile
+		keyFile = l.KeyFile
+		useTLS = true
+	default:
+		return fmt.Errorf("serveSingleListener: unsupported listener config %T", cfg.Listener)
+	}
 
-	ln, err := opts.Listen(ctx, "tcp", cfg.Listen)
+	ln, err := opts.Listen(ctx, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", cfg.Listen, err)
+		return fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	defer func() { _ = ln.Close() }()
 
-	srv := newHTTPServer(cfg.Listen, app.Handler(), !useTLS)
+	srv := newHTTPServer(addr, app.Handler(), !useTLS)
 	if useTLS {
 		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
@@ -359,7 +423,7 @@ func serveSingleListener(ctx context.Context, app *App, cfg ServeConfig, opts CL
 	errCh := make(chan error, 1)
 	go func() {
 		if useTLS {
-			errCh <- srv.ServeTLS(ln, cfg.TLSCert, cfg.TLSKey)
+			errCh <- srv.ServeTLS(ln, certFile, keyFile)
 		} else {
 			errCh <- srv.Serve(ln)
 		}
@@ -390,7 +454,9 @@ func serveSingleListener(ctx context.Context, app *App, cfg ServeConfig, opts CL
 	return errors.Join(serveErr, shutdownErr)
 }
 
-func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) error {
+func serveACME(ctx context.Context, app *App, cfg ServeConfig, listener ACMEListener, opts CLIOptions) error {
+	domain := listener.Domain
+
 	certsDir := filepath.Join(cfg.DataDir, "certs")
 	if err := os.MkdirAll(certsDir, 0o700); err != nil {
 		return fmt.Errorf("create ACME certs directory: %w", err)
@@ -398,7 +464,7 @@ func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) 
 
 	mgr := &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
-		HostPolicy: autocert.HostWhitelist(cfg.Domain),
+		HostPolicy: autocert.HostWhitelist(domain),
 		Cache:      autocert.DirCache(certsDir),
 	}
 
@@ -421,7 +487,7 @@ func serveACME(ctx context.Context, app *App, cfg ServeConfig, opts CLIOptions) 
 
 	ver, commit, _ := version.Info()
 	opts.Logger.Info("wicket server listening with ACME TLS",
-		"domain", cfg.Domain,
+		"domain", domain,
 		"public_url", cfg.PublicURL,
 		"certs_dir", certsDir,
 		"version", ver,
@@ -698,7 +764,12 @@ func runHealthcheck(ctx context.Context, args []string, opts CLIOptions) error {
 		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
 	}
 
-	url, serverName, err := healthcheckTarget(strings.TrimSpace(listen), strings.ToLower(strings.TrimSpace(domain)), strings.TrimSpace(tlsCert) != "" && strings.TrimSpace(tlsKey) != "")
+	listener, err := ResolveListenerConfig(listen, domain, tlsCert, tlsKey)
+	if err != nil {
+		return err
+	}
+
+	url, serverName, err := healthcheckTarget(listener)
 	if err != nil {
 		return err
 	}
@@ -728,13 +799,31 @@ func runHealthcheck(ctx context.Context, args []string, opts CLIOptions) error {
 }
 
 // healthcheckTarget returns the local /healthz URL and TLS server name for the
-// serve mode: ACME on :443 when domain is set, else TLS or plain HTTP on listen.
-func healthcheckTarget(listen, domain string, useTLS bool) (url, serverName string, err error) {
-	scheme, addr := "http", listen
-	if domain != "" {
-		scheme, addr = "https", ":443"
-	} else if useTLS {
+// resolved ListenerConfig: ACME on :443, ManualTLS on Addr with https, or
+// PlainHTTP on Addr with http.
+func healthcheckTarget(cfg ListenerConfig) (url, serverName string, err error) {
+	var scheme, addr string
+	switch l := cfg.(type) {
+	case ACMEListener:
+		domain := strings.TrimSpace(l.Domain)
+		if domain == "" {
+			return "", "", errors.New("ACME listener requires non-empty domain")
+		}
+		scheme, addr, serverName = "https", ":443", domain
+	case ManualTLSListener:
+		addr = strings.TrimSpace(l.Addr)
+		if addr == "" {
+			return "", "", errors.New("--listen must not be empty")
+		}
 		scheme = "https"
+	case PlainHTTPListener:
+		addr = strings.TrimSpace(l.Addr)
+		if addr == "" {
+			return "", "", errors.New("--listen must not be empty")
+		}
+		scheme = "http"
+	default:
+		return "", "", fmt.Errorf("unsupported listener config: %T", cfg)
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -743,7 +832,7 @@ func healthcheckTarget(listen, domain string, useTLS bool) (url, serverName stri
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
 		host = "127.0.0.1"
 	}
-	return scheme + "://" + net.JoinHostPort(host, port) + "/healthz", domain, nil
+	return scheme + "://" + net.JoinHostPort(host, port) + "/healthz", serverName, nil
 }
 
 func runVersion(args []string, opts CLIOptions) error {

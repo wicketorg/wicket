@@ -70,11 +70,14 @@ const NEAR_BOTTOM_THRESHOLD_PX = 96;
 const DOUBLE_TAP_WINDOW_MS = 300;
 const POPOVER_MARGIN_PX = 12;
 
-interface OpenMessageMenu {
-  messageId: string;
-  x: number;
-  y: number;
-}
+export type ChatOverlay =
+  | { kind: "none" }
+  | { kind: "menu"; messageId: string; anchor: { x: number; y: number } }
+  | { kind: "details"; messageId: string }
+  | { kind: "members" };
+
+export type ThreadScrollPhase =
+  "initial_load" | "stick_to_bottom" | "scrolled_up";
 
 function MessageActionPopover({
   anchorX,
@@ -134,10 +137,7 @@ function MessageActionPopover({
       <button
         type="button"
         role="menuitem"
-        onClick={() => {
-          onOpenDetails();
-          onClose();
-        }}
+        onClick={onOpenDetails}
         className="flex min-h-9 items-center rounded-lg px-3 py-1.5 text-left font-medium text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent"
       >
         Details
@@ -451,18 +451,19 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [draft, setDraft] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
-  const [membersOpen, setMembersOpen] = useState(false);
-  const [detailsMessageId, setDetailsMessageId] = useState<string | null>(null);
-  const [openMenu, setOpenMenu] = useState<OpenMessageMenu | null>(null);
+  const [overlay, setOverlay] = useState<ChatOverlay>({ kind: "none" });
   const lastTapRef = useRef<{ messageId: string; at: number } | null>(null);
 
+  const isMenuOpen = overlay.kind === "menu";
+  const isMembersOpen = overlay.kind === "members";
+
   useEffect(() => {
-    if (!openMenu) {
+    if (!isMenuOpen) {
       return;
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpenMenu(null);
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setOverlay({ kind: "none" });
       }
     };
     const handlePointerDown = (event: PointerEvent) => {
@@ -473,9 +474,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       ) {
         return;
       }
-      setOpenMenu(null);
+      setOverlay({ kind: "none" });
     };
-    const handleResize = () => setOpenMenu(null);
+    const handleResize = () => setOverlay({ kind: "none" });
     document.addEventListener("keydown", handleKeyDown);
     document.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("resize", handleResize);
@@ -484,7 +485,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       document.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("resize", handleResize);
     };
-  }, [openMenu]);
+  }, [isMenuOpen]);
 
   const openMessageMenuAt = (
     element: HTMLElement,
@@ -494,10 +495,18 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   ) => {
     if (clientX === 0 && clientY === 0) {
       const rect = element.getBoundingClientRect();
-      setOpenMenu({ messageId, x: rect.left, y: rect.bottom + 4 });
+      setOverlay({
+        kind: "menu",
+        messageId,
+        anchor: { x: rect.left, y: rect.bottom + 4 },
+      });
       return;
     }
-    setOpenMenu({ messageId, x: clientX, y: clientY });
+    setOverlay({
+      kind: "menu",
+      messageId,
+      anchor: { x: clientX, y: clientY },
+    });
   };
 
   const handleMessageContextMenu = (
@@ -707,46 +716,62 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       };
     }, [contacts, decryptedContactNames, groupMembers, messages, peer]);
 
+  // Auto-close message overlays if their target message leaves the cache.
+  useEffect(() => {
+    if (
+      (overlay.kind === "menu" || overlay.kind === "details") &&
+      !messages.some((m) => m.id === overlay.messageId)
+    ) {
+      setOverlay({ kind: "none" });
+    }
+  }, [messages, overlay]);
+
   const newestMessageId = messages[messages.length - 1]?.id ?? null;
-  const [sendScrollCount, setSendScrollCount] = useState(0);
-  const previousNewestIdRef = useRef<string | null>(null);
-  const handledSendScrollCountRef = useRef(0);
-  const isNearBottomRef = useRef(true);
+  const scrollStateRef = useRef<{
+    phase: ThreadScrollPhase;
+    lastNewestId: string | null;
+  }>({
+    phase: "initial_load",
+    lastNewestId: null,
+  });
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
+  const scrollToBottom = useCallback(() => {
+    const el = bottomRef.current;
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "end" });
+    }
+  }, []);
+
   const handleMessageScroll = (event: UIEvent<HTMLDivElement>) => {
-    isNearBottomRef.current = isNearBottom(event.currentTarget);
-    if (openMenu) {
-      setOpenMenu(null);
+    scrollStateRef.current.phase = isNearBottom(event.currentTarget)
+      ? "stick_to_bottom"
+      : "scrolled_up";
+    if (overlay.kind === "menu") {
+      setOverlay({ kind: "none" });
     }
   };
 
   useEffect(() => {
-    const hasNewMessage =
-      newestMessageId !== null &&
-      newestMessageId !== previousNewestIdRef.current;
-    const isUserSend = sendScrollCount !== handledSendScrollCountRef.current;
-
-    if (!hasNewMessage && !isUserSend) {
+    if (!messagesQuery.isSuccess) {
       return;
     }
-
-    const isInitialLoad = hasNewMessage && previousNewestIdRef.current === null;
-    if (hasNewMessage) {
-      previousNewestIdRef.current = newestMessageId;
+    const state = scrollStateRef.current;
+    if (state.phase === "initial_load") {
+      state.phase = "stick_to_bottom";
+      if (newestMessageId !== null) {
+        state.lastNewestId = newestMessageId;
+        scrollToBottom();
+      }
+      return;
     }
-    handledSendScrollCountRef.current = sendScrollCount;
-
-    const shouldScroll = isInitialLoad || isUserSend || isNearBottomRef.current;
-
-    if (shouldScroll) {
-      isNearBottomRef.current = true;
-      const el = bottomRef.current;
-      if (el && typeof el.scrollIntoView === "function") {
-        el.scrollIntoView({ block: "end" });
+    if (newestMessageId !== null && newestMessageId !== state.lastNewestId) {
+      state.lastNewestId = newestMessageId;
+      if (state.phase === "stick_to_bottom") {
+        scrollToBottom();
       }
     }
-  }, [newestMessageId, sendScrollCount]);
+  }, [messagesQuery.isSuccess, newestMessageId, scrollToBottom]);
 
   const sendMutation = useMutation({
     mutationFn: async (body: string) => {
@@ -762,8 +787,14 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       setDraft("");
       setSendError(null);
       if (message) {
+        const alreadyRendered =
+          messages.some((m) => m.id === message.id) ||
+          scrollStateRef.current.lastNewestId === message.id;
+        scrollStateRef.current.phase = "stick_to_bottom";
         upsertMessageInCache(queryClient, message);
-        setSendScrollCount((count) => count + 1);
+        if (alreadyRendered) {
+          scrollToBottom();
+        }
       }
       void queryClient.invalidateQueries({
         queryKey: queryKeys.conversations,
@@ -924,11 +955,17 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           {isGroup ? (
             <button
               type="button"
-              aria-expanded={membersOpen}
+              aria-expanded={isMembersOpen}
               aria-controls="group-members-panel"
-              onClick={() => setMembersOpen((prev) => !prev)}
+              onClick={() =>
+                setOverlay((prev) =>
+                  prev.kind === "members"
+                    ? { kind: "none" }
+                    : { kind: "members" },
+                )
+              }
               className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-wk-line px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg ${
-                membersOpen
+                isMembersOpen
                   ? "bg-wk-raised text-wk-text"
                   : "bg-wk-bg text-wk-text hover:bg-wk-raised/70"
               }`}
@@ -1335,14 +1372,18 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       {isGroup && conversation ? (
         <GroupMembersPanel
           conversation={conversation}
-          open={membersOpen}
-          onClose={() => setMembersOpen(false)}
+          open={isMembersOpen}
+          onClose={() =>
+            setOverlay((prev) =>
+              prev.kind === "members" ? { kind: "none" } : prev,
+            )
+          }
         />
       ) : null}
 
-      {openMenu
+      {overlay.kind === "menu"
         ? (() => {
-            const targetMsg = messages.find((m) => m.id === openMenu.messageId);
+            const targetMsg = messages.find((m) => m.id === overlay.messageId);
             if (!targetMsg) {
               return null;
             }
@@ -1352,25 +1393,27 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                 (isGroup && targetMsg.failedCount > 0));
             return (
               <MessageActionPopover
-                anchorX={openMenu.x}
-                anchorY={openMenu.y}
+                anchorX={overlay.anchor.x}
+                anchorY={overlay.anchor.y}
                 canRetry={targetFailed && !isLeft}
                 isRetrying={
                   retryMutation.isPending &&
                   retryMutation.variables === targetMsg.id
                 }
                 retryDisabled={retryMutation.isPending}
-                onOpenDetails={() => setDetailsMessageId(targetMsg.id)}
+                onOpenDetails={() =>
+                  setOverlay({ kind: "details", messageId: targetMsg.id })
+                }
                 onRetry={() => retryMutation.mutate(targetMsg.id)}
-                onClose={() => setOpenMenu(null)}
+                onClose={() => setOverlay({ kind: "none" })}
               />
             );
           })()
         : null}
 
-      {detailsMessageId
+      {overlay.kind === "details"
         ? (() => {
-            const targetMsg = messages.find((m) => m.id === detailsMessageId);
+            const targetMsg = messages.find((m) => m.id === overlay.messageId);
             if (!targetMsg) {
               return null;
             }
@@ -1386,11 +1429,11 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                 canRetry={targetFailed && !isLeft}
                 isRetrying={
                   retryMutation.isPending &&
-                  retryMutation.variables === detailsMessageId
+                  retryMutation.variables === overlay.messageId
                 }
                 retryDisabled={retryMutation.isPending}
-                onRetry={() => retryMutation.mutate(detailsMessageId)}
-                onClose={() => setDetailsMessageId(null)}
+                onRetry={() => retryMutation.mutate(overlay.messageId)}
+                onClose={() => setOverlay({ kind: "none" })}
               />
             );
           })()
