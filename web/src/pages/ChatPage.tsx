@@ -810,9 +810,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     onSuccess: (resp, messageId) => {
       setRetryError(null);
       if (resp.message) {
-        upsertMessageInCache(queryClient, resp.message, {
-          allowRetryTransition: true,
-        });
+        upsertMessageInCache(queryClient, resp.message);
       }
       void queryClient.invalidateQueries({
         queryKey: queryKeys.messageDeliveries(messageId),

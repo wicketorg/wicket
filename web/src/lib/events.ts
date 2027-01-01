@@ -311,9 +311,7 @@ export function applyEventToCache(
     }
     case "messageStatusChanged": {
       const change = resp.event.value;
-      const updated = updateMessageStatusInCache(queryClient, change, {
-        allowRetryTransition: true,
-      });
+      const updated = updateMessageStatusInCache(queryClient, change);
       if (!updated) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.messages(change.conversationId),
@@ -397,9 +395,7 @@ export function applyEventToCache(
     }
     case "messageDeliveryChanged": {
       const change = resp.event.value;
-      const updated = updateMessageDeliveryInCache(queryClient, change, {
-        allowRetryTransition: true,
-      });
+      const updated = updateMessageDeliveryInCache(queryClient, change);
       if (!updated) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.messages(change.conversationId),

@@ -187,6 +187,7 @@ type Message struct {
 	VaultCiphertext          []byte
 	SignedEnvelopeCiphertext []byte
 	SignedEnvelopeNonce      []byte
+	StatusVersion            int64
 }
 
 type MessageDelivery struct {

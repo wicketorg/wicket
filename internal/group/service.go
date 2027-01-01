@@ -2694,14 +2694,16 @@ func settlePendingDeliveriesTx(
 
 		agg := messaging.ComputeAggregateGroupStatus(counts, msgRow.ErrorMessage, emptyErrMsg)
 
+		statusVersion := msgRow.StatusVersion
 		statusChanged := msgRow.Status != agg.DBStatus
 		if statusChanged {
-			if _, updErr := q.UpdatePendingMessageStatus(ctx, sqlcgen.UpdatePendingMessageStatusParams{
+			updated, updErr := q.UpdatePendingMessageStatus(ctx, sqlcgen.UpdatePendingMessageStatusParams{
 				Status:       agg.DBStatus,
 				ErrorMessage: agg.ErrorMessage,
 				UpdatedAt:    nowMs,
 				ID:           msgID,
-			}); updErr != nil {
+			})
+			if updErr != nil {
 				if errors.Is(updErr, sql.ErrNoRows) {
 					slog.Warn("group: settled message status transition rejected",
 						"message_id", msgRow.PublicID,
@@ -2711,7 +2713,18 @@ func settlePendingDeliveriesTx(
 				} else {
 					return nil, fmt.Errorf("update settled group message %d status: %w", msgID, updErr)
 				}
+			} else {
+				statusVersion = updated.StatusVersion
 			}
+		} else {
+			bumped, bumpErr := q.BumpMessageStatusVersion(ctx, sqlcgen.BumpMessageStatusVersionParams{
+				UpdatedAt: nowMs,
+				ID:        msgID,
+			})
+			if bumpErr != nil {
+				return nil, fmt.Errorf("bump settled group message %d status version: %w", msgID, bumpErr)
+			}
+			statusVersion = bumped
 		}
 
 		evDeliv, evErr := events.InsertTx(
@@ -2725,6 +2738,7 @@ func settlePendingDeliveriesTx(
 				int32(counts.DeliveredCount), //nolint:gosec // group member count is bounded by 50
 				int32(counts.PendingCount),   //nolint:gosec // group member count is bounded by 50
 				int32(counts.FailedCount),    //nolint:gosec // group member count is bounded by 50
+				uint64(statusVersion),        //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 			),
 			nowMs,
 		)
@@ -2738,7 +2752,13 @@ func settlePendingDeliveriesTx(
 				ctx,
 				st,
 				q,
-				events.MessageStatusChanged(msgRow.PublicID, convPublicID, agg.ProtoStatus, agg.ErrorMessage),
+				events.MessageStatusChanged(
+					msgRow.PublicID,
+					convPublicID,
+					agg.ProtoStatus,
+					agg.ErrorMessage,
+					uint64(statusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
+				),
 				nowMs,
 			)
 			if stErr != nil {
@@ -2804,6 +2824,7 @@ func insertSystemMessageTx(
 		CreatedAtUnixMs: msgRow.CreatedAt,
 		IsSystem:        true,
 		SystemEvent:     sysEvent,
+		StatusVersion:   uint64(msgRow.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 	}
 	ev, evErr := events.InsertTx(ctx, st, q, events.MessageCreated(protoMsg), nowMs)
 	if evErr != nil {

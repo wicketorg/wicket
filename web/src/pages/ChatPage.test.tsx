@@ -63,6 +63,7 @@ async function vaultMsg(
     deliveredCount?: number;
     pendingCount?: number;
     failedCount?: number;
+    statusVersion?: bigint;
   } = {},
 ) {
   const vault = await encryptTestVaultBody(conversationId, id, body);
@@ -268,6 +269,7 @@ describe("ChatPage", () => {
         direction: MessageDirection.OUTGOING,
         status: MessageStatus.FAILED,
         errorMessage: "Peer server is currently unavailable.",
+        statusVersion: 2n,
         createdAtUnixMs: 1700000300000n,
       }),
       vaultMsg("msg-sent", "conv-1", "Delivered message", {
@@ -284,6 +286,7 @@ describe("ChatPage", () => {
         direction: MessageDirection.OUTGOING,
         status: MessageStatus.PENDING,
         errorMessage: "",
+        statusVersion: 3n,
         createdAtUnixMs: 1700000300000n,
       }),
     ]);
@@ -961,6 +964,7 @@ describe("ChatPage", () => {
             deliveredCount: 1,
             pendingCount: 1,
             failedCount: 1,
+            statusVersion: 3n,
             createdAtUnixMs: 1700000400000n,
           }),
           vaultMsg("msg-out-sending", "grp-1", "On my way", {
@@ -1036,6 +1040,7 @@ describe("ChatPage", () => {
           deliveredCount: 1,
           pendingCount: 2,
           failedCount: 0,
+          statusVersion: 4n,
           createdAtUnixMs: 1700000400000n,
         }),
       }),

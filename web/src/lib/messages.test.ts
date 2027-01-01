@@ -44,23 +44,22 @@ describe("upsertMessageInCache status transition guards", () => {
       conversationId: "conv-1",
       direction: MessageDirection.OUTGOING,
       status: MessageStatus.SENT,
+      statusVersion: 2n,
       createdAtUnixMs: 1700000100000n,
     });
     seedMessages(queryClient, "conv-1", [sentMsg]);
 
-    // Simulate a late SendMessage or RetryMessage response arriving after MessageStatusChanged(SENT)
+    // Simulate a late SendMessage response (v1) arriving after MessageStatusChanged(SENT, v2)
     const stalePending = create(MessageSchema, {
       id: "msg-1",
       conversationId: "conv-1",
       direction: MessageDirection.OUTGOING,
       status: MessageStatus.PENDING,
+      statusVersion: 1n,
       createdAtUnixMs: 1700000100000n,
     });
 
     upsertMessageInCache(queryClient, stalePending);
-    upsertMessageInCache(queryClient, stalePending, {
-      allowRetryTransition: true,
-    });
 
     const cached = flattenChronologicalMessages(
       queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
@@ -69,37 +68,40 @@ describe("upsertMessageInCache status transition guards", () => {
     );
     expect(cached).toHaveLength(1);
     expect(cached[0]?.status).toBe(MessageStatus.SENT);
+    expect(cached[0]?.statusVersion).toBe(2n);
   });
 
-  it("blocks FAILED -> PENDING unless allowRetryTransition is true", () => {
+  it("rejects stale PENDING (v1) after FAILED (v2) and accepts retry PENDING (v3)", () => {
     const queryClient = new QueryClient();
     const pendingMsg = create(MessageSchema, {
       id: "msg-2",
       conversationId: "conv-1",
       direction: MessageDirection.OUTGOING,
       status: MessageStatus.PENDING,
+      statusVersion: 1n,
       createdAtUnixMs: 1700000100000n,
     });
     seedMessages(queryClient, "conv-1", [pendingMsg]);
 
-    // Live stream marks it FAILED before SendMessage resolves
+    // Live stream marks it FAILED (v2) before SendMessage resolves
     updateMessageStatusInCache(queryClient, {
       conversationId: "conv-1",
       messageId: "msg-2",
       status: MessageStatus.FAILED,
       errorMessage: "Peer rejected",
+      statusVersion: 2n,
     });
 
+    // Late SendMessage response (v1) must NOT overwrite FAILED (v2)
     const stalePending = create(MessageSchema, {
       id: "msg-2",
       conversationId: "conv-1",
       direction: MessageDirection.OUTGOING,
       status: MessageStatus.PENDING,
       errorMessage: "",
+      statusVersion: 1n,
       createdAtUnixMs: 1700000100000n,
     });
-
-    // Without allowRetryTransition (e.g. SendMessage.onSuccess), FAILED + errorMessage must stay
     upsertMessageInCache(queryClient, stalePending);
     let cached = flattenChronologicalMessages(
       queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
@@ -108,11 +110,19 @@ describe("upsertMessageInCache status transition guards", () => {
     );
     expect(cached[0]?.status).toBe(MessageStatus.FAILED);
     expect(cached[0]?.errorMessage).toBe("Peer rejected");
+    expect(cached[0]?.statusVersion).toBe(2n);
 
-    // With allowRetryTransition (RetryMessage.onSuccess), FAILED -> PENDING is allowed
-    upsertMessageInCache(queryClient, stalePending, {
-      allowRetryTransition: true,
+    // RetryMessage response (v3) transitions FAILED (v2) -> PENDING (v3)
+    const retryPending = create(MessageSchema, {
+      id: "msg-2",
+      conversationId: "conv-1",
+      direction: MessageDirection.OUTGOING,
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+      statusVersion: 3n,
+      createdAtUnixMs: 1700000100000n,
     });
+    upsertMessageInCache(queryClient, retryPending);
     cached = flattenChronologicalMessages(
       queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
         queryKeys.messages("conv-1"),
@@ -120,6 +130,7 @@ describe("upsertMessageInCache status transition guards", () => {
     );
     expect(cached[0]?.status).toBe(MessageStatus.PENDING);
     expect(cached[0]?.errorMessage).toBe("");
+    expect(cached[0]?.statusVersion).toBe(3n);
   });
 
   it("preserves delivery counts when blocking a stale PENDING downgrade", () => {
@@ -132,6 +143,7 @@ describe("upsertMessageInCache status transition guards", () => {
       deliveredCount: 2,
       pendingCount: 0,
       failedCount: 0,
+      statusVersion: 3n,
       createdAtUnixMs: 1700000100000n,
     });
     seedMessages(queryClient, "grp-1", [msg]);
@@ -144,6 +156,7 @@ describe("upsertMessageInCache status transition guards", () => {
       deliveredCount: 0,
       pendingCount: 2,
       failedCount: 0,
+      statusVersion: 1n,
       createdAtUnixMs: 1700000100000n,
     });
 
@@ -158,9 +171,10 @@ describe("upsertMessageInCache status transition guards", () => {
     expect(cached[0]?.deliveredCount).toBe(2);
     expect(cached[0]?.pendingCount).toBe(0);
     expect(cached[0]?.failedCount).toBe(0);
+    expect(cached[0]?.statusVersion).toBe(3n);
   });
 
-  it("preserves newer partial delivery counts during PENDING -> PENDING races", () => {
+  it("preserves newer partial delivery counts and accepts higher-version retry resets", () => {
     const queryClient = new QueryClient();
     seedMessages(queryClient, "grp-1", [
       create(MessageSchema, {
@@ -171,6 +185,7 @@ describe("upsertMessageInCache status transition guards", () => {
         deliveredCount: 1,
         pendingCount: 1,
         failedCount: 1,
+        statusVersion: 3n,
         createdAtUnixMs: 1700000100000n,
       }),
     ]);
@@ -183,6 +198,7 @@ describe("upsertMessageInCache status transition guards", () => {
       deliveredCount: 0,
       pendingCount: 3,
       failedCount: 0,
+      statusVersion: 1n,
       createdAtUnixMs: 1700000100000n,
     });
 
@@ -195,8 +211,9 @@ describe("upsertMessageInCache status transition guards", () => {
     expect(cached[0]?.deliveredCount).toBe(1);
     expect(cached[0]?.pendingCount).toBe(1);
     expect(cached[0]?.failedCount).toBe(1);
+    expect(cached[0]?.statusVersion).toBe(3n);
 
-    // A retry response can lower failedCount when deliveredCount has not regressed.
+    // Higher-version retry response (v4) resets failedCount cleanly.
     const retryPending = create(MessageSchema, {
       id: "msg-group-2",
       conversationId: "grp-1",
@@ -205,11 +222,10 @@ describe("upsertMessageInCache status transition guards", () => {
       deliveredCount: 1,
       pendingCount: 2,
       failedCount: 0,
+      statusVersion: 4n,
       createdAtUnixMs: 1700000100000n,
     });
-    upsertMessageInCache(queryClient, retryPending, {
-      allowRetryTransition: true,
-    });
+    upsertMessageInCache(queryClient, retryPending);
     cached = flattenChronologicalMessages(
       queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
         queryKeys.messages("grp-1"),
@@ -218,24 +234,12 @@ describe("upsertMessageInCache status transition guards", () => {
     expect(cached[0]?.deliveredCount).toBe(1);
     expect(cached[0]?.pendingCount).toBe(2);
     expect(cached[0]?.failedCount).toBe(0);
-
-    // Even with allowRetryTransition, a lower deliveredCount must not overwrite progress.
-    upsertMessageInCache(queryClient, stalePending, {
-      allowRetryTransition: true,
-    });
-    cached = flattenChronologicalMessages(
-      queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
-        queryKeys.messages("grp-1"),
-      ),
-    );
-    expect(cached[0]?.deliveredCount).toBe(1);
-    expect(cached[0]?.pendingCount).toBe(2);
-    expect(cached[0]?.failedCount).toBe(0);
+    expect(cached[0]?.statusVersion).toBe(4n);
   });
 });
 
 describe("updateMessageDeliveryInCache", () => {
-  it("patches status and delivery counts for a cached message", () => {
+  it("patches status, delivery counts, and statusVersion for a cached message", () => {
     const queryClient = new QueryClient();
     seedMessages(queryClient, "grp-1", [
       create(MessageSchema, {
@@ -246,6 +250,7 @@ describe("updateMessageDeliveryInCache", () => {
         deliveredCount: 0,
         pendingCount: 3,
         failedCount: 0,
+        statusVersion: 1n,
       }),
     ]);
 
@@ -256,6 +261,7 @@ describe("updateMessageDeliveryInCache", () => {
       deliveredCount: 1,
       pendingCount: 1,
       failedCount: 1,
+      statusVersion: 3n,
     });
     expect(updated).toBe(true);
 
@@ -267,6 +273,27 @@ describe("updateMessageDeliveryInCache", () => {
     expect(cached[0]?.deliveredCount).toBe(1);
     expect(cached[0]?.pendingCount).toBe(1);
     expect(cached[0]?.failedCount).toBe(1);
+    expect(cached[0]?.statusVersion).toBe(3n);
+
+    // Stale delivery counts (v2) are rejected after newer counts (v3).
+    updateMessageDeliveryInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-1",
+      status: MessageStatus.PENDING,
+      deliveredCount: 1,
+      pendingCount: 2,
+      failedCount: 0,
+      statusVersion: 2n,
+    });
+    const afterStale = flattenChronologicalMessages(
+      queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
+        queryKeys.messages("grp-1"),
+      ),
+    );
+    expect(afterStale[0]?.deliveredCount).toBe(1);
+    expect(afterStale[0]?.pendingCount).toBe(1);
+    expect(afterStale[0]?.failedCount).toBe(1);
+    expect(afterStale[0]?.statusVersion).toBe(3n);
 
     const missing = updateMessageDeliveryInCache(queryClient, {
       conversationId: "grp-1",
@@ -275,11 +302,85 @@ describe("updateMessageDeliveryInCache", () => {
       deliveredCount: 1,
       pendingCount: 0,
       failedCount: 0,
+      statusVersion: 2n,
     });
     expect(missing).toBe(false);
   });
 
-  it("blocks out-of-order status and delivery regressions in updateMessageStatusInCache and updateMessageDeliveryInCache", () => {
+  it("enriches same-version MessageDeliveryChanged and MessageStatusChanged pairs", () => {
+    const queryClient = new QueryClient();
+    seedMessages(queryClient, "grp-1", [
+      create(MessageSchema, {
+        id: "msg-pair",
+        conversationId: "grp-1",
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.PENDING,
+        deliveredCount: 0,
+        pendingCount: 1,
+        failedCount: 0,
+        statusVersion: 1n,
+      }),
+    ]);
+
+    // Delivery event arrives first at v2, then status event at v2 carries errorMessage.
+    updateMessageDeliveryInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-pair",
+      status: MessageStatus.FAILED,
+      deliveredCount: 0,
+      pendingCount: 0,
+      failedCount: 1,
+      statusVersion: 2n,
+    });
+    updateMessageStatusInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-pair",
+      status: MessageStatus.FAILED,
+      errorMessage: "Peer offline",
+      statusVersion: 2n,
+    });
+
+    let cached = flattenChronologicalMessages(
+      queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
+        queryKeys.messages("grp-1"),
+      ),
+    );
+    expect(cached[0]?.status).toBe(MessageStatus.FAILED);
+    expect(cached[0]?.errorMessage).toBe("Peer offline");
+    expect(cached[0]?.failedCount).toBe(1);
+    expect(cached[0]?.statusVersion).toBe(2n);
+
+    // Retry emits v3 delivery + v3 status clearing errorMessage.
+    updateMessageDeliveryInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-pair",
+      status: MessageStatus.PENDING,
+      deliveredCount: 0,
+      pendingCount: 1,
+      failedCount: 0,
+      statusVersion: 3n,
+    });
+    updateMessageStatusInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-pair",
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+      statusVersion: 3n,
+    });
+
+    cached = flattenChronologicalMessages(
+      queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
+        queryKeys.messages("grp-1"),
+      ),
+    );
+    expect(cached[0]?.status).toBe(MessageStatus.PENDING);
+    expect(cached[0]?.errorMessage).toBe("");
+    expect(cached[0]?.pendingCount).toBe(1);
+    expect(cached[0]?.failedCount).toBe(0);
+    expect(cached[0]?.statusVersion).toBe(3n);
+  });
+
+  it("blocks out-of-order status and delivery regressions for unversioned snapshots", () => {
     const queryClient = new QueryClient();
     seedMessages(queryClient, "grp-1", [
       create(MessageSchema, {
@@ -302,7 +403,6 @@ describe("updateMessageDeliveryInCache", () => {
       }),
     ]);
 
-    // Stale SSE status change cannot regress SENT -> PENDING or SENT -> FAILED.
     updateMessageStatusInCache(queryClient, {
       conversationId: "grp-1",
       messageId: "msg-sent",
@@ -316,7 +416,6 @@ describe("updateMessageDeliveryInCache", () => {
       errorMessage: "stale error",
     });
 
-    // Stale SSE delivery update cannot regress SENT -> PENDING or decrease deliveredCount.
     updateMessageDeliveryInCache(queryClient, {
       conversationId: "grp-1",
       messageId: "msg-sent",
@@ -350,7 +449,49 @@ describe("updateMessageDeliveryInCache", () => {
 });
 
 describe("mergeMessageStatus", () => {
-  it("enforces monotonic status and count invariants", () => {
+  it("orders versioned snapshots strictly by statusVersion", () => {
+    const pendingV1 = {
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+      deliveredCount: 0,
+      pendingCount: 2,
+      failedCount: 0,
+      statusVersion: 1n,
+    };
+    const failedV2 = {
+      status: MessageStatus.FAILED,
+      errorMessage: "unreachable",
+      deliveredCount: 1,
+      pendingCount: 0,
+      failedCount: 1,
+      statusVersion: 2n,
+    };
+    const retryPendingV3 = {
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+      deliveredCount: 1,
+      pendingCount: 1,
+      failedCount: 0,
+      statusVersion: 3n,
+    };
+
+    // Lower version is rejected even for FAILED -> PENDING
+    expect(mergeMessageStatus(failedV2, pendingV1)).toEqual(failedV2);
+    // Equal version keeps current
+    expect(
+      mergeMessageStatus(failedV2, { ...retryPendingV3, statusVersion: 2n }),
+    ).toEqual(failedV2);
+    // Higher version is accepted (FAILED v2 -> PENDING v3 retry)
+    expect(mergeMessageStatus(failedV2, retryPendingV3)).toEqual(
+      retryPendingV3,
+    );
+    // Stale delivery counts (v2) rejected after newer counts (v3)
+    expect(mergeMessageStatus(retryPendingV3, failedV2)).toEqual(
+      retryPendingV3,
+    );
+  });
+
+  it("enforces monotonic fallback invariants when either version is 0n", () => {
     const sent = {
       status: MessageStatus.SENT,
       errorMessage: "",
@@ -380,28 +521,9 @@ describe("mergeMessageStatus", () => {
       failedCount: 0,
     };
 
-    expect(
-      mergeMessageStatus(sent, pending, { allowRetryTransition: true }),
-    ).toEqual(sent);
+    expect(mergeMessageStatus(sent, pending)).toEqual(sent);
     expect(mergeMessageStatus(sent, failed)).toEqual(sent);
     expect(mergeMessageStatus(received, pending)).toEqual(received);
     expect(mergeMessageStatus(failed, pending)).toEqual(failed);
-    expect(
-      mergeMessageStatus(
-        failed,
-        { ...pending, deliveredCount: 1, pendingCount: 1 },
-        { allowRetryTransition: true },
-      ),
-    ).toEqual({
-      status: MessageStatus.PENDING,
-      errorMessage: "",
-      deliveredCount: 1,
-      pendingCount: 1,
-      failedCount: 0,
-    });
-    // Retry cannot decrease deliveredCount.
-    expect(
-      mergeMessageStatus(failed, pending, { allowRetryTransition: true }),
-    ).toEqual(failed);
   });
 });

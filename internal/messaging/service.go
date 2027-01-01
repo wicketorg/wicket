@@ -437,15 +437,17 @@ func (s *Service) RetryMessage(
 					return fmt.Errorf("count message deliveries: %w", countErr)
 				}
 				agg := ComputeAggregateGroupStatus(counts, "No active recipients remain for retry.")
+				statusVersion := msgRow.StatusVersion
 				statusChanged := msgRow.Status != agg.DBStatus
 				if statusChanged || (agg.DBStatus == statusFailed && msgRow.ErrorMessage != agg.ErrorMessage) {
-					if _, updErr := q.UpdateMessageStatus(ctx, sqlcgen.UpdateMessageStatusParams{
+					updated, updErr := q.UpdateMessageStatus(ctx, sqlcgen.UpdateMessageStatusParams{
 						Status:       agg.DBStatus,
 						ErrorMessage: agg.ErrorMessage,
 						UpdatedAt:    nowMs,
 						ID:           msgRow.ID,
 						FromStatus:   msgRow.Status,
-					}); updErr != nil {
+					})
+					if updErr != nil {
 						if errors.Is(updErr, sql.ErrNoRows) {
 							slog.Warn("messaging: guarded retry status update rejected",
 								"message_id", msgRow.PublicID,
@@ -456,6 +458,8 @@ func (s *Service) RetryMessage(
 						} else {
 							return fmt.Errorf("update group message status: %w", updErr)
 						}
+					} else {
+						statusVersion = updated.StatusVersion
 					}
 				}
 				if statusChanged {
@@ -463,7 +467,13 @@ func (s *Service) RetryMessage(
 						ctx,
 						s.store,
 						q,
-						events.MessageStatusChanged(msgRow.PublicID, conv.PublicID, agg.ProtoStatus, agg.ErrorMessage),
+						events.MessageStatusChanged(
+							msgRow.PublicID,
+							conv.PublicID,
+							agg.ProtoStatus,
+							agg.ErrorMessage,
+							uint64(statusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
+						),
 						nowMs,
 					)
 					if stErr != nil {
@@ -540,6 +550,7 @@ func (s *Service) RetryMessage(
 					deliveredCount,
 					pendingCount,
 					failedCount,
+					uint64(updated.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 				),
 				nowMs,
 			)
@@ -553,7 +564,13 @@ func (s *Service) RetryMessage(
 					ctx,
 					s.store,
 					q,
-					events.MessageStatusChanged(updated.PublicID, conv.PublicID, wicketv1.MessageStatus_MESSAGE_STATUS_PENDING, ""),
+					events.MessageStatusChanged(
+						updated.PublicID,
+						conv.PublicID,
+						wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+						"",
+						uint64(updated.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
+					),
 					nowMs,
 				)
 				if stErr != nil {
@@ -613,7 +630,13 @@ func (s *Service) RetryMessage(
 			ctx,
 			s.store,
 			q,
-			events.MessageStatusChanged(updated.PublicID, conv.PublicID, wicketv1.MessageStatus_MESSAGE_STATUS_PENDING, ""),
+			events.MessageStatusChanged(
+				updated.PublicID,
+				conv.PublicID,
+				wicketv1.MessageStatus_MESSAGE_STATUS_PENDING,
+				"",
+				uint64(updated.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
+			),
 			nowMs,
 		)
 		if evErr != nil {
@@ -1323,6 +1346,7 @@ func messageToProto(row sqlcgen.Message, conversationPublicID string) *wicketv1.
 		VaultNonce:      row.VaultNonce,
 		VaultCiphertext: row.VaultCiphertext,
 		SenderKeyId:     row.SenderKeyID,
+		StatusVersion:   uint64(row.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 	}
 }
 
@@ -1370,6 +1394,7 @@ func (s *Service) listMessageRowToProto(row sqlcgen.ListMessagesRow, conversatio
 		VaultCiphertext:   row.VaultCiphertext,
 		SenderKeyId:       row.SenderKeyID,
 		SignedEnvelope:    signedEnv,
+		StatusVersion:     uint64(row.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 	}, nil
 }
 
@@ -1456,6 +1481,7 @@ func (s *Service) conversationRowToProto(row sqlcgen.ListConversationsWithDetail
 			VaultCiphertext:   row.LastMessageVaultCiphertext,
 			SenderKeyId:       row.LastMessageSenderKeyID.String,
 			SignedEnvelope:    lastSignedEnv,
+			StatusVersion:     uint64(row.LastMessageStatusVersion), //nolint:gosec // status_version is guaranteed >= 1 (or 0 via COALESCE)
 		}
 	}
 	return conv, nil

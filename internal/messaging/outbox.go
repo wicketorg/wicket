@@ -541,14 +541,17 @@ func (w *OutboxWorker) finalizeDelivery(
 
 			agg := ComputeAggregateGroupStatus(counts, errMsg, current.ErrorMessage)
 
+			statusVersion := current.StatusVersion
 			statusChanged := current.Status == statusPending && current.Status != agg.DBStatus
+			statusUpdated := false
 			if current.Status == statusPending && (statusChanged || (agg.DBStatus == statusFailed && current.ErrorMessage != agg.ErrorMessage)) {
-				if _, updErr := q.UpdatePendingMessageStatus(dbCtx, sqlcgen.UpdatePendingMessageStatusParams{
+				updated, updErr := q.UpdatePendingMessageStatus(dbCtx, sqlcgen.UpdatePendingMessageStatusParams{
 					Status:       agg.DBStatus,
 					ErrorMessage: agg.ErrorMessage,
 					UpdatedAt:    nowMs,
 					ID:           msg.ID,
-				}); updErr != nil {
+				})
+				if updErr != nil {
 					if errors.Is(updErr, sql.ErrNoRows) {
 						statusChanged = false
 						w.logger.Warn("outbox: aggregate group message status transition rejected",
@@ -558,7 +561,20 @@ func (w *OutboxWorker) finalizeDelivery(
 					} else {
 						return fmt.Errorf("update aggregated group message status: %w", updErr)
 					}
+				} else {
+					statusVersion = updated.StatusVersion
+					statusUpdated = true
 				}
+			}
+			if !statusUpdated && affected > 0 {
+				bumped, bumpErr := q.BumpMessageStatusVersion(dbCtx, sqlcgen.BumpMessageStatusVersionParams{
+					UpdatedAt: nowMs,
+					ID:        msg.ID,
+				})
+				if bumpErr != nil {
+					return fmt.Errorf("bump group message status version: %w", bumpErr)
+				}
+				statusVersion = bumped
 			}
 
 			evDeliv, evErr := events.InsertTx(
@@ -572,6 +588,7 @@ func (w *OutboxWorker) finalizeDelivery(
 					int32(counts.DeliveredCount), //nolint:gosec // group member count is bounded by 50
 					int32(counts.PendingCount),   //nolint:gosec // group member count is bounded by 50
 					int32(counts.FailedCount),    //nolint:gosec // group member count is bounded by 50
+					uint64(statusVersion),        //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
 				),
 				nowMs,
 			)
@@ -585,7 +602,13 @@ func (w *OutboxWorker) finalizeDelivery(
 					dbCtx,
 					w.store,
 					q,
-					events.MessageStatusChanged(msg.PublicID, conv.PublicID, agg.ProtoStatus, agg.ErrorMessage),
+					events.MessageStatusChanged(
+						msg.PublicID,
+						conv.PublicID,
+						agg.ProtoStatus,
+						agg.ErrorMessage,
+						uint64(statusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
+					),
 					nowMs,
 				)
 				if stErr != nil {
@@ -605,12 +628,13 @@ func (w *OutboxWorker) finalizeDelivery(
 			return nil
 		}
 
-		if _, updErr := q.UpdatePendingMessageStatus(dbCtx, sqlcgen.UpdatePendingMessageStatusParams{
+		updated, updErr := q.UpdatePendingMessageStatus(dbCtx, sqlcgen.UpdatePendingMessageStatusParams{
 			Status:       dbStatus,
 			ErrorMessage: errMsg,
 			UpdatedAt:    nowMs,
 			ID:           msg.ID,
-		}); updErr != nil {
+		})
+		if updErr != nil {
 			if errors.Is(updErr, sql.ErrNoRows) {
 				w.logger.Warn("outbox: dm message status transition rejected",
 					"message_id", msg.PublicID,
@@ -625,7 +649,13 @@ func (w *OutboxWorker) finalizeDelivery(
 			dbCtx,
 			w.store,
 			q,
-			events.MessageStatusChanged(msg.PublicID, conv.PublicID, protoStatus, errMsg),
+			events.MessageStatusChanged(
+				msg.PublicID,
+				conv.PublicID,
+				protoStatus,
+				errMsg,
+				uint64(updated.StatusVersion), //nolint:gosec // status_version is guaranteed >= 1 by DB CHECK constraint
+			),
 			nowMs,
 		)
 		if evErr != nil {
