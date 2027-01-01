@@ -3,24 +3,6 @@ SELECT id, identity_binding_proto, prf_wrapped_master_key, prf_salt, prf_credent
 FROM owner_key_vault
 WHERE id = 1;
 
--- name: UpsertOwnerKeyVault :one
-INSERT INTO owner_key_vault (
-    id,
-    identity_binding_proto,
-    prf_wrapped_master_key,
-    prf_salt,
-    prf_credential_id,
-    updated_at
-)
-VALUES (1, ?, ?, ?, ?, ?)
-ON CONFLICT (id) DO UPDATE SET
-    identity_binding_proto = excluded.identity_binding_proto,
-    prf_wrapped_master_key = excluded.prf_wrapped_master_key,
-    prf_salt = excluded.prf_salt,
-    prf_credential_id = excluded.prf_credential_id,
-    updated_at = excluded.updated_at
-RETURNING id, identity_binding_proto, prf_wrapped_master_key, prf_salt, prf_credential_id, updated_at;
-
 -- name: UpdateOwnerKeyVaultBindingIfMatches :execrows
 UPDATE owner_key_vault
 SET identity_binding_proto = ?, updated_at = ?
@@ -40,12 +22,12 @@ VALUES (1, ?, ?, ?, ?, ?);
 -- name: UpdateOwnerKeyVaultPRF :one
 UPDATE owner_key_vault
 SET
-    identity_binding_proto = ?,
-    prf_wrapped_master_key = ?,
-    prf_salt = ?,
-    prf_credential_id = ?,
-    updated_at = ?
-WHERE id = 1
+    identity_binding_proto = sqlc.arg(identity_binding_proto),
+    prf_wrapped_master_key = sqlc.arg(prf_wrapped_master_key),
+    prf_salt = sqlc.arg(prf_salt),
+    prf_credential_id = sqlc.arg(prf_credential_id),
+    updated_at = sqlc.arg(updated_at)
+WHERE id = 1 AND identity_binding_proto = sqlc.arg(expected_identity_binding_proto)
 RETURNING id, identity_binding_proto, prf_wrapped_master_key, prf_salt, prf_credential_id, updated_at;
 
 -- name: DeleteAllOwnerPreKeys :exec
@@ -127,7 +109,11 @@ WHERE session_id = ? AND version = ?;
 -- name: UpdateMessageVaultCiphertext :execrows
 UPDATE messages
 SET vault_nonce = ?, vault_ciphertext = ?, updated_at = ?
-WHERE conversation_id = ? AND public_id = ?;
+WHERE conversation_id = ?
+  AND public_id = ?
+  AND is_system = 0
+  AND vault_nonce IS NULL
+  AND vault_ciphertext IS NULL;
 
 -- name: InsertPendingSenderKeyDistribution :execrows
 INSERT OR IGNORE INTO pending_sender_key_distributions (
@@ -174,8 +160,11 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: AckPendingSenderKeyDistribution :execrows
 UPDATE pending_sender_key_distributions
-SET acked_at = COALESCE(acked_at, ?)
-WHERE distribution_id = ?;
+SET acked_at = CASE
+    WHEN CAST(sqlc.arg(acked_at) AS INTEGER) < created_at THEN created_at
+    ELSE CAST(sqlc.arg(acked_at) AS INTEGER)
+END
+WHERE distribution_id = sqlc.arg(distribution_id) AND acked_at IS NULL;
 
 -- name: PruneAckedPendingSenderKeyDistributions :execrows
 DELETE FROM pending_sender_key_distributions

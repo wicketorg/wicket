@@ -276,4 +276,32 @@ describe("WicketApp handleUnauthenticated", () => {
       await screen.findByRole("heading", { name: "Sign in to Wicket" }),
     ).toBeInTheDocument();
   });
+
+  it("gates useEventStream while vaultState is needs_setup and connects once Recovery Kit is confirmed", async () => {
+    const user = userEvent.setup();
+    const { clients, client } = createMockClients();
+    client.getKeyVault.mockResolvedValueOnce(
+      create(GetKeyVaultResponseSchema, { exists: false }),
+    );
+
+    renderApp(clients, "/chats", undefined, {
+      keyCache: createMemoryKeyCache(),
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Save your Recovery Kit" }),
+    ).toBeInTheDocument();
+    expect(client.subscribeEvents).not.toHaveBeenCalled();
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "I have saved my Recovery Kit" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Continue to Wicket" }),
+    );
+
+    await waitFor(() => {
+      expect(client.subscribeEvents).toHaveBeenCalledTimes(1);
+    });
+  });
 });

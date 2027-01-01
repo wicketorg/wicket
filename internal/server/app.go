@@ -433,6 +433,9 @@ func (a *App) StartBackground(ctx context.Context) {
 	a.bgWG.Go(func() {
 		a.ControlOutbox.Run(bgCtx)
 	})
+	a.bgWG.Go(func() {
+		a.E2EE.RunPairingSweeper(bgCtx, 0)
+	})
 }
 
 // SignalBackgroundStop immediately cancels background workers and closes the

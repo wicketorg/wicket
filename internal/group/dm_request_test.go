@@ -913,12 +913,14 @@ func TestListDMRequestsMultipleSharedGroupsSortedAndExcludesLeft(t *testing.T) {
 	}
 	for _, g := range groups {
 		var leftAt sql.NullInt64
+		ownRole := group.RoleMember
 		if g.left {
 			leftAt = sql.NullInt64{Int64: nowMs, Valid: true}
+			ownRole = ""
 		}
 		conv, insErr := alice.store.Writer().InsertGroupConversation(t.Context(), sqlcgen.InsertGroupConversationParams{
 			PublicID:  g.id,
-			OwnRole:   group.RoleMember,
+			OwnRole:   ownRole,
 			LeftAt:    leftAt,
 			CreatedAt: nowMs,
 			UpdatedAt: nowMs,

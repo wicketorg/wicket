@@ -275,7 +275,7 @@ func TestLeaveAndRemovePruneOutboxesAndDeliverDepartureNotices(t *testing.T) {
 	}
 
 	// Mark Carol's delivery as sent so removing Bob settles the message to 'sent'.
-	if err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
+	if _, err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
 		Status:       "sent",
 		ErrorMessage: "",
 		UpdatedAt:    nowMs,

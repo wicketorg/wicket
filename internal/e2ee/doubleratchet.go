@@ -232,25 +232,112 @@ type skippedKeyID struct {
 	n     uint32
 }
 
+// RatchetPhase represents the closed 3-phase lifecycle of a Double Ratchet session.
+type RatchetPhase interface {
+	ratchetPhase()
+}
+
+// RatchetPhaseInitiatorPendingInit is the initial initiator state before receiving
+// the responder's first reply.
+type RatchetPhaseInitiatorPendingInit struct {
+	DHrPub      [X25519KeySize]byte
+	CKs         [32]byte
+	PendingInit *InitExt
+}
+
+func (*RatchetPhaseInitiatorPendingInit) ratchetPhase() {}
+
+// RatchetPhaseResponderAwaitingFirstMsg is the initial responder state before
+// receiving the initiator's first message.
+type RatchetPhaseResponderAwaitingFirstMsg struct{}
+
+func (*RatchetPhaseResponderAwaitingFirstMsg) ratchetPhase() {}
+
+// RatchetPhaseEstablished is the steady-state ratchet phase after at least one
+// DH ratchet step has established both sending and receiving chains.
+type RatchetPhaseEstablished struct {
+	DHrPub [X25519KeySize]byte
+	CKs    [32]byte
+	CKr    [32]byte
+}
+
+func (*RatchetPhaseEstablished) ratchetPhase() {}
+
+func validateInitExt(ext *InitExt) error {
+	if ext == nil {
+		return fmt.Errorf("%w: missing init_ext", ErrInvalidHeader)
+	}
+	if len(ext.EphemeralX25519Pub) != X25519KeySize || isAllZero(ext.EphemeralX25519Pub) {
+		return fmt.Errorf("%w: invalid init_ext EK_A_pub", ErrInvalidHeader)
+	}
+	if len(ext.KEMCiphertext) != MLKEM768CiphertextSize {
+		return fmt.Errorf("%w: invalid init_ext KEM_CT length", ErrInvalidHeader)
+	}
+	if err := ext.IdentityPub.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidHeader, err)
+	}
+	if len(ext.OwnerE2EEBindingProto) == 0 {
+		return ErrMissingBinding
+	}
+	return nil
+}
+
 // DoubleRatchetSession holds the full mutable state of a pairwise Double Ratchet session.
 type DoubleRatchetSession struct {
 	RK                       [32]byte
 	DHsPriv                  [X25519KeySize]byte
 	DHsPub                   [X25519KeySize]byte
-	HasDHr                   bool
-	DHrPub                   [X25519KeySize]byte
-	HasCKs                   bool
-	CKs                      [32]byte
-	HasCKr                   bool
-	CKr                      [32]byte
+	Phase                    RatchetPhase
 	Ns                       uint32
 	Nr                       uint32
 	PN                       uint32
-	PendingInit              *InitExt
 	AcceptedInitOPKID        uint32
 	AcceptedInitFingerprints [][sha256.Size]byte
 	Skipped                  map[skippedKeyID][32]byte
 	SkippedOrder             []skippedKeyID
+}
+
+func isNilRatchetPhase(phase RatchetPhase) bool {
+	switch p := phase.(type) {
+	case *RatchetPhaseInitiatorPendingInit:
+		return p == nil
+	case *RatchetPhaseResponderAwaitingFirstMsg:
+		return p == nil
+	case *RatchetPhaseEstablished:
+		return p == nil
+	default:
+		return true
+	}
+}
+
+// HasPendingInit reports whether s is still in the initiator pending-init phase.
+func (s *DoubleRatchetSession) HasPendingInit() bool {
+	p, ok := s.Phase.(*RatchetPhaseInitiatorPendingInit)
+	return ok && p != nil
+}
+
+// HasReceivingChain reports whether s has an established receiving chain.
+func (s *DoubleRatchetSession) HasReceivingChain() bool {
+	p, ok := s.Phase.(*RatchetPhaseEstablished)
+	return ok && p != nil
+}
+
+// DHrPub returns the current remote DH public key and true when set.
+func (s *DoubleRatchetSession) DHrPub() ([X25519KeySize]byte, bool) {
+	switch p := s.Phase.(type) {
+	case *RatchetPhaseInitiatorPendingInit:
+		if p == nil {
+			return [X25519KeySize]byte{}, false
+		}
+		return p.DHrPub, true
+	case *RatchetPhaseEstablished:
+		if p == nil {
+			return [X25519KeySize]byte{}, false
+		}
+		return p.DHrPub, true
+	default:
+		return [X25519KeySize]byte{}, false
+	}
 }
 
 // NewInitiatorSession initializes Alice's Double Ratchet session after PQXDH.
@@ -260,8 +347,11 @@ func NewInitiatorSession(sk [32]byte, bobSPKX25519Pub []byte, initExt *InitExt) 
 
 // NewInitiatorSessionWithDH initializes Alice's session with an optional deterministic DHs private key.
 func NewInitiatorSessionWithDH(sk [32]byte, bobSPKX25519Pub, dhsPrivBytes []byte, initExt *InitExt) (*DoubleRatchetSession, error) {
-	if len(bobSPKX25519Pub) != X25519KeySize {
+	if len(bobSPKX25519Pub) != X25519KeySize || isAllZero(bobSPKX25519Pub) {
 		return nil, fmt.Errorf("%w: invalid bob spk x25519 pub", ErrInvalidKey)
+	}
+	if err := validateInitExt(initExt); err != nil {
+		return nil, err
 	}
 	var dhsPriv *ecdh.PrivateKey
 	var err error
@@ -283,31 +373,45 @@ func NewInitiatorSessionWithDH(sk [32]byte, bobSPKX25519Pub, dhsPrivBytes []byte
 		return nil, err
 	}
 
+	var dhrPub [X25519KeySize]byte
+	copy(dhrPub[:], bobSPKX25519Pub)
 	s := &DoubleRatchetSession{
-		RK:          rk,
-		HasDHr:      true,
-		HasCKs:      true,
-		CKs:         cks,
-		PendingInit: cloneInitExt(initExt),
-		Skipped:     make(map[skippedKeyID][32]byte),
+		RK: rk,
+		Phase: &RatchetPhaseInitiatorPendingInit{
+			DHrPub:      dhrPub,
+			CKs:         cks,
+			PendingInit: cloneInitExt(initExt),
+		},
+		Skipped: make(map[skippedKeyID][32]byte),
 	}
 	copy(s.DHsPriv[:], dhsPriv.Bytes())
 	copy(s.DHsPub[:], dhsPriv.PublicKey().Bytes())
-	copy(s.DHrPub[:], bobSPKX25519Pub)
 	return s, nil
 }
 
 // NewResponderSession initializes Bob's Double Ratchet session after PQXDHRespond.
 func NewResponderSession(sk [32]byte, bobSPKX25519Priv *ecdh.PrivateKey) (*DoubleRatchetSession, error) {
+	return NewResponderSessionWithAcceptedInit(sk, bobSPKX25519Priv, nil)
+}
+
+// NewResponderSessionWithAcceptedInit initializes Bob's Double Ratchet session after PQXDHRespond,
+// optionally pre-seeding accepted init fingerprint replay state (matching Rust new_responder).
+func NewResponderSessionWithAcceptedInit(sk [32]byte, bobSPKX25519Priv *ecdh.PrivateKey, acceptedInit *InitExt) (*DoubleRatchetSession, error) {
 	if bobSPKX25519Priv == nil {
 		return nil, fmt.Errorf("%w: nil bob spk x25519 private key", ErrInvalidKey)
 	}
 	s := &DoubleRatchetSession{
 		RK:      sk,
+		Phase:   &RatchetPhaseResponderAwaitingFirstMsg{},
 		Skipped: make(map[skippedKeyID][32]byte),
 	}
 	copy(s.DHsPriv[:], bobSPKX25519Priv.Bytes())
 	copy(s.DHsPub[:], bobSPKX25519Priv.PublicKey().Bytes())
+	if acceptedInit != nil {
+		if err := s.RecordAcceptedInit(acceptedInit); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
 }
 
@@ -317,7 +421,34 @@ func (s *DoubleRatchetSession) Clone() *DoubleRatchetSession {
 		return nil
 	}
 	cp := *s
-	cp.PendingInit = cloneInitExt(s.PendingInit)
+	switch p := s.Phase.(type) {
+	case *RatchetPhaseInitiatorPendingInit:
+		if p == nil {
+			cp.Phase = nil
+		} else {
+			cp.Phase = &RatchetPhaseInitiatorPendingInit{
+				DHrPub:      p.DHrPub,
+				CKs:         p.CKs,
+				PendingInit: cloneInitExt(p.PendingInit),
+			}
+		}
+	case *RatchetPhaseResponderAwaitingFirstMsg:
+		if p == nil {
+			cp.Phase = nil
+		} else {
+			cp.Phase = &RatchetPhaseResponderAwaitingFirstMsg{}
+		}
+	case *RatchetPhaseEstablished:
+		if p == nil {
+			cp.Phase = nil
+		} else {
+			cp.Phase = &RatchetPhaseEstablished{
+				DHrPub: p.DHrPub,
+				CKs:    p.CKs,
+				CKr:    p.CKr,
+			}
+		}
+	}
 	cp.AcceptedInitFingerprints = slices.Clone(s.AcceptedInitFingerprints)
 	cp.Skipped = make(map[skippedKeyID][32]byte, len(s.Skipped))
 	maps.Copy(cp.Skipped, s.Skipped)
@@ -362,8 +493,30 @@ func (s *DoubleRatchetSession) encryptWithNonce(cipherSuite, senderIdentityID, r
 	if err := validateDRCipherSuite(cipherSuite); err != nil {
 		return EncryptedPayload{}, err
 	}
-	if !s.HasCKs {
-		return EncryptedPayload{}, fmt.Errorf("%w: sending chain not initialized", ErrInvalidKey)
+	var cks *[32]byte
+	var pendingInit *InitExt
+	switch p := s.Phase.(type) {
+	case *RatchetPhaseInitiatorPendingInit:
+		if p == nil {
+			return EncryptedPayload{}, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
+		}
+		if p.PendingInit == nil {
+			return EncryptedPayload{}, fmt.Errorf("%w: initiator phase missing pending_init", ErrInvalidState)
+		}
+		cks = &p.CKs
+		pendingInit = p.PendingInit
+	case *RatchetPhaseEstablished:
+		if p == nil {
+			return EncryptedPayload{}, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
+		}
+		cks = &p.CKs
+	case *RatchetPhaseResponderAwaitingFirstMsg:
+		if p == nil {
+			return EncryptedPayload{}, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
+		}
+		return EncryptedPayload{}, fmt.Errorf("%w: sending chain not initialized", ErrInvalidState)
+	default:
+		return EncryptedPayload{}, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
 	}
 	if s.Ns == math.MaxUint32 {
 		return EncryptedPayload{}, ErrChainExhausted
@@ -380,16 +533,16 @@ func (s *DoubleRatchetSession) encryptWithNonce(cipherSuite, senderIdentityID, r
 		PN:    s.PN,
 		N:     s.Ns,
 	}
-	if s.PendingInit != nil {
+	if pendingInit != nil {
 		hdr.Flags = drHeaderFlagInit
-		hdr.InitExt = cloneInitExt(s.PendingInit)
+		hdr.InitExt = cloneInitExt(pendingInit)
 	}
 	headerBytes, err := MarshalHeader(hdr)
 	if err != nil {
 		return EncryptedPayload{}, err
 	}
 
-	nextCKs, msgKey, err := KDFCK(s.CKs[:])
+	nextCKs, msgKey, err := KDFCK(cks[:])
 	if err != nil {
 		return EncryptedPayload{}, err
 	}
@@ -401,7 +554,7 @@ func (s *DoubleRatchetSession) encryptWithNonce(cipherSuite, senderIdentityID, r
 		return EncryptedPayload{}, err
 	}
 
-	s.CKs = nextCKs
+	*cks = nextCKs
 	s.Ns++
 	return EncryptedPayload{
 		CipherSuite: cipherSuite,
@@ -444,7 +597,11 @@ func (s *DoubleRatchetSession) DecryptWithDH(senderIdentityID, recipientIdentity
 	if err != nil {
 		return InnerPlaintext{}, err
 	}
+	if isNilRatchetPhase(s.Phase) {
+		return InnerPlaintext{}, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
+	}
 	var initFP [sha256.Size]byte
+	_, hasDHr := s.DHrPub()
 	if hdr.Flags == drHeaderFlagInit && hdr.InitExt != nil {
 		initFP, err = acceptedInitFingerprint(hdr.InitExt)
 		if err != nil {
@@ -453,7 +610,7 @@ func (s *DoubleRatchetSession) DecryptWithDH(senderIdentityID, recipientIdentity
 		// B2: Reject unknown OPK=0 INIT headers attempting to re-initialize an established session.
 		if hdr.InitExt.OneTimePreKeyID == 0 &&
 			!slices.Contains(s.AcceptedInitFingerprints, initFP) &&
-			(len(s.AcceptedInitFingerprints) > 0 || s.HasDHr) {
+			(len(s.AcceptedInitFingerprints) > 0 || hasDHr) {
 			return InnerPlaintext{}, ErrReplayRejected
 		}
 	}
@@ -482,7 +639,8 @@ func (s *DoubleRatchetSession) DecryptWithDH(senderIdentityID, recipientIdentity
 		return pt, nil
 	}
 
-	if !next.HasDHr || hdrDH != next.DHrPub {
+	curDHr, nextHasDHr := next.DHrPub()
+	if !nextHasDHr || hdrDH != curDHr {
 		if skipErr := next.skipMessageKeys(hdr.PN); skipErr != nil {
 			return InnerPlaintext{}, skipErr
 		}
@@ -491,8 +649,9 @@ func (s *DoubleRatchetSession) DecryptWithDH(senderIdentityID, recipientIdentity
 		}
 	}
 
-	if !next.HasCKr {
-		return InnerPlaintext{}, ErrInvalidHeader
+	est, ok := next.Phase.(*RatchetPhaseEstablished)
+	if !ok || est == nil {
+		return InnerPlaintext{}, ErrInvalidState
 	}
 	if hdr.N < next.Nr {
 		return InnerPlaintext{}, ErrDuplicateOrStaleMessage
@@ -500,7 +659,7 @@ func (s *DoubleRatchetSession) DecryptWithDH(senderIdentityID, recipientIdentity
 	if skipErr := next.skipMessageKeys(hdr.N); skipErr != nil {
 		return InnerPlaintext{}, skipErr
 	}
-	nextCKr, mk, err := KDFCK(next.CKr[:])
+	nextCKr, mk, err := KDFCK(est.CKr[:])
 	if err != nil {
 		return InnerPlaintext{}, err
 	}
@@ -509,7 +668,7 @@ func (s *DoubleRatchetSession) DecryptWithDH(senderIdentityID, recipientIdentity
 	if err != nil {
 		return InnerPlaintext{}, err
 	}
-	next.CKr = nextCKr
+	est.CKr = nextCKr
 	if next.Nr == math.MaxUint32 {
 		return InnerPlaintext{}, ErrChainExhausted
 	}
@@ -533,7 +692,8 @@ func openAndUnpad(mk [32]byte, nonce, aad, ct []byte) (InnerPlaintext, error) {
 }
 
 func (s *DoubleRatchetSession) skipMessageKeys(until uint32) error {
-	if !s.HasCKr {
+	est, ok := s.Phase.(*RatchetPhaseEstablished)
+	if !ok || est == nil {
 		return nil
 	}
 	if until < s.Nr {
@@ -544,7 +704,7 @@ func (s *DoubleRatchetSession) skipMessageKeys(until uint32) error {
 		return ErrMaxSkipExceeded
 	}
 	for s.Nr < until {
-		nextCKr, mk, err := KDFCK(s.CKr[:])
+		nextCKr, mk, err := KDFCK(est.CKr[:])
 		if err != nil {
 			return err
 		}
@@ -556,10 +716,10 @@ func (s *DoubleRatchetSession) skipMessageKeys(until uint32) error {
 				delete(s.Skipped, oldest)
 			}
 		}
-		id := skippedKeyID{dhPub: s.DHrPub, n: s.Nr}
+		id := skippedKeyID{dhPub: est.DHrPub, n: s.Nr}
 		s.Skipped[id] = mk
 		s.SkippedOrder = append(s.SkippedOrder, id)
-		s.CKr = nextCKr
+		est.CKr = nextCKr
 		s.Nr++
 	}
 	return nil
@@ -569,14 +729,12 @@ func (s *DoubleRatchetSession) dhRatchet(newDHr [X25519KeySize]byte, nextDHsPriv
 	s.PN = s.Ns
 	s.Ns = 0
 	s.Nr = 0
-	s.DHrPub = newDHr
-	s.HasDHr = true
 
 	curPriv, err := x25519PrivFromBytes(s.DHsPriv[:])
 	if err != nil {
 		return err
 	}
-	dh1, err := x25519DH(curPriv, s.DHrPub[:])
+	dh1, err := x25519DH(curPriv, newDHr[:])
 	if err != nil {
 		return err
 	}
@@ -585,10 +743,6 @@ func (s *DoubleRatchetSession) dhRatchet(newDHr [X25519KeySize]byte, nextDHsPriv
 	if err != nil {
 		return err
 	}
-	s.RK = rk
-	s.CKr = ckr
-	s.HasCKr = true
-	s.PendingInit = nil
 
 	var newPriv *ecdh.PrivateKey
 	if len(nextDHsPrivBytes) > 0 {
@@ -599,20 +753,23 @@ func (s *DoubleRatchetSession) dhRatchet(newDHr [X25519KeySize]byte, nextDHsPriv
 	if err != nil {
 		return err
 	}
-	dh2, err := x25519DH(newPriv, s.DHrPub[:])
+	dh2, err := x25519DH(newPriv, newDHr[:])
 	if err != nil {
 		return err
 	}
 	defer zeroBytes(dh2)
-	rk2, cks, err := KDFRK(s.RK[:], dh2)
+	rk2, cks, err := KDFRK(rk[:], dh2)
 	if err != nil {
 		return err
 	}
 	s.RK = rk2
-	s.CKs = cks
-	s.HasCKs = true
 	copy(s.DHsPriv[:], newPriv.Bytes())
 	copy(s.DHsPub[:], newPriv.PublicKey().Bytes())
+	s.Phase = &RatchetPhaseEstablished{
+		DHrPub: newDHr,
+		CKs:    cks,
+		CKr:    ckr,
+	}
 	return nil
 }
 
@@ -657,32 +814,48 @@ func (s *DoubleRatchetSession) MarshalState() ([]byte, error) {
 		RK:      hex.EncodeToString(s.RK[:]),
 		DHsPriv: hex.EncodeToString(s.DHsPriv[:]),
 		DHsPub:  hex.EncodeToString(s.DHsPub[:]),
-		HasDHr:  s.HasDHr,
-		HasCKs:  s.HasCKs,
-		HasCKr:  s.HasCKr,
 		Ns:      s.Ns,
 		Nr:      s.Nr,
 		PN:      s.PN,
 	}
-	if s.HasDHr {
-		dto.DHrPub = hex.EncodeToString(s.DHrPub[:])
-	}
-	if s.HasCKs {
-		dto.CKs = hex.EncodeToString(s.CKs[:])
-	}
-	if s.HasCKr {
-		dto.CKr = hex.EncodeToString(s.CKr[:])
-	}
-	if s.PendingInit != nil {
-		dto.PendingInit = &drInitExtJSON{
-			OneTimePreKeyID:       s.PendingInit.OneTimePreKeyID,
-			EphemeralX25519Pub:    hex.EncodeToString(s.PendingInit.EphemeralX25519Pub),
-			KEMCiphertext:         hex.EncodeToString(s.PendingInit.KEMCiphertext),
-			IKX25519Pub:           hex.EncodeToString(s.PendingInit.IdentityPub.X25519Pub),
-			IKMLKEM768Pub:         hex.EncodeToString(s.PendingInit.IdentityPub.MLKEM768Pub),
-			IKEd25519Pub:          hex.EncodeToString(s.PendingInit.IdentityPub.Ed25519Pub),
-			OwnerE2EEBindingProto: hex.EncodeToString(s.PendingInit.OwnerE2EEBindingProto),
+	switch p := s.Phase.(type) {
+	case *RatchetPhaseInitiatorPendingInit:
+		if p == nil {
+			return nil, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
 		}
+		if p.PendingInit == nil {
+			return nil, fmt.Errorf("%w: initiator phase missing pending_init", ErrInvalidState)
+		}
+		dto.HasDHr = true
+		dto.DHrPub = hex.EncodeToString(p.DHrPub[:])
+		dto.HasCKs = true
+		dto.CKs = hex.EncodeToString(p.CKs[:])
+		dto.PendingInit = &drInitExtJSON{
+			OneTimePreKeyID:       p.PendingInit.OneTimePreKeyID,
+			EphemeralX25519Pub:    hex.EncodeToString(p.PendingInit.EphemeralX25519Pub),
+			KEMCiphertext:         hex.EncodeToString(p.PendingInit.KEMCiphertext),
+			IKX25519Pub:           hex.EncodeToString(p.PendingInit.IdentityPub.X25519Pub),
+			IKMLKEM768Pub:         hex.EncodeToString(p.PendingInit.IdentityPub.MLKEM768Pub),
+			IKEd25519Pub:          hex.EncodeToString(p.PendingInit.IdentityPub.Ed25519Pub),
+			OwnerE2EEBindingProto: hex.EncodeToString(p.PendingInit.OwnerE2EEBindingProto),
+		}
+	case *RatchetPhaseResponderAwaitingFirstMsg:
+		if p == nil {
+			return nil, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
+		}
+		// All phase optionals remain false/empty.
+	case *RatchetPhaseEstablished:
+		if p == nil {
+			return nil, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
+		}
+		dto.HasDHr = true
+		dto.DHrPub = hex.EncodeToString(p.DHrPub[:])
+		dto.HasCKs = true
+		dto.CKs = hex.EncodeToString(p.CKs[:])
+		dto.HasCKr = true
+		dto.CKr = hex.EncodeToString(p.CKr[:])
+	default:
+		return nil, fmt.Errorf("%w: nil ratchet phase", ErrInvalidState)
 	}
 	if s.AcceptedInitOPKID != 0 {
 		dto.AcceptedInitOPKID = s.AcceptedInitOPKID
@@ -717,7 +890,8 @@ func (s *DoubleRatchetSession) MarshalState() ([]byte, error) {
 	return json.Marshal(dto)
 }
 
-// UnmarshalDoubleRatchetState deserializes a session produced by MarshalState.
+// UnmarshalDoubleRatchetState deserializes a session produced by MarshalState,
+// enforcing strict cross-field phase invariants.
 func UnmarshalDoubleRatchetState(data []byte) (*DoubleRatchetSession, error) {
 	var dto drSessionJSON
 	if err := json.Unmarshal(data, &dto); err != nil {
@@ -727,9 +901,6 @@ func UnmarshalDoubleRatchetState(data []byte) (*DoubleRatchetSession, error) {
 		return nil, ErrMaxSkipExceeded
 	}
 	s := &DoubleRatchetSession{
-		HasDHr:  dto.HasDHr,
-		HasCKs:  dto.HasCKs,
-		HasCKr:  dto.HasCKr,
 		Ns:      dto.Ns,
 		Nr:      dto.Nr,
 		PN:      dto.PN,
@@ -745,21 +916,41 @@ func UnmarshalDoubleRatchetState(data []byte) (*DoubleRatchetSession, error) {
 	if err = decodeHexInto(dto.DHsPub, s.DHsPub[:]); err != nil {
 		return nil, err
 	}
-	if s.HasDHr {
-		if err = decodeHexInto(dto.DHrPub, s.DHrPub[:]); err != nil {
+	if isAllZero(s.DHsPub[:]) {
+		return nil, fmt.Errorf("%w: all-zero dhs_pub", ErrInvalidState)
+	}
+
+	var dhrPub [X25519KeySize]byte
+	if dto.HasDHr {
+		if err = decodeHexInto(dto.DHrPub, dhrPub[:]); err != nil {
 			return nil, err
 		}
+		if isAllZero(dhrPub[:]) {
+			return nil, fmt.Errorf("%w: all-zero dhr_pub", ErrInvalidState)
+		}
+	} else if dto.DHrPub != "" {
+		return nil, fmt.Errorf("%w: dhr_pub populated when has_dhr is false", ErrInvalidState)
 	}
-	if s.HasCKs {
-		if err = decodeHexInto(dto.CKs, s.CKs[:]); err != nil {
+
+	var cks [32]byte
+	if dto.HasCKs {
+		if err = decodeHexInto(dto.CKs, cks[:]); err != nil {
 			return nil, err
 		}
+	} else if dto.CKs != "" {
+		return nil, fmt.Errorf("%w: cks populated when has_cks is false", ErrInvalidState)
 	}
-	if s.HasCKr {
-		if err = decodeHexInto(dto.CKr, s.CKr[:]); err != nil {
+
+	var ckr [32]byte
+	if dto.HasCKr {
+		if err = decodeHexInto(dto.CKr, ckr[:]); err != nil {
 			return nil, err
 		}
+	} else if dto.CKr != "" {
+		return nil, fmt.Errorf("%w: ckr populated when has_ckr is false", ErrInvalidState)
 	}
+
+	var pendingInit *InitExt
 	if dto.PendingInit != nil {
 		var ek, ct, ikX, ikKEM, ikEd []byte
 		ek, err = hex.DecodeString(dto.PendingInit.EphemeralX25519Pub)
@@ -798,17 +989,12 @@ func UnmarshalDoubleRatchetState(data []byte) (*DoubleRatchetSession, error) {
 			},
 			OwnerE2EEBindingProto: bindingProto,
 		}
-		if err = ext.IdentityPub.Validate(); err != nil {
+		if err = validateInitExt(ext); err != nil {
 			return nil, err
 		}
-		if len(ext.EphemeralX25519Pub) != X25519KeySize || len(ext.KEMCiphertext) != MLKEM768CiphertextSize {
-			return nil, ErrInvalidHeader
-		}
-		if len(ext.OwnerE2EEBindingProto) == 0 {
-			return nil, ErrMissingBinding
-		}
-		s.PendingInit = ext
+		pendingInit = ext
 	}
+
 	s.AcceptedInitOPKID = dto.AcceptedInitOPKID
 	if len(dto.AcceptedInitFingerprints) > maxAcceptedInitFingerprints {
 		return nil, fmt.Errorf("%w: too many accepted init fingerprints", ErrInvalidKey)
@@ -833,6 +1019,33 @@ func UnmarshalDoubleRatchetState(data []byte) (*DoubleRatchetSession, error) {
 		s.Skipped[k] = v
 		s.SkippedOrder = append(s.SkippedOrder, k)
 	}
+
+	switch {
+	case dto.HasDHr && dto.HasCKs && !dto.HasCKr && pendingInit != nil:
+		if s.Nr != 0 || s.PN != 0 || len(s.Skipped) != 0 {
+			return nil, fmt.Errorf("%w: initiator pending-init phase cannot have nr, pn, or skipped keys", ErrInvalidState)
+		}
+		s.Phase = &RatchetPhaseInitiatorPendingInit{
+			DHrPub:      dhrPub,
+			CKs:         cks,
+			PendingInit: pendingInit,
+		}
+	case !dto.HasDHr && !dto.HasCKs && !dto.HasCKr && pendingInit == nil:
+		if s.Ns != 0 || s.Nr != 0 || s.PN != 0 || len(s.Skipped) != 0 {
+			return nil, fmt.Errorf("%w: responder awaiting-first-msg phase cannot have counters or skipped keys", ErrInvalidState)
+		}
+		s.Phase = &RatchetPhaseResponderAwaitingFirstMsg{}
+	case dto.HasDHr && dto.HasCKs && dto.HasCKr && pendingInit == nil:
+		s.Phase = &RatchetPhaseEstablished{
+			DHrPub: dhrPub,
+			CKs:    cks,
+			CKr:    ckr,
+		}
+	default:
+		return nil, fmt.Errorf("%w: invalid ratchet phase combination (has_dhr=%t has_cks=%t has_ckr=%t has_pending_init=%t)",
+			ErrInvalidState, dto.HasDHr, dto.HasCKs, dto.HasCKr, pendingInit != nil)
+	}
+
 	return s, nil
 }
 

@@ -262,6 +262,38 @@ interface NegativeVectorSuite {
     cipher_hex: string;
     expected_error: string;
   }>;
+  pqxdh_invalid_mode_cases: Array<{
+    name: string;
+    op: "initiate" | "respond";
+    suite_id: string;
+    alice_signing_key_id: string;
+    bob_signing_key_id: string;
+    alice_server_pub_hex: string;
+    bob_server_pub_hex: string;
+    alice_binding_sig_hex: string;
+    bob_binding_sig_hex: string;
+    alice_master_key_hex: string;
+    bob_master_key_hex: string;
+    bob_spk_x25519_seed_hex: string;
+    bob_spk_mlkem768_seed_hex: string;
+    bob_spk_sig_hex: string;
+    onetime_prekey_id: number;
+    bob_opk_x25519_seed_hex?: string;
+    bob_opk_mlkem768_seed_hex?: string;
+    bob_opk_sig_hex?: string;
+    ephemeral_x25519_pub_hex?: string;
+    kem_ciphertext_hex?: string;
+    expected_error: string;
+  }>;
+  responder_init_invalid_cases: Array<{
+    name: string;
+    shared_secret_hex: string;
+    bob_spk_x25519_seed_hex: string;
+    accepted_ek_a_pub_hex?: string;
+    accepted_kem_ct_hex?: string;
+    accepted_opk_id: number;
+    expected_error: string;
+  }>;
 }
 
 interface DiffVaultCheck {
@@ -360,7 +392,8 @@ function expectedErrorPattern(kind: string | undefined): RegExp {
     case "invalid_signature":
       return /InvalidSignature/;
     case "no_receiving_chain":
-      return /InvalidKey/;
+    case "invalid_state":
+      return /InvalidState/;
     case "invalid_recovery_kit":
       return /recovery kit/i;
     default:
@@ -2431,6 +2464,101 @@ describe("Go-vs-TS differential verification", () => {
             ciphertext: hexDecode(c.cipher_hex),
           },
         ),
+        c.expected_error,
+        c.name,
+      );
+    }
+
+    expect(suite.pqxdh_invalid_mode_cases.length).toBeGreaterThan(0);
+    for (const c of suite.pqxdh_invalid_mode_cases) {
+      const aliceId = await deriveOwnerIdentity(
+        hexDecode(c.alice_master_key_hex),
+      );
+      const bobId = await deriveOwnerIdentity(hexDecode(c.bob_master_key_hex));
+      const bobSpkX = await x25519KeyPairFromSeed(
+        hexDecode(c.bob_spk_x25519_seed_hex),
+      );
+      const bobSpkKemSeed = hexDecode(c.bob_spk_mlkem768_seed_hex);
+      const bobSpkKem = mlkem768KeyGen(bobSpkKemSeed);
+      const bobOpkX = c.bob_opk_x25519_seed_hex
+        ? await x25519KeyPairFromSeed(hexDecode(c.bob_opk_x25519_seed_hex))
+        : undefined;
+      const bobOpkKemSeed = c.bob_opk_mlkem768_seed_hex
+        ? hexDecode(c.bob_opk_mlkem768_seed_hex)
+        : undefined;
+      const bobOpkKem = bobOpkKemSeed
+        ? mlkem768KeyGen(bobOpkKemSeed)
+        : undefined;
+      const bobOpkSig = c.bob_opk_sig_hex
+        ? hexDecode(c.bob_opk_sig_hex)
+        : undefined;
+
+      if (c.op === "initiate") {
+        await expectRejectsWithKind(
+          pqxdhInitiate(c.alice_signing_key_id, aliceId, {
+            suiteId: c.suite_id,
+            bobSigningKeyId: c.bob_signing_key_id,
+            bobServerPubKey: hexDecode(c.bob_server_pub_hex),
+            bobBindingSigningKeyId: c.bob_signing_key_id,
+            bobBindingSignature: hexDecode(c.bob_binding_sig_hex),
+            bobIdentityPublic: getOwnerIdentityPublicKeys(bobId),
+            signedPreKeyX25519Pub: bobSpkX.publicKey,
+            signedPreKeyMlkem768Pub: bobSpkKem.publicKey,
+            signedPreKeySig: hexDecode(c.bob_spk_sig_hex),
+            onetimePreKeyId: c.onetime_prekey_id,
+            onetimePreKeyX25519Pub: bobOpkX?.publicKey,
+            onetimePreKeyMlkem768Pub: bobOpkKem?.publicKey,
+            onetimePreKeySig: bobOpkSig,
+          }),
+          c.expected_error,
+          c.name,
+        );
+      } else {
+        await expectRejectsWithKind(
+          pqxdhRespond({
+            suiteId: c.suite_id,
+            aliceSigningKeyId: c.alice_signing_key_id,
+            bobSigningKeyId: c.bob_signing_key_id,
+            aliceServerPubKey: hexDecode(c.alice_server_pub_hex),
+            aliceBindingSigningKeyId: c.alice_signing_key_id,
+            aliceBindingSignature: hexDecode(c.alice_binding_sig_hex),
+            aliceIdentityPublic: getOwnerIdentityPublicKeys(aliceId),
+            bobIdentity: bobId,
+            signedPreKeyX25519: bobSpkX,
+            signedPreKeyMlkem768: bobSpkKem,
+            signedPreKeyMlkem768Seed: bobSpkKemSeed,
+            onetimePreKeyId: c.onetime_prekey_id,
+            onetimePreKeyX25519: bobOpkX,
+            onetimePreKeyMlkem768: bobOpkKem,
+            onetimePreKeyMlkem768Seed: bobOpkKemSeed,
+            ephemeralX25519Pub: hexDecode(
+              required(c.ephemeral_x25519_pub_hex, "ephemeral_x25519_pub_hex"),
+            ),
+            kemCiphertext: hexDecode(
+              required(c.kem_ciphertext_hex, "kem_ciphertext_hex"),
+            ),
+          }),
+          c.expected_error,
+          c.name,
+        );
+      }
+    }
+
+    expect(suite.responder_init_invalid_cases.length).toBeGreaterThan(0);
+    for (const c of suite.responder_init_invalid_cases) {
+      const bobSpk = await x25519KeyPairFromSeed(
+        hexDecode(c.bob_spk_x25519_seed_hex),
+      );
+      await expectRejectsWithKind(
+        initResponderSession(hexDecode(c.shared_secret_hex), bobSpk, {
+          ephemeralX25519Pub: c.accepted_ek_a_pub_hex
+            ? hexDecode(c.accepted_ek_a_pub_hex)
+            : undefined,
+          kemCiphertext: c.accepted_kem_ct_hex
+            ? hexDecode(c.accepted_kem_ct_hex)
+            : undefined,
+          onetimePreKeyId: c.accepted_opk_id,
+        }),
         c.expected_error,
         c.name,
       );

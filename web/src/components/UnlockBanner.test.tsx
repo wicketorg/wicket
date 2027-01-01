@@ -8,12 +8,15 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CreatePairingSessionResponseSchema } from "../gen/wicket/v1/client_pb";
+import {
+  ClaimPairingSessionResponseSchema,
+  CreatePairingSessionResponseSchema,
+} from "../gen/wicket/v1/client_pb";
 import { ApiProvider, type ClientApiClient } from "../lib/api";
 import { E2EEProvider } from "../lib/e2ee/context";
 import { E2EEManager } from "../lib/e2ee/manager";
 import { createMemoryKeyCache } from "../lib/e2ee/storage";
-import { createMockClients } from "../test/mockClients";
+import { createMockClients, TEST_MASTER_KEY } from "../test/mockClients";
 import { UnlockBanner } from "./UnlockBanner";
 
 function renderLockedUnlockBanner(options?: { clock?: () => number }) {
@@ -225,5 +228,81 @@ describe("UnlockBanner", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Checking encryption keys…",
     );
+  });
+
+  it("ignores late Check now completion after cancelling pairing", async () => {
+    let resolveClaim!: (
+      value: ReturnType<
+        typeof create<typeof ClaimPairingSessionResponseSchema>
+      >,
+    ) => void;
+    const { client } = renderLockedUnlockBanner({
+      clock: () => FIXED_NOW_MS,
+    });
+    client.claimPairingSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClaim = resolve;
+        }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Pair device" }));
+    expect(await screen.findByText("Confirmation code")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(
+      await screen.findByRole("button", { name: "Checking…" }),
+    ).toBeDisabled();
+
+    // Cancel while claimPairingSession is in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("button", { name: "Pair device" }),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveClaim(
+        create(ClaimPairingSessionResponseSchema, {
+          sealedMkPayload: new Uint8Array(0),
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/waiting for approval/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Pair device" }),
+    ).toBeInTheDocument();
+  });
+
+  it("resets Recovery Kit input when vault transitions away from locked", async () => {
+    const { client, manager } = renderLockedUnlockBanner({
+      clock: () => FIXED_NOW_MS,
+    });
+    const vault = await client.getKeyVault();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use Recovery Kit" }));
+    const input = screen.getByLabelText("Recovery Kit key or QR URI");
+    fireEvent.change(input, { target: { value: "SECRET-PARTIAL-KEY" } });
+    expect(input).toHaveValue("SECRET-PARTIAL-KEY");
+
+    // Unlock and then lock via manager (single source of truth).
+    await act(async () => {
+      await manager.unlockWithMasterKey(TEST_MASTER_KEY, vault.identityBinding);
+    });
+    expect(
+      screen.queryByText("Messages are locked on this browser"),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      manager.lock();
+    });
+
+    // Banner is back in choose mode; re-opening Recovery Kit must have empty input.
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Use Recovery Kit" }),
+    );
+    expect(screen.getByLabelText("Recovery Kit key or QR URI")).toHaveValue("");
   });
 });

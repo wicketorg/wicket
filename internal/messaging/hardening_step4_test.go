@@ -201,7 +201,7 @@ func TestOutboxChecksMembershipLeftAtAndStatusGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOwnerMessageByPublicID: %v", err)
 	}
-	if err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
+	if _, err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
 		Status:       "sent",
 		ErrorMessage: "",
 		UpdatedAt:    nowMs + 1,
@@ -257,7 +257,7 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 		t.Fatalf("DeleteOutboxByMessageID: %v", err)
 	}
 	for _, pid := range []int64{bobOnAlice.ID, carolOnAlice.ID} {
-		if err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
+		if _, err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
 			Status:       "failed",
 			ErrorMessage: "Peer server is currently unavailable.",
 			UpdatedAt:    nowMs,
@@ -272,6 +272,7 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 		ErrorMessage: "Peer server is currently unavailable.",
 		UpdatedAt:    nowMs,
 		ID:           msgRow.ID,
+		FromStatus:   "pending",
 	}); err != nil {
 		t.Fatalf("mark message failed: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestRetryMessageFiltersDepartedPeers(t *testing.T) {
 	if err = alice.store.Writer().DeleteOutboxByMessageID(t.Context(), msgRow.ID); err != nil {
 		t.Fatalf("DeleteOutboxByMessageID 2: %v", err)
 	}
-	if err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
+	if _, err = alice.store.Writer().UpdateMessageDeliveryStatus(t.Context(), sqlcgen.UpdateMessageDeliveryStatusParams{
 		Status:       "failed",
 		ErrorMessage: "Peer server is currently unavailable.",
 		UpdatedAt:    nowMs,

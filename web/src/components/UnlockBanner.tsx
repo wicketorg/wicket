@@ -7,7 +7,6 @@ import {
   useState,
 } from "react";
 import { useE2EE } from "../lib/e2ee/context";
-import type { PairingSessionInfo } from "../lib/e2ee/pairing";
 import { LockIcon } from "./Icons";
 import { QrCode } from "./QrCode";
 
@@ -18,52 +17,54 @@ function formatRemainingTime(remainingMs: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
-type UnlockMode = "choose" | "pair" | "recovery";
+type UnlockUiState =
+  | { kind: "choose"; prfUnlocking: boolean }
+  | { kind: "pair"; copied: boolean }
+  | { kind: "recovery"; codeInput: string; submitting: boolean };
 
 export function UnlockBanner() {
   const e2ee = useE2EE();
-  const [mode, setMode] = useState<UnlockMode>("choose");
-  const [codeInput, setCodeInput] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [ui, setUi] = useState<UnlockUiState>({
+    kind: "choose",
+    prfUnlocking: false,
+  });
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [pairingSession, setPairingSession] =
-    useState<PairingSessionInfo | null>(null);
   const [pairingNowMs, setPairingNowMs] = useState(() => e2ee.manager.nowMs());
-  const [pairingCopied, setPairingCopied] = useState(false);
   const inputId = useId();
   const pairingCodeInputId = useId();
-  const startReqIdRef = useRef(0);
+  const actionReqIdRef = useRef(0);
   const cancelPairingRef = useRef(e2ee.cancelPairingSession);
   cancelPairingRef.current = e2ee.cancelPairingSession;
 
   const stopPairing = useCallback(() => {
-    startReqIdRef.current += 1;
+    actionReqIdRef.current += 1;
     e2ee.cancelPairingSession();
-    setPairingSession(null);
-    setPairingCopied(false);
-    setBusy(false);
   }, [e2ee]);
 
   useEffect(() => {
     return () => {
-      startReqIdRef.current += 1;
+      actionReqIdRef.current += 1;
       cancelPairingRef.current();
     };
   }, []);
 
+  const { vaultState } = e2ee;
+  const activePairingSession =
+    vaultState.phase === "locked" &&
+    (vaultState.pairing.phase === "active" ||
+      vaultState.pairing.phase === "unlocking")
+      ? vaultState.pairing.session
+      : null;
+
   useEffect(() => {
-    if (!pairingSession) {
+    if (!activePairingSession) {
       return;
     }
     const checkExpiry = () => {
       const now = e2ee.manager.nowMs();
       setPairingNowMs(now);
-      if (now >= pairingSession.expiresAtMs) {
-        cancelPairingRef.current();
-        return true;
-      }
-      return false;
+      return e2ee.manager.expirePairingSessionIfNeeded();
     };
     if (checkExpiry()) {
       return;
@@ -74,130 +75,145 @@ export function UnlockBanner() {
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [pairingSession, e2ee.manager]);
+  }, [activePairingSession, e2ee.manager]);
 
   useEffect(() => {
-    if (e2ee.status !== "locked") {
-      startReqIdRef.current += 1;
-      setPairingSession(null);
-      setPairingCopied(false);
-      setBusy(false);
-      setMode("choose");
+    if (vaultState.phase !== "locked") {
+      actionReqIdRef.current += 1;
+      setUi({ kind: "choose", prfUnlocking: false });
       setNotice(null);
       setError(null);
     }
-  }, [e2ee.status]);
+  }, [vaultState.phase]);
 
-  if (e2ee.status === "checking") {
-    return (
-      <section
-        aria-label="Encryption status"
-        className="border-b border-wk-line bg-wk-side px-4 py-2 text-sm"
-      >
-        <div className="mx-auto flex max-w-3xl items-center gap-2 text-wk-muted">
-          <LockIcon className="h-4 w-4 shrink-0" />
-          <p role="status">Checking encryption keys…</p>
-        </div>
-      </section>
-    );
+  switch (vaultState.phase) {
+    case "checking":
+      return (
+        <section
+          aria-label="Encryption status"
+          className="border-b border-wk-line bg-wk-side px-4 py-2 text-sm"
+        >
+          <div className="mx-auto flex max-w-3xl items-center gap-2 text-wk-muted">
+            <LockIcon className="h-4 w-4 shrink-0" />
+            <p role="status">Checking encryption keys…</p>
+          </div>
+        </section>
+      );
+    case "needs_setup":
+    case "unlocked":
+      return null;
+    case "locked":
+      break;
   }
 
-  if (e2ee.status !== "locked") {
-    return null;
-  }
-
-  const remainingMs = pairingSession
-    ? pairingSession.expiresAtMs - pairingNowMs
+  const pairing = vaultState.pairing;
+  const remainingMs = activePairingSession
+    ? activePairingSession.expiresAtMs - pairingNowMs
     : 0;
-  const pairingExpired = pairingSession !== null && remainingMs <= 0;
 
   const handleStartPairing = async () => {
-    const reqId = ++startReqIdRef.current;
-    setBusy(true);
+    const reqId = ++actionReqIdRef.current;
     setError(null);
     setNotice(null);
-    setPairingCopied(false);
-    setMode("pair");
+    setUi({ kind: "pair", copied: false });
     try {
-      const session = await e2ee.startPairingSession();
-      if (reqId !== startReqIdRef.current) {
-        cancelPairingRef.current();
+      await e2ee.startPairingSession();
+      if (reqId !== actionReqIdRef.current) {
         return;
       }
-      setPairingSession(session);
       setPairingNowMs(e2ee.manager.nowMs());
     } catch (err) {
-      if (reqId !== startReqIdRef.current) {
+      if (reqId !== actionReqIdRef.current) {
         return;
       }
-      setPairingSession(null);
       setError(
         err instanceof Error ? err.message : "Could not start pairing session.",
       );
-    } finally {
-      if (reqId === startReqIdRef.current) {
-        setBusy(false);
-      }
     }
   };
 
   const handleCheckPairing = async () => {
-    setBusy(true);
+    const reqId = ++actionReqIdRef.current;
     setError(null);
     setNotice(null);
     try {
       const unlocked = await e2ee.claimPairingSession();
-      if (unlocked) {
-        setPairingSession(null);
-      } else {
+      if (reqId !== actionReqIdRef.current) {
+        return;
+      }
+      if (!unlocked) {
         setNotice("Waiting for approval from your other device.");
       }
     } catch (err) {
+      if (reqId !== actionReqIdRef.current) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : "No pairing approval received yet.",
       );
-    } finally {
-      setBusy(false);
     }
   };
 
   const handlePrfUnlock = async () => {
-    setBusy(true);
+    const reqId = ++actionReqIdRef.current;
+    setUi({ kind: "choose", prfUnlocking: true });
     setError(null);
     setNotice(null);
     try {
       await e2ee.unlockWithPrf();
     } catch (err) {
+      if (reqId !== actionReqIdRef.current) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : "Could not unlock with passkey. Try QR pairing or your Recovery Kit.",
       );
     } finally {
-      setBusy(false);
+      if (reqId === actionReqIdRef.current) {
+        setUi((prev) =>
+          prev.kind === "choose"
+            ? { kind: "choose", prfUnlocking: false }
+            : prev,
+        );
+      }
     }
   };
 
   const handleRecoverySubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setBusy(true);
+    if (ui.kind !== "recovery") {
+      return;
+    }
+    const reqId = ++actionReqIdRef.current;
+    const input = ui.codeInput;
+    setUi({ kind: "recovery", codeInput: input, submitting: true });
     setError(null);
     setNotice(null);
     try {
-      await e2ee.unlockFromRecoveryInput(codeInput);
-      setCodeInput("");
+      await e2ee.unlockFromRecoveryInput(input);
+      if (reqId !== actionReqIdRef.current) {
+        return;
+      }
+      setUi({ kind: "recovery", codeInput: "", submitting: false });
     } catch (err) {
+      if (reqId !== actionReqIdRef.current) {
+        return;
+      }
       setError(
         err instanceof Error ? err.message : "Invalid Recovery Kit key.",
       );
-    } finally {
-      setBusy(false);
+      setUi((prev) =>
+        prev.kind === "recovery" ? { ...prev, submitting: false } : prev,
+      );
     }
   };
 
-  const activeError = error ?? e2ee.pairingError;
+  const activeError =
+    error ?? (pairing.phase === "error" ? pairing.message : null);
 
   return (
     <section
@@ -210,21 +226,21 @@ export function UnlockBanner() {
             <LockIcon className="h-4 w-4 text-wk-muted" />
             <p className="font-medium">Messages are locked on this browser</p>
           </div>
-          {mode === "choose" ? (
+          {ui.kind === "choose" ? (
             <div className="flex flex-wrap items-center gap-2">
               {e2ee.prfAvailableOnVault ? (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={ui.prfUnlocking}
                   onClick={() => void handlePrfUnlock()}
                   className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-3.5 py-2 text-xs font-semibold text-wk-own-text transition-opacity hover:opacity-90 disabled:opacity-60"
                 >
-                  {busy ? "Unlocking…" : "Unlock with passkey"}
+                  {ui.prfUnlocking ? "Unlocking…" : "Unlock with passkey"}
                 </button>
               ) : null}
               <button
                 type="button"
-                disabled={busy}
+                disabled={ui.prfUnlocking}
                 onClick={() => void handleStartPairing()}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised"
               >
@@ -232,13 +248,12 @@ export function UnlockBanner() {
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={ui.prfUnlocking}
                 onClick={() => {
                   setError(null);
                   setNotice(null);
                   e2ee.clearPairingError();
-                  setCodeInput("");
-                  setMode("recovery");
+                  setUi({ kind: "recovery", codeInput: "", submitting: false });
                 }}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text transition-colors hover:bg-wk-raised"
               >
@@ -253,8 +268,7 @@ export function UnlockBanner() {
                 setError(null);
                 setNotice(null);
                 e2ee.clearPairingError();
-                setCodeInput("");
-                setMode("choose");
+                setUi({ kind: "choose", prfUnlocking: false });
               }}
               className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text hover:bg-wk-raised"
             >
@@ -263,25 +277,24 @@ export function UnlockBanner() {
           )}
         </div>
 
-        {mode === "pair" ? (
+        {ui.kind === "pair" ? (
           <div className="space-y-3 rounded-xl border border-wk-line bg-wk-bg p-4">
-            {busy && !pairingSession ? (
+            {pairing.phase === "starting" ? (
               <p role="status" className="text-xs text-wk-muted">
                 Starting pairing session…
               </p>
-            ) : pairingSession && pairingExpired ? (
+            ) : pairing.phase === "expired" ? (
               <div className="space-y-2 text-sm text-wk-muted">
                 <p>This pairing code has expired.</p>
                 <button
                   type="button"
-                  disabled={busy}
                   onClick={() => void handleStartPairing()}
                   className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text hover:bg-wk-raised disabled:opacity-60"
                 >
                   Generate new code
                 </button>
               </div>
-            ) : pairingSession ? (
+            ) : pairing.phase === "active" || pairing.phase === "unlocking" ? (
               <div className="flex flex-col items-center gap-3">
                 <p className="text-center text-xs text-wk-muted">
                   On your unlocked device, open{" "}
@@ -291,7 +304,7 @@ export function UnlockBanner() {
                   and scan this QR code or paste the pairing code below.
                 </p>
                 <QrCode
-                  value={pairingSession.uri}
+                  value={pairing.session.uri}
                   label="Device pairing QR code"
                   size={192}
                 />
@@ -306,7 +319,7 @@ export function UnlockBanner() {
                     aria-labelledby={`${pairingCodeInputId}-sas-label`}
                     className="mt-0.5 block font-mono text-2xl font-semibold tracking-widest tabular-nums text-wk-text"
                   >
-                    {pairingSession.sas}
+                    {pairing.session.sas}
                   </output>
                 </div>
                 <p className="text-xs text-wk-muted">
@@ -326,30 +339,40 @@ export function UnlockBanner() {
                     type="text"
                     readOnly
                     aria-label="Pairing code"
-                    value={pairingSession.uri}
+                    value={pairing.session.uri}
                     className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-side px-3 py-2 font-mono text-xs text-wk-text"
                   />
                   <button
                     type="button"
                     onClick={async () => {
                       try {
-                        await navigator.clipboard.writeText(pairingSession.uri);
-                        setPairingCopied(true);
+                        await navigator.clipboard.writeText(
+                          pairing.session.uri,
+                        );
+                        setUi((prev) =>
+                          prev.kind === "pair"
+                            ? { kind: "pair", copied: true }
+                            : prev,
+                        );
                       } catch {
-                        setPairingCopied(false);
+                        setUi((prev) =>
+                          prev.kind === "pair"
+                            ? { kind: "pair", copied: false }
+                            : prev,
+                        );
                       }
                     }}
                     className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text hover:bg-wk-raised"
                   >
-                    {pairingCopied ? "Copied" : "Copy pairing code"}
+                    {ui.copied ? "Copied" : "Copy pairing code"}
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={pairing.phase === "unlocking"}
                     onClick={() => void handleCheckPairing()}
                     className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-xs font-semibold text-wk-own-text disabled:opacity-50"
                   >
-                    {busy ? "Checking…" : "Check now"}
+                    {pairing.phase === "unlocking" ? "Checking…" : "Check now"}
                   </button>
                 </div>
               </div>
@@ -357,7 +380,6 @@ export function UnlockBanner() {
               <div className="space-y-2 text-sm text-wk-muted">
                 <button
                   type="button"
-                  disabled={busy}
                   onClick={() => void handleStartPairing()}
                   className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3.5 py-2 text-xs font-medium text-wk-text hover:bg-wk-raised disabled:opacity-60"
                 >
@@ -368,7 +390,7 @@ export function UnlockBanner() {
           </div>
         ) : null}
 
-        {mode === "recovery" ? (
+        {ui.kind === "recovery" ? (
           <form
             onSubmit={(e) => void handleRecoverySubmit(e)}
             className="space-y-2.5"
@@ -385,17 +407,23 @@ export function UnlockBanner() {
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                value={codeInput}
-                onChange={(e) => setCodeInput(e.target.value)}
+                value={ui.codeInput}
+                onChange={(e) =>
+                  setUi({
+                    kind: "recovery",
+                    codeInput: e.target.value,
+                    submitting: ui.submitting,
+                  })
+                }
                 placeholder="XXXX-XXXX-… or wicket-recovery:v1:…"
                 className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-bg px-3 py-2 font-mono text-xs text-wk-text placeholder:text-wk-muted"
               />
               <button
                 type="submit"
-                disabled={busy || !codeInput.trim()}
+                disabled={ui.submitting || !ui.codeInput.trim()}
                 className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-xs font-semibold text-wk-own-text disabled:opacity-50"
               >
-                {busy ? "Unlocking…" : "Unlock"}
+                {ui.submitting ? "Unlocking…" : "Unlock"}
               </button>
             </div>
           </form>

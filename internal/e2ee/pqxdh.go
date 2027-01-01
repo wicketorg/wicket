@@ -7,7 +7,54 @@ import (
 	"fmt"
 )
 
+// PQXDHInitMode represents the closed handshake mode for PQXDHInitiate.
+type PQXDHInitMode interface {
+	pqxdhInitMode()
+}
+
+// PQXDHInitWithOneTimePreKey selects the 4-DH + OPK ML-KEM-768 handshake mode.
+type PQXDHInitWithOneTimePreKey struct {
+	ID          uint32
+	X25519Pub   []byte
+	MLKEM768Pub []byte
+	Sig         []byte
+}
+
+func (*PQXDHInitWithOneTimePreKey) pqxdhInitMode() {}
+
+// PQXDHInitSignedPreKeyOnly selects the 3-DH + SPK ML-KEM-768 fallback mode.
+type PQXDHInitSignedPreKeyOnly struct{}
+
+func (*PQXDHInitSignedPreKeyOnly) pqxdhInitMode() {}
+
+// PQXDHRespondMode represents the closed handshake mode for PQXDHRespond.
+type PQXDHRespondMode interface {
+	pqxdhRespondMode()
+}
+
+// PQXDHRespondWithOneTimePreKey selects the 4-DH + OPK ML-KEM-768 responder mode.
+type PQXDHRespondWithOneTimePreKey struct {
+	ID         uint32
+	X25519Priv *ecdh.PrivateKey
+	MLKEM768DK *mlkem.DecapsulationKey768
+}
+
+func (*PQXDHRespondWithOneTimePreKey) pqxdhRespondMode() {}
+
+// PQXDHRespondSignedPreKeyOnly selects the 3-DH + SPK ML-KEM-768 fallback responder mode.
+type PQXDHRespondSignedPreKeyOnly struct{}
+
+func (*PQXDHRespondSignedPreKeyOnly) pqxdhRespondMode() {}
+
+type pqxdhInfoMode struct {
+	withOPK     bool
+	id          uint32
+	x25519Pub   []byte
+	mlkem768Pub []byte
+}
+
 // PQXDHInitParams contains the inputs for the initiator side of PQXDH.
+// Callers must specify Mode explicitly (*PQXDHInitWithOneTimePreKey or *PQXDHInitSignedPreKeyOnly).
 type PQXDHInitParams struct {
 	SuiteID              string
 	AliceSigningKeyID    string
@@ -20,10 +67,7 @@ type PQXDHInitParams struct {
 	BobSPKX25519Pub      []byte
 	BobSPKMLKEM768Pub    []byte
 	BobSPKSig            []byte
-	OneTimePreKeyID      uint32
-	BobOPKX25519Pub      []byte
-	BobOPKMLKEM768Pub    []byte
-	BobOPKSig            []byte
+	Mode                 PQXDHInitMode
 	EphemeralX25519Priv  []byte // optional; generated randomly if nil
 }
 
@@ -36,6 +80,7 @@ type PQXDHInitResult struct {
 }
 
 // PQXDHRespondParams contains the inputs for the responder side of PQXDH.
+// Callers must specify Mode explicitly (*PQXDHRespondWithOneTimePreKey or *PQXDHRespondSignedPreKeyOnly).
 type PQXDHRespondParams struct {
 	SuiteID                string
 	AliceSigningKeyID      string
@@ -47,9 +92,7 @@ type PQXDHRespondParams struct {
 	BobIdentity            *OwnerIdentity
 	BobSPKX25519Priv       *ecdh.PrivateKey
 	BobSPKMLKEM768DK       *mlkem.DecapsulationKey768
-	OneTimePreKeyID        uint32
-	BobOPKX25519Priv       *ecdh.PrivateKey
-	BobOPKMLKEM768DK       *mlkem.DecapsulationKey768
+	Mode                   PQXDHRespondMode
 	EphemeralX25519Pub     []byte
 	KEMCiphertext          []byte
 }
@@ -58,14 +101,15 @@ func pqxdhInfo(
 	aliceSigningKeyID, bobSigningKeyID string,
 	alicePub, bobPub OwnerIdentityPublic,
 	bobSPKX25519Pub, bobSPKMLKEM768Pub []byte,
-	oneTimePreKeyID uint32,
-	bobOPKX25519Pub, bobOPKMLKEM768Pub []byte,
+	mode pqxdhInfoMode,
 	ekAPub, kemCT []byte,
 ) string {
+	var oneTimePreKeyID uint32
 	var opkX, opkKEM []byte
-	if oneTimePreKeyID != 0 {
-		opkX = bobOPKX25519Pub
-		opkKEM = bobOPKMLKEM768Pub
+	if mode.withOPK {
+		oneTimePreKeyID = mode.id
+		opkX = mode.x25519Pub
+		opkKEM = mode.mlkem768Pub
 	}
 	buf := make([]byte, 0, len(domainPQXDH)+64+len(aliceSigningKeyID)+len(bobSigningKeyID)+
 		len(alicePub.X25519Pub)+len(alicePub.MLKEM768Pub)+len(alicePub.Ed25519Pub)+
@@ -123,17 +167,34 @@ func PQXDHInitiate(p PQXDHInitParams) (PQXDHInitResult, error) {
 	if err := VerifyOwnerE2EEBinding(p.SuiteID, p.BobServerPubKey, p.BobBindingSigningKey, p.BobBindingSignature, p.BobIdentityPub); err != nil {
 		return PQXDHInitResult{}, err
 	}
-	if err := VerifyPreKeyTranscript(p.BobIdentityPub.Ed25519Pub, p.BobSPKX25519Pub, p.BobSPKMLKEM768Pub, p.BobSPKSig); err != nil {
+	var opkMode *PQXDHInitWithOneTimePreKey
+	switch m := p.Mode.(type) {
+	case *PQXDHInitWithOneTimePreKey:
+		if m == nil {
+			return PQXDHInitResult{}, fmt.Errorf("%w: nil one-time prekey init mode", ErrInvalidState)
+		}
+		if m.ID == 0 {
+			return PQXDHInitResult{}, fmt.Errorf("%w: one-time prekey mode requires non-zero id", ErrInvalidState)
+		}
+		opkMode = m
+	case *PQXDHInitSignedPreKeyOnly:
+		if m == nil {
+			return PQXDHInitResult{}, fmt.Errorf("%w: nil signed-prekey-only init mode", ErrInvalidState)
+		}
+	default:
+		return PQXDHInitResult{}, fmt.Errorf("%w: missing or unknown pqxdh init mode", ErrInvalidState)
+	}
+	var err error
+	if err = VerifyPreKeyTranscript(p.BobIdentityPub.Ed25519Pub, p.BobSPKX25519Pub, p.BobSPKMLKEM768Pub, p.BobSPKSig); err != nil {
 		return PQXDHInitResult{}, err
 	}
-	if p.OneTimePreKeyID != 0 {
-		if err := VerifyOneTimePreKey(p.BobIdentityPub.Ed25519Pub, p.OneTimePreKeyID, p.BobOPKX25519Pub, p.BobOPKMLKEM768Pub, p.BobOPKSig); err != nil {
+	if opkMode != nil {
+		if err = VerifyOneTimePreKey(p.BobIdentityPub.Ed25519Pub, opkMode.ID, opkMode.X25519Pub, opkMode.MLKEM768Pub, opkMode.Sig); err != nil {
 			return PQXDHInitResult{}, err
 		}
 	}
 
 	var ekPriv *ecdh.PrivateKey
-	var err error
 	if len(p.EphemeralX25519Priv) > 0 {
 		ekPriv, err = x25519PrivFromBytes(p.EphemeralX25519Priv)
 	} else {
@@ -161,17 +222,28 @@ func PQXDHInitiate(p PQXDHInitParams) (PQXDHInitResult, error) {
 	defer zeroBytes(dh3)
 
 	var dh4 []byte
-	kemTarget := p.BobSPKMLKEM768Pub
-	if p.OneTimePreKeyID != 0 {
-		if len(p.BobOPKX25519Pub) != X25519KeySize || len(p.BobOPKMLKEM768Pub) != MLKEM768PublicKeySize {
+	var kemTarget []byte
+	var infoMode pqxdhInfoMode
+	var outOPKID uint32
+	if opkMode != nil {
+		if len(opkMode.X25519Pub) != X25519KeySize || len(opkMode.MLKEM768Pub) != MLKEM768PublicKeySize {
 			return PQXDHInitResult{}, fmt.Errorf("%w: invalid one-time prekey lengths", ErrInvalidKey)
 		}
-		dh4, err = x25519DH(ekPriv, p.BobOPKX25519Pub)
+		dh4, err = x25519DH(ekPriv, opkMode.X25519Pub)
 		if err != nil {
 			return PQXDHInitResult{}, err
 		}
 		defer zeroBytes(dh4)
-		kemTarget = p.BobOPKMLKEM768Pub
+		kemTarget = opkMode.MLKEM768Pub
+		infoMode = pqxdhInfoMode{
+			withOPK:     true,
+			id:          opkMode.ID,
+			x25519Pub:   opkMode.X25519Pub,
+			mlkem768Pub: opkMode.MLKEM768Pub,
+		}
+		outOPKID = opkMode.ID
+	} else {
+		kemTarget = p.BobSPKMLKEM768Pub
 	}
 
 	ek, err := mlkem.NewEncapsulationKey768(kemTarget)
@@ -187,7 +259,7 @@ func PQXDHInitiate(p PQXDHInitParams) (PQXDHInitResult, error) {
 		p.AliceSigningKeyID, p.BobSigningKeyID,
 		alicePub, p.BobIdentityPub,
 		p.BobSPKX25519Pub, p.BobSPKMLKEM768Pub,
-		p.OneTimePreKeyID, p.BobOPKX25519Pub, p.BobOPKMLKEM768Pub,
+		infoMode,
 		ekPub, kemCT,
 	)
 	sk, err := hkdfSHA256Array32(ikm, info)
@@ -199,7 +271,7 @@ func PQXDHInitiate(p PQXDHInitParams) (PQXDHInitResult, error) {
 		SharedSecret:       sk,
 		EphemeralX25519Pub: ekPub,
 		KEMCiphertext:      kemCT,
-		OneTimePreKeyID:    p.OneTimePreKeyID,
+		OneTimePreKeyID:    outOPKID,
 	}, nil
 }
 
@@ -223,6 +295,23 @@ func PQXDHRespond(p PQXDHRespondParams) ([32]byte, error) {
 	}
 	if len(p.KEMCiphertext) != MLKEM768CiphertextSize {
 		return [32]byte{}, fmt.Errorf("%w: invalid ml-kem-768 ciphertext", ErrInvalidKey)
+	}
+	var opkMode *PQXDHRespondWithOneTimePreKey
+	switch m := p.Mode.(type) {
+	case *PQXDHRespondWithOneTimePreKey:
+		if m == nil {
+			return [32]byte{}, fmt.Errorf("%w: nil one-time prekey respond mode", ErrInvalidState)
+		}
+		if m.ID == 0 {
+			return [32]byte{}, fmt.Errorf("%w: one-time prekey mode requires non-zero id", ErrInvalidState)
+		}
+		opkMode = m
+	case *PQXDHRespondSignedPreKeyOnly:
+		if m == nil {
+			return [32]byte{}, fmt.Errorf("%w: nil signed-prekey-only respond mode", ErrInvalidState)
+		}
+	default:
+		return [32]byte{}, fmt.Errorf("%w: missing or unknown pqxdh respond mode", ErrInvalidState)
 	}
 	bobPub := p.BobIdentity.Public()
 	if err := bobPub.Validate(); err != nil {
@@ -248,20 +337,27 @@ func PQXDHRespond(p PQXDHRespondParams) ([32]byte, error) {
 	}
 	defer zeroBytes(dh3)
 
-	var dh4, opkXPub, opkKEMPub []byte
-	kemDK := p.BobSPKMLKEM768DK
-	if p.OneTimePreKeyID != 0 {
-		if p.BobOPKX25519Priv == nil || p.BobOPKMLKEM768DK == nil {
+	var dh4 []byte
+	var kemDK *mlkem.DecapsulationKey768
+	var infoMode pqxdhInfoMode
+	if opkMode != nil {
+		if opkMode.X25519Priv == nil || opkMode.MLKEM768DK == nil {
 			return [32]byte{}, fmt.Errorf("%w: missing bob one-time prekey", ErrInvalidKey)
 		}
-		opkXPub = p.BobOPKX25519Priv.PublicKey().Bytes()
-		opkKEMPub = p.BobOPKMLKEM768DK.EncapsulationKey().Bytes()
-		dh4, err = x25519DH(p.BobOPKX25519Priv, p.EphemeralX25519Pub)
+		dh4, err = x25519DH(opkMode.X25519Priv, p.EphemeralX25519Pub)
 		if err != nil {
 			return [32]byte{}, err
 		}
 		defer zeroBytes(dh4)
-		kemDK = p.BobOPKMLKEM768DK
+		kemDK = opkMode.MLKEM768DK
+		infoMode = pqxdhInfoMode{
+			withOPK:     true,
+			id:          opkMode.ID,
+			x25519Pub:   opkMode.X25519Priv.PublicKey().Bytes(),
+			mlkem768Pub: opkMode.MLKEM768DK.EncapsulationKey().Bytes(),
+		}
+	} else {
+		kemDK = p.BobSPKMLKEM768DK
 	}
 
 	kemSS, err := kemDK.Decapsulate(p.KEMCiphertext)
@@ -276,7 +372,7 @@ func PQXDHRespond(p PQXDHRespondParams) ([32]byte, error) {
 		p.AliceSigningKeyID, p.BobSigningKeyID,
 		p.AliceIdentityPub, bobPub,
 		bobSPKXPub, bobSPKKEMPub,
-		p.OneTimePreKeyID, opkXPub, opkKEMPub,
+		infoMode,
 		p.EphemeralX25519Pub, p.KEMCiphertext,
 	)
 	return hkdfSHA256Array32(ikm, info)

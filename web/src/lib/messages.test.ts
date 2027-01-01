@@ -11,6 +11,7 @@ import {
 import { queryKeys } from "./api";
 import {
   flattenChronologicalMessages,
+  mergeMessageStatus,
   updateMessageDeliveryInCache,
   updateMessageStatusInCache,
   upsertMessageInCache,
@@ -276,5 +277,131 @@ describe("updateMessageDeliveryInCache", () => {
       failedCount: 0,
     });
     expect(missing).toBe(false);
+  });
+
+  it("blocks out-of-order status and delivery regressions in updateMessageStatusInCache and updateMessageDeliveryInCache", () => {
+    const queryClient = new QueryClient();
+    seedMessages(queryClient, "grp-1", [
+      create(MessageSchema, {
+        id: "msg-sent",
+        conversationId: "grp-1",
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+        deliveredCount: 3,
+        pendingCount: 0,
+        failedCount: 0,
+      }),
+      create(MessageSchema, {
+        id: "msg-pending",
+        conversationId: "grp-1",
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.PENDING,
+        deliveredCount: 2,
+        pendingCount: 1,
+        failedCount: 0,
+      }),
+    ]);
+
+    // Stale SSE status change cannot regress SENT -> PENDING or SENT -> FAILED.
+    updateMessageStatusInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-sent",
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+    });
+    updateMessageStatusInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-sent",
+      status: MessageStatus.FAILED,
+      errorMessage: "stale error",
+    });
+
+    // Stale SSE delivery update cannot regress SENT -> PENDING or decrease deliveredCount.
+    updateMessageDeliveryInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-sent",
+      status: MessageStatus.PENDING,
+      deliveredCount: 1,
+      pendingCount: 2,
+      failedCount: 0,
+    });
+    updateMessageDeliveryInCache(queryClient, {
+      conversationId: "grp-1",
+      messageId: "msg-pending",
+      status: MessageStatus.PENDING,
+      deliveredCount: 1,
+      pendingCount: 2,
+      failedCount: 0,
+    });
+
+    const cached = flattenChronologicalMessages(
+      queryClient.getQueryData<InfiniteData<ListMessagesResponse>>(
+        queryKeys.messages("grp-1"),
+      ),
+    );
+    const sent = cached.find((m) => m.id === "msg-sent");
+    const pending = cached.find((m) => m.id === "msg-pending");
+    expect(sent?.status).toBe(MessageStatus.SENT);
+    expect(sent?.errorMessage).toBe("");
+    expect(sent?.deliveredCount).toBe(3);
+    expect(pending?.deliveredCount).toBe(2);
+    expect(pending?.pendingCount).toBe(1);
+  });
+});
+
+describe("mergeMessageStatus", () => {
+  it("enforces monotonic status and count invariants", () => {
+    const sent = {
+      status: MessageStatus.SENT,
+      errorMessage: "",
+      deliveredCount: 2,
+      pendingCount: 0,
+      failedCount: 0,
+    };
+    const pending = {
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+      deliveredCount: 0,
+      pendingCount: 2,
+      failedCount: 0,
+    };
+    const failed = {
+      status: MessageStatus.FAILED,
+      errorMessage: "unreachable",
+      deliveredCount: 1,
+      pendingCount: 0,
+      failedCount: 1,
+    };
+    const received = {
+      status: MessageStatus.RECEIVED,
+      errorMessage: "",
+      deliveredCount: 0,
+      pendingCount: 0,
+      failedCount: 0,
+    };
+
+    expect(
+      mergeMessageStatus(sent, pending, { allowRetryTransition: true }),
+    ).toEqual(sent);
+    expect(mergeMessageStatus(sent, failed)).toEqual(sent);
+    expect(mergeMessageStatus(received, pending)).toEqual(received);
+    expect(mergeMessageStatus(failed, pending)).toEqual(failed);
+    expect(
+      mergeMessageStatus(
+        failed,
+        { ...pending, deliveredCount: 1, pendingCount: 1 },
+        { allowRetryTransition: true },
+      ),
+    ).toEqual({
+      status: MessageStatus.PENDING,
+      errorMessage: "",
+      deliveredCount: 1,
+      pendingCount: 1,
+      failedCount: 0,
+    });
+    // Retry cannot decrease deliveredCount.
+    expect(
+      mergeMessageStatus(failed, pending, { allowRetryTransition: true }),
+    ).toEqual(failed);
   });
 });

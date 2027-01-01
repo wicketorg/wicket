@@ -240,13 +240,49 @@ type DiffTieBreakCheck struct {
 // NegativeVectorSuite holds crafted hostile inputs that both the Go oracle and
 // the TypeScript/Rust browser engine must reject with the same error kind.
 type NegativeVectorSuite struct {
-	Version              uint32                   `json:"version"`
-	GeneratedBy          string                   `json:"generated_by"`
-	ForgedFreshInitiator *NegForgedFreshInitiator `json:"forged_fresh_initiator"`
-	RecoveryKitCases     []NegRecoveryKitCase     `json:"recovery_kit_cases"`
-	GroupMetaKeyCases    []NegGroupMetaKeyCase    `json:"group_meta_key_cases"`
-	DRTamperedAADCases   []NegDRTamperedAADCase   `json:"dr_tampered_aad_cases"`
-	SKTamperedAADCases   []NegSKTamperedAADCase   `json:"sk_tampered_aad_cases"`
+	Version                   uint32                        `json:"version"`
+	GeneratedBy               string                        `json:"generated_by"`
+	ForgedFreshInitiator      *NegForgedFreshInitiator      `json:"forged_fresh_initiator"`
+	RecoveryKitCases          []NegRecoveryKitCase          `json:"recovery_kit_cases"`
+	GroupMetaKeyCases         []NegGroupMetaKeyCase         `json:"group_meta_key_cases"`
+	DRTamperedAADCases        []NegDRTamperedAADCase        `json:"dr_tampered_aad_cases"`
+	SKTamperedAADCases        []NegSKTamperedAADCase        `json:"sk_tampered_aad_cases"`
+	PQXDHInvalidModeCases     []NegPQXDHInvalidModeCase     `json:"pqxdh_invalid_mode_cases"`
+	ResponderInitInvalidCases []NegResponderInitInvalidCase `json:"responder_init_invalid_cases"`
+}
+
+type NegPQXDHInvalidModeCase struct {
+	Name                string `json:"name"`
+	Op                  string `json:"op"` // "initiate" | "respond"
+	SuiteID             string `json:"suite_id"`
+	AliceSigningKeyID   string `json:"alice_signing_key_id"`
+	BobSigningKeyID     string `json:"bob_signing_key_id"`
+	AliceServerPubHex   string `json:"alice_server_pub_hex"`
+	BobServerPubHex     string `json:"bob_server_pub_hex"`
+	AliceBindingSigHex  string `json:"alice_binding_sig_hex"`
+	BobBindingSigHex    string `json:"bob_binding_sig_hex"`
+	AliceMasterKeyHex   string `json:"alice_master_key_hex"`
+	BobMasterKeyHex     string `json:"bob_master_key_hex"`
+	BobSPKX25519SeedHex string `json:"bob_spk_x25519_seed_hex"`
+	BobSPKMLKEMSeedHex  string `json:"bob_spk_mlkem768_seed_hex"`
+	BobSPKSigHex        string `json:"bob_spk_sig_hex"`
+	OneTimePreKeyID     uint32 `json:"onetime_prekey_id"`
+	BobOPKX25519SeedHex string `json:"bob_opk_x25519_seed_hex,omitempty"`
+	BobOPKMLKEMSeedHex  string `json:"bob_opk_mlkem768_seed_hex,omitempty"`
+	BobOPKSigHex        string `json:"bob_opk_sig_hex,omitempty"`
+	EphemeralX25519Hex  string `json:"ephemeral_x25519_pub_hex,omitempty"`
+	KEMCiphertextHex    string `json:"kem_ciphertext_hex,omitempty"`
+	ExpectedError       string `json:"expected_error"`
+}
+
+type NegResponderInitInvalidCase struct {
+	Name                string `json:"name"`
+	SharedSecretHex     string `json:"shared_secret_hex"`
+	BobSPKX25519SeedHex string `json:"bob_spk_x25519_seed_hex"`
+	AcceptedEkAPubHex   string `json:"accepted_ek_a_pub_hex,omitempty"`
+	AcceptedKemCTHex    string `json:"accepted_kem_ct_hex,omitempty"`
+	AcceptedOPKID       uint32 `json:"accepted_opk_id"`
+	ExpectedError       string `json:"expected_error"`
 }
 
 type NegForgedFreshInitiator struct {
@@ -337,8 +373,10 @@ func expectedDiffError(kind string) (error, error) {
 		return ErrDecryptFailed, nil
 	case "invalid_signature":
 		return ErrInvalidSignature, nil
-	case "invalid_header", "no_receiving_chain":
+	case "invalid_header":
 		return ErrInvalidHeader, nil
+	case "no_receiving_chain", "invalid_state":
+		return ErrInvalidState, nil
 	case "invalid_group_meta_version":
 		return ErrInvalidGroupMetaVersion, nil
 	case "invalid_recovery_kit":
@@ -756,6 +794,7 @@ func generateDifferentialTranscriptOpts(seed int64, withOPK, withSimultaneousIni
 		BobSPKX25519Pub:      bobSPKXPriv.PublicKey().Bytes(),
 		BobSPKMLKEM768Pub:    bobSPKKEMDK.EncapsulationKey().Bytes(),
 		BobSPKSig:            bobSPKSig,
+		Mode:                 &PQXDHInitSignedPreKeyOnly{},
 		EphemeralX25519Priv:  aliceEKSeed,
 	}
 	if withOPK {
@@ -777,10 +816,12 @@ func generateDifferentialTranscriptOpts(seed int64, withOPK, withSimultaneousIni
 			return nil, sigErr
 		}
 		tx.BobOPKSigHex = hex.EncodeToString(opkSig)
-		initParams.OneTimePreKeyID = tx.OneTimePreKeyID
-		initParams.BobOPKX25519Pub = opkXPriv.PublicKey().Bytes()
-		initParams.BobOPKMLKEM768Pub = opkKEMDK.EncapsulationKey().Bytes()
-		initParams.BobOPKSig = opkSig
+		initParams.Mode = &PQXDHInitWithOneTimePreKey{
+			ID:          tx.OneTimePreKeyID,
+			X25519Pub:   opkXPriv.PublicKey().Bytes(),
+			MLKEM768Pub: opkKEMDK.EncapsulationKey().Bytes(),
+			Sig:         opkSig,
+		}
 	}
 
 	initRes, err := PQXDHInitiate(initParams)
@@ -1146,6 +1187,7 @@ func generateSimultaneousInit(
 		BobSPKX25519Pub:      bobSPKXPriv.PublicKey().Bytes(),
 		BobSPKMLKEM768Pub:    bobSPKKEMDK.EncapsulationKey().Bytes(),
 		BobSPKSig:            bobSPKSig,
+		Mode:                 &PQXDHInitSignedPreKeyOnly{},
 		EphemeralX25519Priv:  simAliceEKSeed,
 	})
 	if err != nil {
@@ -1178,6 +1220,7 @@ func generateSimultaneousInit(
 		BobSPKX25519Pub:      aliceSPKXPriv.PublicKey().Bytes(),
 		BobSPKMLKEM768Pub:    aliceSPKKEMDK.EncapsulationKey().Bytes(),
 		BobSPKSig:            aliceSPKSig,
+		Mode:                 &PQXDHInitSignedPreKeyOnly{},
 		EphemeralX25519Priv:  simBobEKSeed,
 	})
 	if err != nil {
@@ -1400,6 +1443,71 @@ func GenerateNegativeVectorSuite(seed int64) (*NegativeVectorSuite, error) {
 		return nil, err
 	}
 
+	// 6. PQXDH invalid mode boundary cases (onetime_prekey_id == 0 with non-empty OPK material).
+	bobNegMK := rngArray32(r)
+	bobNegID, err := DeriveOwnerIdentity(bobNegMK)
+	if err != nil {
+		return nil, err
+	}
+	bobNegServer, err := makeDiffServerKey(r)
+	if err != nil {
+		return nil, err
+	}
+	aliceNegBindSig, _, err := aliceServer.signBinding(aliceID.Public())
+	if err != nil {
+		return nil, err
+	}
+	bobNegBindSig, _, err := bobNegServer.signBinding(bobNegID.Public())
+	if err != nil {
+		return nil, err
+	}
+	bobNegSPKXSeed := rngBytes(r, X25519KeySize)
+	bobNegSPKXPriv, err := x25519PrivFromBytes(bobNegSPKXSeed)
+	if err != nil {
+		return nil, err
+	}
+	bobNegSPKKEMSeed := rngBytes(r, MLKEM768SeedSize)
+	bobNegSPKKEMDK, err := mlkem.NewDecapsulationKey768(bobNegSPKKEMSeed)
+	if err != nil {
+		return nil, err
+	}
+	bobNegSPKSig, err := SignPreKeyTranscript(bobNegID.Ed25519Priv, bobNegSPKXPriv.PublicKey().Bytes(), bobNegSPKKEMDK.EncapsulationKey().Bytes())
+	if err != nil {
+		return nil, err
+	}
+	bobNegOPKXSeed := rngBytes(r, X25519KeySize)
+	bobNegOPKXPriv, err := x25519PrivFromBytes(bobNegOPKXSeed)
+	if err != nil {
+		return nil, err
+	}
+	bobNegOPKKEMSeed := rngBytes(r, MLKEM768SeedSize)
+	bobNegOPKKEMDK, err := mlkem.NewDecapsulationKey768(bobNegOPKKEMSeed)
+	if err != nil {
+		return nil, err
+	}
+	bobNegOPKSig, err := SignOneTimePreKey(bobNegID.Ed25519Priv, 99, bobNegOPKXPriv.PublicKey().Bytes(), bobNegOPKKEMDK.EncapsulationKey().Bytes())
+	if err != nil {
+		return nil, err
+	}
+	negInitRes, err := PQXDHInitiate(PQXDHInitParams{
+		SuiteID:              SuiteIDMLDSA65Ed25519V1,
+		AliceSigningKeyID:    aliceServer.keyID,
+		BobSigningKeyID:      bobNegServer.keyID,
+		BobServerPubKey:      bobNegServer.pubBytes,
+		BobBindingSigningKey: bobNegServer.keyID,
+		BobBindingSignature:  bobNegBindSig,
+		AliceIdentity:        aliceID,
+		BobIdentityPub:       bobNegID.Public(),
+		BobSPKX25519Pub:      bobNegSPKXPriv.PublicKey().Bytes(),
+		BobSPKMLKEM768Pub:    bobNegSPKKEMDK.EncapsulationKey().Bytes(),
+		BobSPKSig:            bobNegSPKSig,
+		Mode:                 &PQXDHInitSignedPreKeyOnly{},
+		EphemeralX25519Priv:  rngBytes(r, X25519KeySize),
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	return &NegativeVectorSuite{
 		Version:     1,
 		GeneratedBy: "go",
@@ -1504,6 +1612,77 @@ func GenerateNegativeVectorSuite(seed int64) (*NegativeVectorSuite, error) {
 				NonceHex:            hex.EncodeToString(skPayload.Nonce),
 				CipherHex:           hex.EncodeToString(skPayload.Ciphertext),
 				ExpectedError:       "decrypt_failed",
+			},
+		},
+		PQXDHInvalidModeCases: []NegPQXDHInvalidModeCase{
+			{
+				Name:                "pqxdh_init_opk_id_zero_with_opk_bytes",
+				Op:                  "initiate",
+				SuiteID:             SuiteIDMLDSA65Ed25519V1,
+				AliceSigningKeyID:   aliceServer.keyID,
+				BobSigningKeyID:     bobNegServer.keyID,
+				AliceServerPubHex:   hex.EncodeToString(aliceServer.pubBytes),
+				BobServerPubHex:     hex.EncodeToString(bobNegServer.pubBytes),
+				AliceBindingSigHex:  hex.EncodeToString(aliceNegBindSig),
+				BobBindingSigHex:    hex.EncodeToString(bobNegBindSig),
+				AliceMasterKeyHex:   hex.EncodeToString(aliceMK[:]),
+				BobMasterKeyHex:     hex.EncodeToString(bobNegMK[:]),
+				BobSPKX25519SeedHex: hex.EncodeToString(bobNegSPKXSeed),
+				BobSPKMLKEMSeedHex:  hex.EncodeToString(bobNegSPKKEMSeed),
+				BobSPKSigHex:        hex.EncodeToString(bobNegSPKSig),
+				OneTimePreKeyID:     0,
+				BobOPKX25519SeedHex: hex.EncodeToString(bobNegOPKXSeed),
+				BobOPKMLKEMSeedHex:  hex.EncodeToString(bobNegOPKKEMSeed),
+				BobOPKSigHex:        hex.EncodeToString(bobNegOPKSig),
+				ExpectedError:       "invalid_state",
+			},
+			{
+				Name:                "pqxdh_respond_opk_id_zero_with_opk_material",
+				Op:                  "respond",
+				SuiteID:             SuiteIDMLDSA65Ed25519V1,
+				AliceSigningKeyID:   aliceServer.keyID,
+				BobSigningKeyID:     bobNegServer.keyID,
+				AliceServerPubHex:   hex.EncodeToString(aliceServer.pubBytes),
+				BobServerPubHex:     hex.EncodeToString(bobNegServer.pubBytes),
+				AliceBindingSigHex:  hex.EncodeToString(aliceNegBindSig),
+				BobBindingSigHex:    hex.EncodeToString(bobNegBindSig),
+				AliceMasterKeyHex:   hex.EncodeToString(aliceMK[:]),
+				BobMasterKeyHex:     hex.EncodeToString(bobNegMK[:]),
+				BobSPKX25519SeedHex: hex.EncodeToString(bobNegSPKXSeed),
+				BobSPKMLKEMSeedHex:  hex.EncodeToString(bobNegSPKKEMSeed),
+				BobSPKSigHex:        hex.EncodeToString(bobNegSPKSig),
+				OneTimePreKeyID:     0,
+				BobOPKX25519SeedHex: hex.EncodeToString(bobNegOPKXSeed),
+				BobOPKMLKEMSeedHex:  hex.EncodeToString(bobNegOPKKEMSeed),
+				BobOPKSigHex:        hex.EncodeToString(bobNegOPKSig),
+				EphemeralX25519Hex:  hex.EncodeToString(negInitRes.EphemeralX25519Pub),
+				KEMCiphertextHex:    hex.EncodeToString(negInitRes.KEMCiphertext),
+				ExpectedError:       "invalid_state",
+			},
+		},
+		ResponderInitInvalidCases: []NegResponderInitInvalidCase{
+			{
+				Name:                "responder_init_empty_ek_ct_with_nonzero_opk_id",
+				SharedSecretHex:     hex.EncodeToString(drSecret[:]),
+				BobSPKX25519SeedHex: hex.EncodeToString(drBobSPKSeed),
+				AcceptedOPKID:       7,
+				ExpectedError:       "invalid_state",
+			},
+			{
+				Name:                "responder_init_half_populated_ek_only",
+				SharedSecretHex:     hex.EncodeToString(drSecret[:]),
+				BobSPKX25519SeedHex: hex.EncodeToString(drBobSPKSeed),
+				AcceptedEkAPubHex:   hex.EncodeToString(aliceEKPriv.PublicKey().Bytes()),
+				AcceptedOPKID:       0,
+				ExpectedError:       "invalid_state",
+			},
+			{
+				Name:                "responder_init_half_populated_ct_only",
+				SharedSecretHex:     hex.EncodeToString(drSecret[:]),
+				BobSPKX25519SeedHex: hex.EncodeToString(drBobSPKSeed),
+				AcceptedKemCTHex:    hex.EncodeToString(kemCT),
+				AcceptedOPKID:       0,
+				ExpectedError:       "invalid_state",
 			},
 		},
 	}, nil
@@ -1695,6 +1874,187 @@ func VerifyNegativeVectorSuite(suite *NegativeVectorSuite) error {
 		}
 	}
 
+	for _, c := range suite.PQXDHInvalidModeCases {
+		wantErr, err := expectedDiffError(c.ExpectedError)
+		if err != nil {
+			return fmt.Errorf("negative %s: %w", c.Name, err)
+		}
+		var aliceMK, bobMK [32]byte
+		if decErr := decodeHexInto(c.AliceMasterKeyHex, aliceMK[:]); decErr != nil {
+			return decErr
+		}
+		if decErr := decodeHexInto(c.BobMasterKeyHex, bobMK[:]); decErr != nil {
+			return decErr
+		}
+		aliceID, err := DeriveOwnerIdentity(aliceMK)
+		if err != nil {
+			return err
+		}
+		bobID, err := DeriveOwnerIdentity(bobMK)
+		if err != nil {
+			return err
+		}
+		aliceServerPub, err := hex.DecodeString(c.AliceServerPubHex)
+		if err != nil {
+			return err
+		}
+		bobServerPub, err := hex.DecodeString(c.BobServerPubHex)
+		if err != nil {
+			return err
+		}
+		aliceBindSig, err := hex.DecodeString(c.AliceBindingSigHex)
+		if err != nil {
+			return err
+		}
+		bobBindSig, err := hex.DecodeString(c.BobBindingSigHex)
+		if err != nil {
+			return err
+		}
+		bobSPKXSeed, err := hex.DecodeString(c.BobSPKX25519SeedHex)
+		if err != nil {
+			return err
+		}
+		bobSPKXPriv, err := x25519PrivFromBytes(bobSPKXSeed)
+		if err != nil {
+			return err
+		}
+		bobSPKKEMSeed, err := hex.DecodeString(c.BobSPKMLKEMSeedHex)
+		if err != nil {
+			return err
+		}
+		bobSPKKEMDK, err := mlkem.NewDecapsulationKey768(bobSPKKEMSeed)
+		if err != nil {
+			return err
+		}
+		bobSPKSig, err := hex.DecodeString(c.BobSPKSigHex)
+		if err != nil {
+			return err
+		}
+		bobOPKXSeed, err := hex.DecodeString(c.BobOPKX25519SeedHex)
+		if err != nil {
+			return err
+		}
+		bobOPKXPriv, err := x25519PrivFromBytes(bobOPKXSeed)
+		if err != nil {
+			return err
+		}
+		bobOPKKEMSeed, err := hex.DecodeString(c.BobOPKMLKEMSeedHex)
+		if err != nil {
+			return err
+		}
+		bobOPKKEMDK, err := mlkem.NewDecapsulationKey768(bobOPKKEMSeed)
+		if err != nil {
+			return err
+		}
+		bobOPKSig, err := hex.DecodeString(c.BobOPKSigHex)
+		if err != nil {
+			return err
+		}
+
+		// Go's explicit Mode type makes opk_id=0 with OPK bytes unrepresentable
+		// in SignedPreKeyOnly; verify both nil Mode and ID=0 WithOneTimePreKey fail.
+		switch c.Op {
+		case "initiate":
+			baseInit := PQXDHInitParams{
+				SuiteID:              c.SuiteID,
+				AliceSigningKeyID:    c.AliceSigningKeyID,
+				BobSigningKeyID:      c.BobSigningKeyID,
+				BobServerPubKey:      bobServerPub,
+				BobBindingSigningKey: c.BobSigningKeyID,
+				BobBindingSignature:  bobBindSig,
+				AliceIdentity:        aliceID,
+				BobIdentityPub:       bobID.Public(),
+				BobSPKX25519Pub:      bobSPKXPriv.PublicKey().Bytes(),
+				BobSPKMLKEM768Pub:    bobSPKKEMDK.EncapsulationKey().Bytes(),
+				BobSPKSig:            bobSPKSig,
+			}
+			if _, initErr := PQXDHInitiate(baseInit); !errors.Is(initErr, wantErr) {
+				return fmt.Errorf("negative %s (nil mode): got %w, want %s", c.Name, initErr, wantErr.Error())
+			}
+			baseInit.Mode = &PQXDHInitWithOneTimePreKey{
+				ID:          c.OneTimePreKeyID,
+				X25519Pub:   bobOPKXPriv.PublicKey().Bytes(),
+				MLKEM768Pub: bobOPKKEMDK.EncapsulationKey().Bytes(),
+				Sig:         bobOPKSig,
+			}
+			if _, initErr := PQXDHInitiate(baseInit); !errors.Is(initErr, wantErr) {
+				return fmt.Errorf("negative %s (zero id): got %w, want %s", c.Name, initErr, wantErr.Error())
+			}
+		case "respond":
+			ekPub, decErr := hex.DecodeString(c.EphemeralX25519Hex)
+			if decErr != nil {
+				return decErr
+			}
+			kemCT, decErr := hex.DecodeString(c.KEMCiphertextHex)
+			if decErr != nil {
+				return decErr
+			}
+			baseResp := PQXDHRespondParams{
+				SuiteID:                c.SuiteID,
+				AliceSigningKeyID:      c.AliceSigningKeyID,
+				BobSigningKeyID:        c.BobSigningKeyID,
+				AliceServerPubKey:      aliceServerPub,
+				AliceBindingSigningKey: c.AliceSigningKeyID,
+				AliceBindingSignature:  aliceBindSig,
+				AliceIdentityPub:       aliceID.Public(),
+				BobIdentity:            bobID,
+				BobSPKX25519Priv:       bobSPKXPriv,
+				BobSPKMLKEM768DK:       bobSPKKEMDK,
+				EphemeralX25519Pub:     ekPub,
+				KEMCiphertext:          kemCT,
+			}
+			if _, respErr := PQXDHRespond(baseResp); !errors.Is(respErr, wantErr) {
+				return fmt.Errorf("negative %s (nil mode): got %w, want %s", c.Name, respErr, wantErr.Error())
+			}
+			baseResp.Mode = &PQXDHRespondWithOneTimePreKey{
+				ID:         c.OneTimePreKeyID,
+				X25519Priv: bobOPKXPriv,
+				MLKEM768DK: bobOPKKEMDK,
+			}
+			if _, respErr := PQXDHRespond(baseResp); !errors.Is(respErr, wantErr) {
+				return fmt.Errorf("negative %s (zero id): got %w, want %s", c.Name, respErr, wantErr.Error())
+			}
+		default:
+			return fmt.Errorf("negative %s: unknown op %q", c.Name, c.Op)
+		}
+	}
+
+	for _, c := range suite.ResponderInitInvalidCases {
+		if _, err := expectedDiffError(c.ExpectedError); err != nil {
+			return fmt.Errorf("negative %s: %w", c.Name, err)
+		}
+		var ss [32]byte
+		if decErr := decodeHexInto(c.SharedSecretHex, ss[:]); decErr != nil {
+			return decErr
+		}
+		spkSeed, err := hex.DecodeString(c.BobSPKX25519SeedHex)
+		if err != nil {
+			return err
+		}
+		spkPriv, err := x25519PrivFromBytes(spkSeed)
+		if err != nil {
+			return err
+		}
+		ekPub, err := hex.DecodeString(c.AcceptedEkAPubHex)
+		if err != nil {
+			return err
+		}
+		kemCT, err := hex.DecodeString(c.AcceptedKemCTHex)
+		if err != nil {
+			return err
+		}
+		// Go validates non-nil *InitExt through acceptedInitFingerprint (returning
+		// ErrInvalidHeader), whereas Rust/WASM validates raw (ek, ct, opk_id) wire
+		// tuples in new_responder (returning ProtoError::InvalidState).
+		if _, respErr := NewResponderSessionWithAcceptedInit(ss, spkPriv, &InitExt{
+			OneTimePreKeyID:    c.AcceptedOPKID,
+			EphemeralX25519Pub: ekPub,
+			KEMCiphertext:      kemCT,
+		}); !errors.Is(respErr, ErrInvalidHeader) {
+			return fmt.Errorf("negative %s: got %w, want %s", c.Name, respErr, ErrInvalidHeader.Error())
+		}
+	}
+
 	return nil
 }
 
@@ -1873,6 +2233,7 @@ func verifySimultaneousInit(tx *DifferentialTranscript, aliceID, bobID *OwnerIde
 		BobIdentity:            bobID,
 		BobSPKX25519Priv:       bobSPKXPriv,
 		BobSPKMLKEM768DK:       bobSPKKEMDK,
+		Mode:                   &PQXDHRespondSignedPreKeyOnly{},
 		EphemeralX25519Pub:     aHdr.InitExt.EphemeralX25519Pub,
 		KEMCiphertext:          aHdr.InitExt.KEMCiphertext,
 	})
@@ -1898,6 +2259,7 @@ func verifySimultaneousInit(tx *DifferentialTranscript, aliceID, bobID *OwnerIde
 		BobIdentity:            aliceID,
 		BobSPKX25519Priv:       aliceSPKXPriv,
 		BobSPKMLKEM768DK:       aliceSPKKEMDK,
+		Mode:                   &PQXDHRespondSignedPreKeyOnly{},
 		EphemeralX25519Pub:     bHdr.InitExt.EphemeralX25519Pub,
 		KEMCiphertext:          bHdr.InitExt.KEMCiphertext,
 	})
@@ -2018,7 +2380,7 @@ func verifySimultaneousInit(tx *DifferentialTranscript, aliceID, bobID *OwnerIde
 	if !bytes.Equal(ptReply.Body, wantReplyBody) {
 		return errors.New("sim: loser reply plaintext mismatch")
 	}
-	if winnerSess.PendingInit != nil {
+	if winnerSess.HasPendingInit() {
 		return errors.New("sim: winner PendingInit not cleared after loser reply")
 	}
 
@@ -2086,7 +2448,7 @@ func verifyDMSteps(tx *DifferentialTranscript, aliceID, bobID *OwnerIdentity, bo
 		BobIdentity:            bobID,
 		BobSPKX25519Priv:       bobSPKXPriv,
 		BobSPKMLKEM768DK:       bobSPKKEMDK,
-		OneTimePreKeyID:        firstInit.OneTimePreKeyID,
+		Mode:                   &PQXDHRespondSignedPreKeyOnly{},
 		EphemeralX25519Pub:     firstInit.EphemeralX25519Pub,
 		KEMCiphertext:          firstInit.KEMCiphertext,
 	}
@@ -2107,8 +2469,11 @@ func verifyDMSteps(tx *DifferentialTranscript, aliceID, bobID *OwnerIdentity, bo
 		if opkErr != nil {
 			return opkErr
 		}
-		respParams.BobOPKX25519Priv = opkXPriv
-		respParams.BobOPKMLKEM768DK = opkKEMDK
+		respParams.Mode = &PQXDHRespondWithOneTimePreKey{
+			ID:         firstInit.OneTimePreKeyID,
+			X25519Priv: opkXPriv,
+			MLKEM768DK: opkKEMDK,
+		}
 	}
 
 	sk, err := PQXDHRespond(respParams)
@@ -2208,7 +2573,8 @@ func verifyDMSteps(tx *DifferentialTranscript, aliceID, bobID *OwnerIdentity, bo
 			}
 			var hdrDH [X25519KeySize]byte
 			copy(hdrDH[:], hdr.DHPub)
-			triggersDHRatchet := (!sess.HasDHr || hdrDH != sess.DHrPub)
+			curDHr, hasDHr := sess.DHrPub()
+			triggersDHRatchet := (!hasDHr || hdrDH != curDHr)
 			var nextDHSeed []byte
 			if st.Op == "decrypt" && triggersDHRatchet && len(pendingDHSeeds[receiverDir]) > 0 {
 				nextDHSeed = pendingDHSeeds[receiverDir][0]

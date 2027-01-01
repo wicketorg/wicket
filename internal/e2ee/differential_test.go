@@ -376,7 +376,8 @@ func TestNegativeVectors_Go(t *testing.T) {
 	}
 	if suite.ForgedFreshInitiator == nil || len(suite.RecoveryKitCases) == 0 ||
 		len(suite.GroupMetaKeyCases) == 0 || len(suite.DRTamperedAADCases) == 0 ||
-		len(suite.SKTamperedAADCases) == 0 {
+		len(suite.SKTamperedAADCases) == 0 || len(suite.PQXDHInvalidModeCases) == 0 ||
+		len(suite.ResponderInitInvalidCases) == 0 {
 		t.Fatalf("%s missing required negative vector categories", negativeVectorFixture)
 	}
 	if err := VerifyNegativeVectorSuite(&suite); err != nil {

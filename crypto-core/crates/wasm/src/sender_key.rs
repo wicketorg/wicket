@@ -498,12 +498,11 @@ impl SenderKeyReceiverStore {
             .retain(|entry| now_ms.saturating_sub(entry.retired_at_unix_ms) <= SENDER_KEY_MAX_AGE_MS);
     }
 
-    /// B9 never-overwrite guard: idempotent when existing bytes match, errors with
-    /// `MetaKeyConflict` when attempting to overwrite an existing version with different bytes.
+    /// Enforces both `metaKeyVersion` monotonicity (B8) and the B9 never-overwrite guard:
+    /// idempotent when version == highest and existing bytes match, errors with
+    /// `StaleMetaKeyVersion` on downgrade and `MetaKeyConflict` on differing bytes.
     pub fn record_meta_key(&mut self, version: u32, key: &[u8]) -> Result<(), ProtoError> {
-        if version == 0 {
-            return Err(ProtoError::InvalidGroupMetaVersion);
-        }
+        check_meta_key_version_monotonic(self.highest_meta_key_version, version)?;
         let existing = self.meta_keys.get(&version);
         check_meta_key_never_overwrite(
             &ConcreteCrypto,
@@ -529,23 +528,8 @@ impl SenderKeyReceiverStore {
         dist: &SkDistBody,
         now_ms: i64,
     ) -> Result<(), ProtoError> {
-        check_meta_key_version_monotonic(self.highest_meta_key_version, dist.meta_key_version)?;
-        let existing = self.meta_keys.get(&dist.meta_key_version);
-        let has_existing = existing.is_some();
-        check_meta_key_never_overwrite(
-            &ConcreteCrypto,
-            has_existing,
-            existing.map_or(&[], |k| k.as_slice()),
-            &dist.meta_key,
-        )?;
-
+        self.record_meta_key(dist.meta_key_version, &dist.meta_key)?;
         self.prune_expired(now_ms);
-        if !has_existing {
-            self.meta_keys.insert(dist.meta_key_version, dist.meta_key);
-        }
-        if dist.meta_key_version > self.highest_meta_key_version {
-            self.highest_meta_key_version = dist.meta_key_version;
-        }
 
         if let Some(ref cur) = self.current {
             if ConcreteCrypto.constant_time_eq(&cur.chain_id, &dist.chain_id) {
@@ -695,6 +679,33 @@ impl SenderKeyReceiverStore {
         }
         if !rest.is_empty() {
             return Err(ProtoError::InvalidKey);
+        }
+        if current.is_none() && !previous.is_empty() {
+            return Err(ProtoError::InvalidState);
+        }
+        let expected_highest = meta_keys.keys().next_back().copied().unwrap_or(0);
+        if highest_meta_key_version != expected_highest {
+            return Err(ProtoError::InvalidState);
+        }
+        if current.is_some() && highest_meta_key_version == 0 {
+            return Err(ProtoError::InvalidState);
+        }
+        if let Some(ref cur) = current {
+            if previous
+                .iter()
+                .any(|p| ConcreteCrypto.constant_time_eq(&p.state.chain_id, &cur.chain_id))
+            {
+                return Err(ProtoError::InvalidState);
+            }
+        }
+        for i in 0..previous.len() {
+            for j in (i + 1)..previous.len() {
+                if ConcreteCrypto
+                    .constant_time_eq(&previous[i].state.chain_id, &previous[j].state.chain_id)
+                {
+                    return Err(ProtoError::InvalidState);
+                }
+            }
         }
         Ok(Self {
             current,
@@ -940,13 +951,23 @@ mod tests {
         );
         assert_eq!(store.get_meta_key(2), Some([0xaa; 32]));
 
-        // Direct record_meta_key enforces the same guard.
+        // Direct record_meta_key enforces the same monotonicity and never-overwrite guards.
         assert!(store.record_meta_key(2, &[0xaa; 32]).is_ok());
+        assert_eq!(
+            store.record_meta_key(1, &[0x11; 32]).err(),
+            Some(ProtoError::StaleMetaKeyVersion)
+        );
         assert_eq!(
             store.record_meta_key(2, &[0xcc; 32]).err(),
             Some(ProtoError::MetaKeyConflict)
         );
         assert_eq!(store.record_meta_key(0, &[0xcc; 32]).err(), Some(ProtoError::InvalidGroupMetaVersion));
+        assert!(store.record_meta_key(3, &[0xdd; 32]).is_ok());
+        assert_eq!(store.highest_meta_key_version(), 3);
+        assert_eq!(
+            store.record_meta_key(2, &[0xaa; 32]).err(),
+            Some(ProtoError::StaleMetaKeyVersion)
+        );
     }
 
     #[test]
@@ -1070,6 +1091,86 @@ mod tests {
                 .unwrap()
                 .body,
             b"old-chain"
+        );
+    }
+
+    #[test]
+    fn receiver_store_deserialize_rejects_invalid_state_invariants() {
+        let d1 = make_dist(1, 1, 0x11);
+        let s1 = SenderKeyState::from_dist(&d1, 100);
+
+        // 1. current = None with non-empty previous.
+        let mut bad_prev_without_cur = Vec::new();
+        bad_prev_without_cur.extend_from_slice(SK_STORE_MAGIC);
+        append_be32(&mut bad_prev_without_cur, 1); // highest_meta_key_version
+        append_be32(&mut bad_prev_without_cur, 1); // mk_count
+        append_be32(&mut bad_prev_without_cur, 1);
+        bad_prev_without_cur.extend_from_slice(&[0x11; KEY_SIZE]);
+        bad_prev_without_cur.push(0); // current = None
+        append_be32(&mut bad_prev_without_cur, 1); // prev_count = 1
+        append_be64(&mut bad_prev_without_cur, 100);
+        s1.serialize_body(&mut bad_prev_without_cur);
+        assert_eq!(
+            SenderKeyReceiverStore::deserialize(&bad_prev_without_cur).err(),
+            Some(ProtoError::InvalidState)
+        );
+
+        // 2. highest_meta_key_version != max(meta_keys) (higher than map).
+        let mut bad_highest_too_high = Vec::new();
+        bad_highest_too_high.extend_from_slice(SK_STORE_MAGIC);
+        append_be32(&mut bad_highest_too_high, 5); // highest = 5, but meta_keys only has 1
+        append_be32(&mut bad_highest_too_high, 1);
+        append_be32(&mut bad_highest_too_high, 1);
+        bad_highest_too_high.extend_from_slice(&[0x11; KEY_SIZE]);
+        bad_highest_too_high.push(0); // current = None
+        append_be32(&mut bad_highest_too_high, 0); // prev_count = 0
+        assert_eq!(
+            SenderKeyReceiverStore::deserialize(&bad_highest_too_high).err(),
+            Some(ProtoError::InvalidState)
+        );
+
+        // 3. highest_meta_key_version < max(meta_keys).
+        let mut bad_highest_too_low = Vec::new();
+        bad_highest_too_low.extend_from_slice(SK_STORE_MAGIC);
+        append_be32(&mut bad_highest_too_low, 1); // highest = 1, but meta_keys has 2
+        append_be32(&mut bad_highest_too_low, 1);
+        append_be32(&mut bad_highest_too_low, 2);
+        bad_highest_too_low.extend_from_slice(&[0x22; KEY_SIZE]);
+        bad_highest_too_low.push(0);
+        append_be32(&mut bad_highest_too_low, 0);
+        assert_eq!(
+            SenderKeyReceiverStore::deserialize(&bad_highest_too_low).err(),
+            Some(ProtoError::InvalidState)
+        );
+
+        // 4. current = Some with no meta keys (highest = 0).
+        let mut bad_cur_no_meta = Vec::new();
+        bad_cur_no_meta.extend_from_slice(SK_STORE_MAGIC);
+        append_be32(&mut bad_cur_no_meta, 0);
+        append_be32(&mut bad_cur_no_meta, 0);
+        bad_cur_no_meta.push(1);
+        s1.serialize_body(&mut bad_cur_no_meta);
+        append_be32(&mut bad_cur_no_meta, 0);
+        assert_eq!(
+            SenderKeyReceiverStore::deserialize(&bad_cur_no_meta).err(),
+            Some(ProtoError::InvalidState)
+        );
+
+        // 5. Duplicate chain_id across current and previous.
+        let mut bad_dup_chain = Vec::new();
+        bad_dup_chain.extend_from_slice(SK_STORE_MAGIC);
+        append_be32(&mut bad_dup_chain, 1);
+        append_be32(&mut bad_dup_chain, 1);
+        append_be32(&mut bad_dup_chain, 1);
+        bad_dup_chain.extend_from_slice(&[0x11; KEY_SIZE]);
+        bad_dup_chain.push(1);
+        s1.serialize_body(&mut bad_dup_chain);
+        append_be32(&mut bad_dup_chain, 1);
+        append_be64(&mut bad_dup_chain, 200);
+        s1.serialize_body(&mut bad_dup_chain);
+        assert_eq!(
+            SenderKeyReceiverStore::deserialize(&bad_dup_chain).err(),
+            Some(ProtoError::InvalidState)
         );
     }
 }

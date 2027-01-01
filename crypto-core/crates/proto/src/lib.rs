@@ -118,6 +118,7 @@ pub enum ProtoError {
     MetaKeyConflict,
     StaleMetaKeyVersion,
     InvalidUtf8,
+    InvalidState,
 }
 
 pub const PQXDH_F: &[u8; 32] = &[0xff; 32];
@@ -649,6 +650,117 @@ pub fn build_pqxdh_ikm(
     ikm
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqxdhInfoMode<'a> {
+    /// Precondition: `id != 0`. Callers parsing untrusted or wire inputs must
+    /// construct via [`PqxdhInfoMode::from_wire`].
+    WithOneTimePreKey {
+        id: u32,
+        x25519_pub: &'a [u8],
+        mlkem768_pub: &'a [u8],
+    },
+    SignedPreKeyOnly,
+}
+
+impl<'a> PqxdhInfoMode<'a> {
+    pub fn from_wire(
+        onetime_prekey_id: u32,
+        bob_opk_x25519_pub: &'a [u8],
+        bob_opk_mlkem768_pub: &'a [u8],
+    ) -> Result<Self, ProtoError> {
+        if onetime_prekey_id == 0 {
+            if !bob_opk_x25519_pub.is_empty() || !bob_opk_mlkem768_pub.is_empty() {
+                return Err(ProtoError::InvalidState);
+            }
+            Ok(Self::SignedPreKeyOnly)
+        } else {
+            Ok(Self::WithOneTimePreKey {
+                id: onetime_prekey_id,
+                x25519_pub: bob_opk_x25519_pub,
+                mlkem768_pub: bob_opk_mlkem768_pub,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqxdhInitMode<'a> {
+    WithOneTimePreKey {
+        id: u32,
+        x25519_pub: &'a [u8],
+        mlkem768_pub: &'a [u8],
+        sig: &'a [u8],
+    },
+    SignedPreKeyOnly,
+}
+
+impl<'a> PqxdhInitMode<'a> {
+    pub fn from_wire(
+        onetime_prekey_id: u32,
+        bob_opk_x25519_pub: &'a [u8],
+        bob_opk_mlkem768_pub: &'a [u8],
+        bob_opk_sig: &'a [u8],
+    ) -> Result<Self, ProtoError> {
+        if onetime_prekey_id == 0 {
+            if !bob_opk_x25519_pub.is_empty()
+                || !bob_opk_mlkem768_pub.is_empty()
+                || !bob_opk_sig.is_empty()
+            {
+                return Err(ProtoError::InvalidState);
+            }
+            Ok(Self::SignedPreKeyOnly)
+        } else {
+            Ok(Self::WithOneTimePreKey {
+                id: onetime_prekey_id,
+                x25519_pub: bob_opk_x25519_pub,
+                mlkem768_pub: bob_opk_mlkem768_pub,
+                sig: bob_opk_sig,
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PqxdhRespondMode<'a> {
+    WithOneTimePreKey {
+        id: u32,
+        x25519_priv: &'a [u8],
+        x25519_pub: &'a [u8],
+        mlkem768_seed: &'a [u8],
+        mlkem768_pub: &'a [u8],
+    },
+    SignedPreKeyOnly,
+}
+
+impl<'a> PqxdhRespondMode<'a> {
+    pub fn from_wire(
+        onetime_prekey_id: u32,
+        bob_opk_x25519_priv: &'a [u8],
+        bob_opk_x25519_pub: &'a [u8],
+        bob_opk_mlkem768_seed: &'a [u8],
+        bob_opk_mlkem768_pub: &'a [u8],
+    ) -> Result<Self, ProtoError> {
+        if onetime_prekey_id == 0 {
+            if !bob_opk_x25519_priv.is_empty()
+                || !bob_opk_x25519_pub.is_empty()
+                || !bob_opk_mlkem768_seed.is_empty()
+                || !bob_opk_mlkem768_pub.is_empty()
+            {
+                return Err(ProtoError::InvalidState);
+            }
+            Ok(Self::SignedPreKeyOnly)
+        } else {
+            Ok(Self::WithOneTimePreKey {
+                id: onetime_prekey_id,
+                x25519_priv: bob_opk_x25519_priv,
+                x25519_pub: bob_opk_x25519_pub,
+                mlkem768_seed: bob_opk_mlkem768_seed,
+                mlkem768_pub: bob_opk_mlkem768_pub,
+            })
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_pqxdh_info(
     alice_signing_key_id: &[u8],
@@ -661,22 +773,18 @@ pub fn build_pqxdh_info(
     bob_id_ed25519: &[u8],
     bob_spk_x25519: &[u8],
     bob_spk_mlkem768: &[u8],
-    onetime_prekey_id: u32,
-    bob_opk_x25519: &[u8],
-    bob_opk_mlkem768: &[u8],
+    mode: PqxdhInfoMode<'_>,
     ek_a_pub: &[u8],
     kem_ct: &[u8],
 ) -> Vec<u8> {
     let empty: &[u8] = &[];
-    let opk_x = if onetime_prekey_id != 0 {
-        bob_opk_x25519
-    } else {
-        empty
-    };
-    let opk_kem = if onetime_prekey_id != 0 {
-        bob_opk_mlkem768
-    } else {
-        empty
+    let (onetime_prekey_id, opk_x, opk_kem) = match mode {
+        PqxdhInfoMode::WithOneTimePreKey {
+            id,
+            x25519_pub,
+            mlkem768_pub,
+        } => (id, x25519_pub, mlkem768_pub),
+        PqxdhInfoMode::SignedPreKeyOnly => (0u32, empty, empty),
     };
     let mut buf = Vec::with_capacity(
         DOMAIN_PQXDH.len()
@@ -746,10 +854,7 @@ pub struct PqxdhInitParams<'a> {
     pub bob_spk_x25519_pub: &'a [u8],
     pub bob_spk_mlkem768_pub: &'a [u8],
     pub bob_spk_sig: &'a [u8],
-    pub onetime_prekey_id: u32,
-    pub bob_opk_x25519_pub: &'a [u8],
-    pub bob_opk_mlkem768_pub: &'a [u8],
-    pub bob_opk_sig: &'a [u8],
+    pub mode: PqxdhInitMode<'a>,
     pub ek_a_priv: &'a [u8],
     pub ek_a_pub: &'a [u8],
 }
@@ -796,15 +901,23 @@ pub fn pqxdh_initiate<
         p.bob_spk_mlkem768_pub,
         p.bob_spk_sig,
     )?;
-    if p.onetime_prekey_id != 0 {
-        verify_onetime_prekey(
-            crypto,
-            p.bob_id_ed25519_pub,
-            p.onetime_prekey_id,
-            p.bob_opk_x25519_pub,
-            p.bob_opk_mlkem768_pub,
-            p.bob_opk_sig,
-        )?;
+    match p.mode {
+        PqxdhInitMode::WithOneTimePreKey {
+            id,
+            x25519_pub,
+            mlkem768_pub,
+            sig,
+        } => {
+            verify_onetime_prekey(
+                crypto,
+                p.bob_id_ed25519_pub,
+                id,
+                x25519_pub,
+                mlkem768_pub,
+                sig,
+            )?;
+        }
+        PqxdhInitMode::SignedPreKeyOnly => {}
     }
     if !crypto.has_len(p.alice_id_x25519_priv, X25519_PUB_SIZE)
         || !crypto.has_len(p.ek_a_priv, X25519_PUB_SIZE)
@@ -818,12 +931,33 @@ pub fn pqxdh_initiate<
     let dh2 = crypto.x25519_dh(p.ek_a_priv, p.bob_id_x25519_pub)?;
     let dh3 = crypto.x25519_dh(p.ek_a_priv, p.bob_spk_x25519_pub)?;
 
-    let (dh4_vec, kem_target): (Vec<u8>, &[u8]) = if p.onetime_prekey_id != 0 {
-        let dh4 = crypto.x25519_dh(p.ek_a_priv, p.bob_opk_x25519_pub)?;
-        (dh4.to_vec(), p.bob_opk_mlkem768_pub)
-    } else {
-        (Vec::new(), p.bob_spk_mlkem768_pub)
-    };
+    let (dh4_vec, kem_target, info_mode, out_opk_id): (Vec<u8>, &[u8], PqxdhInfoMode<'_>, u32) =
+        match p.mode {
+            PqxdhInitMode::WithOneTimePreKey {
+                id,
+                x25519_pub,
+                mlkem768_pub,
+                ..
+            } => {
+                let dh4 = crypto.x25519_dh(p.ek_a_priv, x25519_pub)?;
+                (
+                    dh4.to_vec(),
+                    mlkem768_pub,
+                    PqxdhInfoMode::WithOneTimePreKey {
+                        id,
+                        x25519_pub,
+                        mlkem768_pub,
+                    },
+                    id,
+                )
+            }
+            PqxdhInitMode::SignedPreKeyOnly => (
+                Vec::new(),
+                p.bob_spk_mlkem768_pub,
+                PqxdhInfoMode::SignedPreKeyOnly,
+                0,
+            ),
+        };
 
     let (kem_ct, kem_ss) = crypto.ml_kem_encapsulate(kem_target)?;
     if !crypto.has_len(&kem_ct, MLKEM768_CT_SIZE) {
@@ -842,9 +976,7 @@ pub fn pqxdh_initiate<
         p.bob_id_ed25519_pub,
         p.bob_spk_x25519_pub,
         p.bob_spk_mlkem768_pub,
-        p.onetime_prekey_id,
-        p.bob_opk_x25519_pub,
-        p.bob_opk_mlkem768_pub,
+        info_mode,
         p.ek_a_pub,
         &kem_ct,
     );
@@ -855,7 +987,7 @@ pub fn pqxdh_initiate<
         shared_secret,
         ephemeral_x25519_pub,
         kem_ciphertext: kem_ct,
-        onetime_prekey_id: p.onetime_prekey_id,
+        onetime_prekey_id: out_opk_id,
     })
 }
 
@@ -877,11 +1009,7 @@ pub struct PqxdhRespondParams<'a> {
     pub bob_spk_x25519_pub: &'a [u8],
     pub bob_spk_mlkem768_seed: &'a [u8],
     pub bob_spk_mlkem768_pub: &'a [u8],
-    pub onetime_prekey_id: u32,
-    pub bob_opk_x25519_priv: &'a [u8],
-    pub bob_opk_x25519_pub: &'a [u8],
-    pub bob_opk_mlkem768_seed: &'a [u8],
-    pub bob_opk_mlkem768_pub: &'a [u8],
+    pub mode: PqxdhRespondMode<'a>,
     pub ek_a_pub: &'a [u8],
     pub kem_ct: &'a [u8],
 }
@@ -929,29 +1057,40 @@ pub fn pqxdh_respond<
     let dh2 = crypto.x25519_dh(p.bob_id_x25519_priv, p.ek_a_pub)?;
     let dh3 = crypto.x25519_dh(p.bob_spk_x25519_priv, p.ek_a_pub)?;
 
-    let (dh4_vec, kem_seed, opk_x_pub, opk_kem_pub): (Vec<u8>, &[u8], &[u8], &[u8]) =
-        if p.onetime_prekey_id != 0 {
-            if !crypto.has_len(p.bob_opk_x25519_priv, X25519_PUB_SIZE)
-                || !crypto.has_len(p.bob_opk_x25519_pub, X25519_PUB_SIZE)
-                || !crypto.has_len(p.bob_opk_mlkem768_pub, MLKEM768_PUB_SIZE)
+    let (dh4_vec, kem_seed, info_mode): (Vec<u8>, &[u8], PqxdhInfoMode<'_>) = match p.mode {
+        PqxdhRespondMode::WithOneTimePreKey {
+            id,
+            x25519_priv,
+            x25519_pub,
+            mlkem768_seed,
+            mlkem768_pub,
+        } => {
+            if id == 0 {
+                return Err(ProtoError::InvalidPrekeyId);
+            }
+            if !crypto.has_len(x25519_priv, X25519_PUB_SIZE)
+                || !crypto.has_len(x25519_pub, X25519_PUB_SIZE)
+                || !crypto.has_len(mlkem768_pub, MLKEM768_PUB_SIZE)
             {
                 return Err(ProtoError::InvalidKey);
             }
-            let dh4 = crypto.x25519_dh(p.bob_opk_x25519_priv, p.ek_a_pub)?;
+            let dh4 = crypto.x25519_dh(x25519_priv, p.ek_a_pub)?;
             (
                 dh4.to_vec(),
-                p.bob_opk_mlkem768_seed,
-                p.bob_opk_x25519_pub,
-                p.bob_opk_mlkem768_pub,
+                mlkem768_seed,
+                PqxdhInfoMode::WithOneTimePreKey {
+                    id,
+                    x25519_pub,
+                    mlkem768_pub,
+                },
             )
-        } else {
-            (
-                Vec::new(),
-                p.bob_spk_mlkem768_seed,
-                &[],
-                &[],
-            )
-        };
+        }
+        PqxdhRespondMode::SignedPreKeyOnly => (
+            Vec::new(),
+            p.bob_spk_mlkem768_seed,
+            PqxdhInfoMode::SignedPreKeyOnly,
+        ),
+    };
 
     let kem_ss = crypto.ml_kem_decapsulate(kem_seed, p.kem_ct)?;
     let ikm = build_pqxdh_ikm(&dh1, &dh2, &dh3, &dh4_vec, &kem_ss);
@@ -966,9 +1105,7 @@ pub fn pqxdh_respond<
         p.bob_id_ed25519_pub,
         p.bob_spk_x25519_pub,
         p.bob_spk_mlkem768_pub,
-        p.onetime_prekey_id,
-        opk_x_pub,
-        opk_kem_pub,
+        info_mode,
         p.ek_a_pub,
         p.kem_ct,
     );
@@ -1575,7 +1712,70 @@ mod tests {
     }
 
     #[test]
-    fn pqxdh_info_omits_opk_when_id_zero() {
+    fn pqxdh_mode_from_wire_rejects_inconsistent_opk_buffers() {
+        assert_eq!(
+            PqxdhInitMode::from_wire(0, b"", b"", b""),
+            Ok(PqxdhInitMode::SignedPreKeyOnly)
+        );
+        assert_eq!(
+            PqxdhInitMode::from_wire(0, &[1u8; 32], b"", b""),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhInitMode::from_wire(0, b"", &[2u8; 4], b""),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhInitMode::from_wire(0, b"", b"", &[3u8; 64]),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhRespondMode::from_wire(0, b"", b"", b"", b""),
+            Ok(PqxdhRespondMode::SignedPreKeyOnly)
+        );
+        assert_eq!(
+            PqxdhRespondMode::from_wire(0, &[1u8; 32], b"", b"", b""),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhRespondMode::from_wire(0, b"", &[1u8; 32], b"", b""),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhRespondMode::from_wire(0, b"", b"", &[1u8; 64], b""),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhRespondMode::from_wire(0, b"", b"", b"", &[1u8; 4]),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhInfoMode::from_wire(0, &[1u8; 32], b""),
+            Err(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            PqxdhInfoMode::from_wire(0, b"", &[2u8; 4]),
+            Err(ProtoError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn pqxdh_info_encodes_mode_consistently() {
+        let spk_only = build_pqxdh_info(
+            b"a",
+            b"b",
+            &[1u8; 32],
+            &[2u8; 4],
+            &[3u8; 32],
+            &[4u8; 32],
+            &[5u8; 4],
+            &[6u8; 32],
+            &[7u8; 32],
+            &[8u8; 4],
+            PqxdhInfoMode::SignedPreKeyOnly,
+            &[11u8; 32],
+            &[12u8; 4],
+        );
         let with_opk = build_pqxdh_info(
             b"a",
             b"b",
@@ -1587,29 +1787,14 @@ mod tests {
             &[6u8; 32],
             &[7u8; 32],
             &[8u8; 4],
-            0,
-            &[9u8; 32],
-            &[10u8; 4],
+            PqxdhInfoMode::WithOneTimePreKey {
+                id: 7,
+                x25519_pub: &[9u8; 32],
+                mlkem768_pub: &[10u8; 4],
+            },
             &[11u8; 32],
             &[12u8; 4],
         );
-        let with_empty = build_pqxdh_info(
-            b"a",
-            b"b",
-            &[1u8; 32],
-            &[2u8; 4],
-            &[3u8; 32],
-            &[4u8; 32],
-            &[5u8; 4],
-            &[6u8; 32],
-            &[7u8; 32],
-            &[8u8; 4],
-            0,
-            b"",
-            b"",
-            &[11u8; 32],
-            &[12u8; 4],
-        );
-        assert_eq!(with_opk, with_empty);
+        assert_ne!(spk_only, with_opk);
     }
 }

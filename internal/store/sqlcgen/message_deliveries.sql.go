@@ -297,7 +297,7 @@ func (q *Queries) ResetFailedMessageDeliveries(ctx context.Context, arg ResetFai
 	return err
 }
 
-const updateMessageDeliveryStatus = `-- name: UpdateMessageDeliveryStatus :exec
+const updateMessageDeliveryStatus = `-- name: UpdateMessageDeliveryStatus :execrows
 UPDATE message_deliveries
 SET status = ?, error_message = ?, updated_at = ?
 WHERE message_id = ? AND peer_id = ? AND status = 'pending'
@@ -311,15 +311,18 @@ type UpdateMessageDeliveryStatusParams struct {
 	PeerID       int64
 }
 
-func (q *Queries) UpdateMessageDeliveryStatus(ctx context.Context, arg UpdateMessageDeliveryStatusParams) error {
-	_, err := q.db.ExecContext(ctx, updateMessageDeliveryStatus,
+func (q *Queries) UpdateMessageDeliveryStatus(ctx context.Context, arg UpdateMessageDeliveryStatusParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateMessageDeliveryStatus,
 		arg.Status,
 		arg.ErrorMessage,
 		arg.UpdatedAt,
 		arg.MessageID,
 		arg.PeerID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const upsertMessageDelivery = `-- name: UpsertMessageDelivery :exec

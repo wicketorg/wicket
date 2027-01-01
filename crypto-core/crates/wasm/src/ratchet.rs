@@ -207,18 +207,30 @@ pub struct DrEncryptedMessage {
     pub ciphertext: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RatchetPhase {
+    InitiatorPendingInit {
+        dhr_pub: [u8; X25519_PUB_SIZE],
+        cks: [u8; KEY_SIZE],
+        pending_init: InitExt,
+    },
+    ResponderAwaitingFirstMsg,
+    Established {
+        dhr_pub: [u8; X25519_PUB_SIZE],
+        cks: [u8; KEY_SIZE],
+        ckr: [u8; KEY_SIZE],
+    },
+}
+
 #[derive(Clone)]
 pub struct DoubleRatchetState {
     pub rk: [u8; KEY_SIZE],
     pub dhs_priv: [u8; X25519_PUB_SIZE],
     pub dhs_pub: [u8; X25519_PUB_SIZE],
-    pub dhr_pub: Option<[u8; X25519_PUB_SIZE]>,
-    pub cks: Option<[u8; KEY_SIZE]>,
-    pub ckr: Option<[u8; KEY_SIZE]>,
+    pub phase: RatchetPhase,
     pub ns: u32,
     pub nr: u32,
     pub pn: u32,
-    pub pending_init: Option<InitExt>,
     pub accepted_init_opk_id: u32,
     accepted_init_fingerprints: VecDeque<[u8; SHA256_SIZE]>,
     skipped: VecDeque<SkippedEntry>,
@@ -228,16 +240,32 @@ impl Drop for DoubleRatchetState {
     fn drop(&mut self) {
         self.rk.zeroize();
         self.dhs_priv.zeroize();
-        if let Some(ref mut cks) = self.cks {
-            cks.zeroize();
-        }
-        if let Some(ref mut ckr) = self.ckr {
-            ckr.zeroize();
+        match &mut self.phase {
+            RatchetPhase::InitiatorPendingInit { cks, .. } => {
+                cks.zeroize();
+            }
+            RatchetPhase::ResponderAwaitingFirstMsg => {}
+            RatchetPhase::Established { cks, ckr, .. } => {
+                cks.zeroize();
+                ckr.zeroize();
+            }
         }
     }
 }
 
 impl DoubleRatchetState {
+    pub fn has_pending_init(&self) -> bool {
+        matches!(self.phase, RatchetPhase::InitiatorPendingInit { .. })
+    }
+
+    pub fn dhr_pub(&self) -> Option<[u8; X25519_PUB_SIZE]> {
+        match &self.phase {
+            RatchetPhase::InitiatorPendingInit { dhr_pub, .. }
+            | RatchetPhase::Established { dhr_pub, .. } => Some(*dhr_pub),
+            RatchetPhase::ResponderAwaitingFirstMsg => None,
+        }
+    }
+
     pub fn new_initiator(
         sk: &[u8],
         bob_spk_x25519_pub: &[u8],
@@ -263,13 +291,14 @@ impl DoubleRatchetState {
             rk,
             dhs_priv,
             dhs_pub,
-            dhr_pub: Some(bob_spk),
-            cks: Some(cks),
-            ckr: None,
+            phase: RatchetPhase::InitiatorPendingInit {
+                dhr_pub: bob_spk,
+                cks,
+                pending_init: init_ext,
+            },
             ns: 0,
             nr: 0,
             pn: 0,
-            pending_init: Some(init_ext),
             accepted_init_opk_id: 0,
             accepted_init_fingerprints: VecDeque::new(),
             skipped: VecDeque::new(),
@@ -288,24 +317,32 @@ impl DoubleRatchetState {
         let dhs_pub = x25519_pub_from_priv(&dhs_priv)?;
 
         let mut accepted_init_fingerprints = VecDeque::new();
-        if let (Some(ek), Some(ct)) = (accepted_ek_a_pub, accepted_kem_ct) {
-            if !ek.is_empty() && !ct.is_empty() {
+        match (accepted_ek_a_pub, accepted_kem_ct) {
+            (Some(ek), Some(ct)) if !ek.is_empty() && !ct.is_empty() => {
                 let fp = compute_accepted_init_fingerprint(&ConcreteCrypto, ek, ct)?;
                 accepted_init_fingerprints.push_back(fp);
             }
+            (None, None) => {
+                if accepted_opk_id != 0 {
+                    return Err(ProtoError::InvalidState);
+                }
+            }
+            (Some(ek), Some(ct)) if ek.is_empty() && ct.is_empty() => {
+                if accepted_opk_id != 0 {
+                    return Err(ProtoError::InvalidState);
+                }
+            }
+            _ => return Err(ProtoError::InvalidState),
         }
 
         Ok(Self {
             rk: sk_arr,
             dhs_priv,
             dhs_pub,
-            dhr_pub: None,
-            cks: None,
-            ckr: None,
+            phase: RatchetPhase::ResponderAwaitingFirstMsg,
             ns: 0,
             nr: 0,
             pn: 0,
-            pending_init: None,
             accepted_init_opk_id: accepted_opk_id,
             accepted_init_fingerprints,
             skipped: VecDeque::new(),
@@ -362,7 +399,7 @@ impl DoubleRatchetState {
         if self.accepted_init_fingerprints.contains(&fp) {
             return Ok(true);
         }
-        if ext.onetime_prekey_id == 0 && (self.has_accepted_init() || self.dhr_pub.is_some()) {
+        if ext.onetime_prekey_id == 0 && (self.has_accepted_init() || self.dhr_pub().is_some()) {
             return Ok(true);
         }
         Ok(false)
@@ -385,7 +422,13 @@ impl DoubleRatchetState {
         nonce_opt: Option<&[u8]>,
     ) -> Result<DrEncryptedMessage, ProtoError> {
         validate_dr_cipher_suite(&ConcreteCrypto, cipher_suite.as_bytes())?;
-        let cks = self.cks.ok_or(ProtoError::InvalidKey)?;
+        let (cks, flags, init_ext) = match &self.phase {
+            RatchetPhase::InitiatorPendingInit {
+                cks, pending_init, ..
+            } => (*cks, DR_FLAG_INIT, Some(pending_init.clone())),
+            RatchetPhase::Established { cks, .. } => (*cks, DR_FLAG_STEADY, None),
+            RatchetPhase::ResponderAwaitingFirstMsg => return Err(ProtoError::InvalidState),
+        };
         if self.ns == u32::MAX {
             return Err(ProtoError::ChainExhausted);
         }
@@ -402,15 +445,11 @@ impl DoubleRatchetState {
         };
         let padded = Zeroizing::new(marshal_and_pad_inner(content_type, body)?);
         let hdr = DrHeader {
-            flags: if self.pending_init.is_some() {
-                DR_FLAG_INIT
-            } else {
-                DR_FLAG_STEADY
-            },
+            flags,
             dh_pub: self.dhs_pub,
             pn: self.pn,
             n: self.ns,
-            init_ext: self.pending_init.clone(),
+            init_ext,
         };
         let header_bytes = encode_dr_header(&hdr)?;
         let out = ratchet_encrypt_step(
@@ -425,7 +464,13 @@ impl DoubleRatchetState {
             &nonce,
             &padded,
         )?;
-        self.cks = Some(out.next_chain_key);
+        match &mut self.phase {
+            RatchetPhase::InitiatorPendingInit { cks, .. }
+            | RatchetPhase::Established { cks, .. } => {
+                *cks = out.next_chain_key;
+            }
+            RatchetPhase::ResponderAwaitingFirstMsg => return Err(ProtoError::InvalidState),
+        }
         self.ns += 1;
         Ok(DrEncryptedMessage {
             cipher_suite: cipher_suite.as_bytes().to_vec(),
@@ -461,7 +506,7 @@ impl DoubleRatchetState {
             let fp = ext.fingerprint()?;
             if !self.accepted_init_fingerprints.contains(&fp)
                 && ext.onetime_prekey_id == 0
-                && (self.has_accepted_init() || self.dhr_pub.is_some())
+                && (self.has_accepted_init() || self.dhr_pub().is_some())
             {
                 return Err(ProtoError::ReplayRejected);
             }
@@ -490,21 +535,34 @@ impl DoubleRatchetState {
             )?);
             let pt = unpad_and_unmarshal_inner(&padded)?;
             next.skipped.remove(idx);
+            if let Some(ref ext) = hdr.init_ext {
+                next.record_accepted_init(
+                    &ext.ephemeral_x25519_pub,
+                    &ext.kem_ciphertext,
+                    ext.onetime_prekey_id,
+                )?;
+            }
             *self = next;
             return Ok(pt);
         }
 
-        if next.dhr_pub != Some(hdr.dh_pub) {
+        if next.dhr_pub() != Some(hdr.dh_pub) {
             next.skip_message_keys(hdr.pn)?;
             next.dh_ratchet(hdr.dh_pub, next_dhs_priv_opt)?;
         }
 
+        if !matches!(next.phase, RatchetPhase::Established { .. }) {
+            return Err(ProtoError::InvalidState);
+        }
         if hdr.n < next.nr {
             return Err(ProtoError::DuplicateOrStaleMessage);
         }
         next.skip_message_keys(hdr.n)?;
 
-        let ckr = next.ckr.ok_or(ProtoError::InvalidKey)?;
+        let ckr = match &next.phase {
+            RatchetPhase::Established { ckr, .. } => *ckr,
+            _ => return Err(ProtoError::InvalidState),
+        };
         let out = ratchet_decrypt_step(
             &ConcreteCrypto,
             cipher_suite.as_bytes(),
@@ -523,7 +581,9 @@ impl DoubleRatchetState {
         if next.nr == u32::MAX {
             return Err(ProtoError::ChainExhausted);
         }
-        next.ckr = Some(out.next_chain_key);
+        if let RatchetPhase::Established { ckr, .. } = &mut next.phase {
+            *ckr = out.next_chain_key;
+        }
         next.nr += 1;
 
         if let Some(ref ext) = hdr.init_ext {
@@ -541,7 +601,7 @@ impl DoubleRatchetState {
     /// Skips forward from `self.nr` to `until`, storing skipped keys with bounded FIFO
     /// eviction at `MAX_SKIP` so lost messages never permanently wedge the session (S1).
     fn skip_message_keys(&mut self, until: u32) -> Result<(), ProtoError> {
-        let Some(mut ckr) = self.ckr else {
+        let RatchetPhase::Established { dhr_pub, ckr, .. } = &mut self.phase else {
             return Ok(());
         };
         if until < self.nr {
@@ -551,9 +611,9 @@ impl DoubleRatchetState {
         if skip_count > MAX_SKIP as u64 {
             return Err(ProtoError::MaxSkipExceeded);
         }
-        let dhr = self.dhr_pub.ok_or(ProtoError::InvalidKey)?;
+        let dhr = *dhr_pub;
         while self.nr < until {
-            let (next_ckr, mk) = crypto_core_proto::kdf_ck(&ConcreteCrypto, &ckr)?;
+            let (next_ckr, mk) = crypto_core_proto::kdf_ck(&ConcreteCrypto, ckr)?;
             if self.skipped.len() >= MAX_SKIP {
                 self.skipped.pop_front();
             }
@@ -562,10 +622,9 @@ impl DoubleRatchetState {
                 n: self.nr,
                 key: mk,
             });
-            ckr = next_ckr;
+            *ckr = next_ckr;
             self.nr += 1;
         }
-        self.ckr = Some(ckr);
         Ok(())
     }
 
@@ -577,13 +636,9 @@ impl DoubleRatchetState {
         self.pn = self.ns;
         self.ns = 0;
         self.nr = 0;
-        self.dhr_pub = Some(new_dhr);
 
         let dh1 = Zeroizing::new(ConcreteCrypto.x25519_dh(&self.dhs_priv, &new_dhr)?);
         let (rk1, ckr) = kdf_rk(&ConcreteCrypto, &self.rk, &*dh1)?;
-        self.rk = rk1;
-        self.ckr = Some(ckr);
-        self.pending_init = None;
 
         let new_priv = match next_dhs_priv_opt {
             Some(bytes) if !bytes.is_empty() => slice_to_32(bytes)?,
@@ -591,36 +646,52 @@ impl DoubleRatchetState {
         };
         let new_pub = x25519_pub_from_priv(&new_priv)?;
         let dh2 = Zeroizing::new(ConcreteCrypto.x25519_dh(&new_priv, &new_dhr)?);
-        let (rk2, cks) = kdf_rk(&ConcreteCrypto, &self.rk, &*dh2)?;
+        let (rk2, cks) = kdf_rk(&ConcreteCrypto, &rk1, &*dh2)?;
+
         self.rk = rk2;
-        self.cks = Some(cks);
         self.dhs_priv = new_priv;
         self.dhs_pub = new_pub;
+        self.phase = RatchetPhase::Established {
+            dhr_pub: new_dhr,
+            cks,
+            ckr,
+        };
         Ok(())
     }
 
     /// Serializes the full Double Ratchet state to a compact, deterministic binary format.
     pub fn serialize(&self) -> Vec<u8> {
+        let (dhr_pub, cks, ckr, pending_init) = match &self.phase {
+            RatchetPhase::InitiatorPendingInit {
+                dhr_pub,
+                cks,
+                pending_init,
+            } => (Some(*dhr_pub), Some(*cks), None, Some(pending_init)),
+            RatchetPhase::ResponderAwaitingFirstMsg => (None, None, None, None),
+            RatchetPhase::Established { dhr_pub, cks, ckr } => {
+                (Some(*dhr_pub), Some(*cks), Some(*ckr), None)
+            }
+        };
         let mut out = Vec::with_capacity(256);
         out.extend_from_slice(DR_STATE_MAGIC);
         out.extend_from_slice(&self.rk);
         out.extend_from_slice(&self.dhs_priv);
         out.extend_from_slice(&self.dhs_pub);
-        match self.dhr_pub {
+        match dhr_pub {
             Some(v) => {
                 out.push(1);
                 out.extend_from_slice(&v);
             }
             None => out.push(0),
         }
-        match self.cks {
+        match cks {
             Some(v) => {
                 out.push(1);
                 out.extend_from_slice(&v);
             }
             None => out.push(0),
         }
-        match self.ckr {
+        match ckr {
             Some(v) => {
                 out.push(1);
                 out.extend_from_slice(&v);
@@ -630,7 +701,7 @@ impl DoubleRatchetState {
         append_be32(&mut out, self.ns);
         append_be32(&mut out, self.nr);
         append_be32(&mut out, self.pn);
-        match &self.pending_init {
+        match pending_init {
             Some(ext) => {
                 out.push(1);
                 append_be32(&mut out, ext.onetime_prekey_id);
@@ -657,7 +728,7 @@ impl DoubleRatchetState {
         out
     }
 
-    /// Deserializes a state produced by `serialize`.
+    /// Deserializes a state produced by `serialize`, enforcing strict phase invariants.
     pub fn deserialize(data: &[u8]) -> Result<Self, ProtoError> {
         let (magic, rest) = read_exact(data, 4)?;
         if magic != DR_STATE_MAGIC {
@@ -666,6 +737,10 @@ impl DoubleRatchetState {
         let (rk_s, rest) = read_exact(rest, KEY_SIZE)?;
         let (dhs_priv_s, rest) = read_exact(rest, X25519_PUB_SIZE)?;
         let (dhs_pub_s, rest) = read_exact(rest, X25519_PUB_SIZE)?;
+        let dhs_pub = slice_to_32(dhs_pub_s)?;
+        if ConcreteCrypto.is_all_zero(&dhs_pub) {
+            return Err(ProtoError::InvalidState);
+        }
         let (has_dhr, mut rest) = read_u8(rest)?;
         let dhr_pub = match has_dhr {
             0 => None,
@@ -755,17 +830,45 @@ impl DoubleRatchetState {
         if !rest.is_empty() {
             return Err(ProtoError::InvalidKey);
         }
+
+        let phase = match (dhr_pub, cks, ckr, pending_init) {
+            (Some(dhr_pub), Some(cks), None, Some(pending_init)) => {
+                if ConcreteCrypto.is_all_zero(&dhr_pub)
+                    || nr != 0
+                    || pn != 0
+                    || !skipped.is_empty()
+                {
+                    return Err(ProtoError::InvalidState);
+                }
+                RatchetPhase::InitiatorPendingInit {
+                    dhr_pub,
+                    cks,
+                    pending_init,
+                }
+            }
+            (None, None, None, None) => {
+                if ns != 0 || nr != 0 || pn != 0 || !skipped.is_empty() {
+                    return Err(ProtoError::InvalidState);
+                }
+                RatchetPhase::ResponderAwaitingFirstMsg
+            }
+            (Some(dhr_pub), Some(cks), Some(ckr), None) => {
+                if ConcreteCrypto.is_all_zero(&dhr_pub) {
+                    return Err(ProtoError::InvalidState);
+                }
+                RatchetPhase::Established { dhr_pub, cks, ckr }
+            }
+            _ => return Err(ProtoError::InvalidState),
+        };
+
         Ok(Self {
             rk: slice_to_32(rk_s)?,
             dhs_priv: slice_to_32(dhs_priv_s)?,
-            dhs_pub: slice_to_32(dhs_pub_s)?,
-            dhr_pub,
-            cks,
-            ckr,
+            dhs_pub,
+            phase,
             ns,
             nr,
             pn,
-            pending_init,
             accepted_init_opk_id,
             accepted_init_fingerprints,
             skipped,
@@ -778,9 +881,9 @@ mod tests {
     use super::*;
     use crypto_core_proto::{
         build_owner_e2ee_binding_transcript, build_signed_prekey_transcript, compute_server_key_id,
-        pqxdh_initiate, pqxdh_respond, sign_onetime_prekey, PqxdhInitParams, PqxdhRespondParams,
-        ED25519_SIG_SIZE, MLDSA65_PUB_SIZE, MLDSA65_SIG_SIZE, SERVER_PUB_SIZE, SERVER_SIG_SIZE,
-        SUITE_MLDSA65_ED25519_V1,
+        pqxdh_initiate, pqxdh_respond, sign_onetime_prekey, PqxdhInitMode, PqxdhInitParams,
+        PqxdhRespondMode, PqxdhRespondParams, ED25519_SIG_SIZE, MLDSA65_PUB_SIZE,
+        MLDSA65_SIG_SIZE, SERVER_PUB_SIZE, SERVER_SIG_SIZE, SUITE_MLDSA65_ED25519_V1,
     };
     use ed25519_dalek::{Signer as _, SigningKey};
     use fips204::ml_dsa_65;
@@ -937,10 +1040,16 @@ mod tests {
                 bob_spk_x25519_pub: &bob.spk_x_pub,
                 bob_spk_mlkem768_pub: &bob.spk_kem_pub,
                 bob_spk_sig: &bob.spk_sig,
-                onetime_prekey_id: if use_opk { bob.opk_id } else { 0 },
-                bob_opk_x25519_pub: if use_opk { &bob.opk_x_pub } else { &[] },
-                bob_opk_mlkem768_pub: if use_opk { &bob.opk_kem_pub } else { &[] },
-                bob_opk_sig: if use_opk { &bob.opk_sig } else { &[] },
+                mode: if use_opk {
+                    PqxdhInitMode::WithOneTimePreKey {
+                        id: bob.opk_id,
+                        x25519_pub: &bob.opk_x_pub,
+                        mlkem768_pub: &bob.opk_kem_pub,
+                        sig: &bob.opk_sig,
+                    }
+                } else {
+                    PqxdhInitMode::SignedPreKeyOnly
+                },
                 ek_a_priv: ek_priv,
                 ek_a_pub: ek_pub,
             }
@@ -971,11 +1080,17 @@ mod tests {
                 bob_spk_x25519_pub: &self.spk_x_pub,
                 bob_spk_mlkem768_seed: &self.spk_kem_seed,
                 bob_spk_mlkem768_pub: &self.spk_kem_pub,
-                onetime_prekey_id: if use_opk { self.opk_id } else { 0 },
-                bob_opk_x25519_priv: if use_opk { &self.opk_x_priv } else { &[] },
-                bob_opk_x25519_pub: if use_opk { &self.opk_x_pub } else { &[] },
-                bob_opk_mlkem768_seed: if use_opk { &self.opk_kem_seed } else { &[] },
-                bob_opk_mlkem768_pub: if use_opk { &self.opk_kem_pub } else { &[] },
+                mode: if use_opk {
+                    PqxdhRespondMode::WithOneTimePreKey {
+                        id: self.opk_id,
+                        x25519_priv: &self.opk_x_priv,
+                        x25519_pub: &self.opk_x_pub,
+                        mlkem768_seed: &self.opk_kem_seed,
+                        mlkem768_pub: &self.opk_kem_pub,
+                    }
+                } else {
+                    PqxdhRespondMode::SignedPreKeyOnly
+                },
                 ek_a_pub,
                 kem_ct,
             }
@@ -1059,7 +1174,7 @@ mod tests {
                 .decrypt("pqxdh-dr-v1", "bob-id", "alice-id", "", "msg-2", &m2.header, &m2.nonce, &m2.ciphertext, Some(&[66u8; 32]))
                 .unwrap();
             assert_eq!(p2.body, b"world");
-            assert!(a_dr.pending_init.is_none());
+            assert!(!a_dr.has_pending_init());
 
             let m3 = a_dr
                 .encrypt("pqxdh-dr-v1", "alice-id", "bob-id", "", "msg-3", "text/plain", b"steady", Some(&[3u8; 12]))
@@ -1111,7 +1226,12 @@ mod tests {
         let mut bad_opk = bob.opk_sig;
         bad_opk[5] ^= 0x80;
         let mut p = alice.make_init_params(&bob, true, &ek_priv, &ek_pub);
-        p.bob_opk_sig = &bad_opk;
+        p.mode = PqxdhInitMode::WithOneTimePreKey {
+            id: bob.opk_id,
+            x25519_pub: &bob.opk_x_pub,
+            mlkem768_pub: &bob.opk_kem_pub,
+            sig: &bad_opk,
+        };
         assert_eq!(
             pqxdh_initiate(&ConcreteCrypto, &p).err(),
             Some(ProtoError::InvalidSignature)
@@ -1119,7 +1239,12 @@ mod tests {
 
         // 5. Missing OPK sig when OPK id != 0
         let mut p = alice.make_init_params(&bob, true, &ek_priv, &ek_pub);
-        p.bob_opk_sig = &[];
+        p.mode = PqxdhInitMode::WithOneTimePreKey {
+            id: bob.opk_id,
+            x25519_pub: &bob.opk_x_pub,
+            mlkem768_pub: &bob.opk_kem_pub,
+            sig: &[],
+        };
         assert_eq!(
             pqxdh_initiate(&ConcreteCrypto, &p).err(),
             Some(ProtoError::InvalidSignature)
@@ -1414,5 +1539,231 @@ mod tests {
         let mut bloated = padded;
         bloated.extend_from_slice(&[0u8; 256]);
         assert_eq!(unpad_and_unmarshal_inner(&bloated).err(), Some(ProtoError::InvalidPadding));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_raw_ratchet_blob(
+        has_dhr: bool,
+        has_cks: bool,
+        has_ckr: bool,
+        has_init: bool,
+        ns: u32,
+        nr: u32,
+        pn: u32,
+        skipped_count: u32,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(DR_STATE_MAGIC);
+        out.extend_from_slice(&[0x11u8; KEY_SIZE]); // rk
+        out.extend_from_slice(&[0x22u8; X25519_PUB_SIZE]); // dhs_priv
+        out.extend_from_slice(&[0x33u8; X25519_PUB_SIZE]); // dhs_pub
+        if has_dhr {
+            out.push(1);
+            out.extend_from_slice(&[0x44u8; X25519_PUB_SIZE]);
+        } else {
+            out.push(0);
+        }
+        if has_cks {
+            out.push(1);
+            out.extend_from_slice(&[0x55u8; KEY_SIZE]);
+        } else {
+            out.push(0);
+        }
+        if has_ckr {
+            out.push(1);
+            out.extend_from_slice(&[0x66u8; KEY_SIZE]);
+        } else {
+            out.push(0);
+        }
+        append_be32(&mut out, ns);
+        append_be32(&mut out, nr);
+        append_be32(&mut out, pn);
+        if has_init {
+            out.push(1);
+            append_be32(&mut out, 7);
+            out.extend_from_slice(&[0x77u8; X25519_PUB_SIZE]);
+            append_lp(&mut out, &[0x88u8; MLKEM768_CT_SIZE]);
+            out.extend_from_slice(&[0x99u8; X25519_PUB_SIZE]);
+            append_lp(&mut out, &[0xaau8; MLKEM768_PUB_SIZE]);
+            out.extend_from_slice(&[0xbbu8; ED25519_PUB_SIZE]);
+            append_lp(&mut out, b"binding");
+        } else {
+            out.push(0);
+        }
+        append_be32(&mut out, 0); // accepted_init_opk_id
+        append_be32(&mut out, 0); // fp_count
+        append_be32(&mut out, skipped_count);
+        for i in 0..skipped_count {
+            out.extend_from_slice(&[0xccu8; X25519_PUB_SIZE]);
+            append_be32(&mut out, i);
+            out.extend_from_slice(&[0xddu8; KEY_SIZE]);
+        }
+        out
+    }
+
+    #[test]
+    fn ratchet_deserialize_rejects_all_13_impossible_phase_combinations() {
+        for bits in 0u8..16 {
+            let has_dhr = (bits & 1) != 0;
+            let has_cks = (bits & 2) != 0;
+            let has_ckr = (bits & 4) != 0;
+            let has_init = (bits & 8) != 0;
+            let is_valid = matches!(
+                (has_dhr, has_cks, has_ckr, has_init),
+                (true, true, false, true)
+                    | (false, false, false, false)
+                    | (true, true, true, false)
+            );
+            let blob = build_raw_ratchet_blob(has_dhr, has_cks, has_ckr, has_init, 0, 0, 0, 0);
+            let res = DoubleRatchetState::deserialize(&blob);
+            if is_valid {
+                assert!(res.is_ok(), "expected valid combination {bits:04b} to deserialize");
+            } else {
+                assert_eq!(
+                    res.err(),
+                    Some(ProtoError::InvalidState),
+                    "expected invalid combination {bits:04b} to return InvalidState"
+                );
+            }
+        }
+
+        // Cross-field counter and skipped-key invariants per phase.
+        assert_eq!(
+            DoubleRatchetState::deserialize(&build_raw_ratchet_blob(
+                false, false, false, false, 1, 0, 0, 0
+            ))
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            DoubleRatchetState::deserialize(&build_raw_ratchet_blob(
+                false, false, false, false, 0, 0, 0, 1
+            ))
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            DoubleRatchetState::deserialize(&build_raw_ratchet_blob(
+                true, true, false, true, 0, 1, 0, 0
+            ))
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            DoubleRatchetState::deserialize(&build_raw_ratchet_blob(
+                true, true, false, true, 0, 0, 1, 0
+            ))
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            DoubleRatchetState::deserialize(&build_raw_ratchet_blob(
+                true, true, false, true, 0, 0, 0, 1
+            ))
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn responder_cannot_encrypt_before_first_message() {
+        let (_alice, _bob, _a_dr, mut b_dr, _) = setup_pair(true);
+        assert_eq!(
+            b_dr.encrypt(
+                "pqxdh-dr-v1",
+                "bob-id",
+                "alice-id",
+                "",
+                "early",
+                "text/plain",
+                b"too early",
+                Some(&[9u8; 12]),
+            )
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+    }
+
+    #[test]
+    fn skipped_key_decrypt_records_accepted_init_fingerprint() {
+        let (_alice, bob, mut a_dr, mut b_dr, _) = setup_pair(true);
+        // Send two initial messages before Bob replies so both carry init_ext.
+        let m1 = a_dr
+            .encrypt("pqxdh-dr-v1", "alice-id", "bob-id", "", "m1", "text/plain", b"first", Some(&[1u8; 12]))
+            .unwrap();
+        let m2 = a_dr
+            .encrypt("pqxdh-dr-v1", "alice-id", "bob-id", "", "m2", "text/plain", b"second", Some(&[2u8; 12]))
+            .unwrap();
+
+        // Clear pre-seeded fingerprints and decrypt m2 first (stores m1 as skipped key).
+        b_dr.accepted_init_fingerprints.clear();
+        b_dr.accepted_init_opk_id = 0;
+        assert_eq!(
+            b_dr.decrypt("pqxdh-dr-v1", "alice-id", "bob-id", "", "m2", &m2.header, &m2.nonce, &m2.ciphertext, Some(&[55u8; 32]))
+                .unwrap()
+                .body,
+            b"second"
+        );
+        // Clear fingerprints again to isolate the skipped-key decrypt path directly.
+        b_dr.accepted_init_fingerprints.clear();
+        b_dr.accepted_init_opk_id = 0;
+        assert!(!b_dr.has_accepted_init());
+
+        // Decrypting skipped m1 MUST record the accepted init fingerprint and OPK ID.
+        assert_eq!(
+            b_dr.decrypt("pqxdh-dr-v1", "alice-id", "bob-id", "", "m1", &m1.header, &m1.nonce, &m1.ciphertext, None)
+                .unwrap()
+                .body,
+            b"first"
+        );
+        assert!(b_dr.has_accepted_init());
+        assert!(b_dr.matches_accepted_init(&m1.header).unwrap());
+        assert_eq!(b_dr.accepted_init_opk_id, bob.opk_id);
+    }
+
+    #[test]
+    fn new_responder_rejects_inconsistent_accepted_init_inputs() {
+        let sk = [0x11u8; KEY_SIZE];
+        let spk_priv = [0x22u8; X25519_PUB_SIZE];
+
+        // Non-zero accepted_opk_id without accepted_ek_a_pub / accepted_kem_ct must fail.
+        assert_eq!(
+            DoubleRatchetState::new_responder(&sk, &spk_priv, None, None, 7).err(),
+            Some(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            DoubleRatchetState::new_responder(&sk, &spk_priv, Some(&[]), Some(&[]), 7).err(),
+            Some(ProtoError::InvalidState)
+        );
+
+        // Half-populated (ek, ct) must fail.
+        assert_eq!(
+            DoubleRatchetState::new_responder(
+                &sk,
+                &spk_priv,
+                Some(&[0x33u8; X25519_PUB_SIZE]),
+                Some(&[]),
+                0
+            )
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+        assert_eq!(
+            DoubleRatchetState::new_responder(
+                &sk,
+                &spk_priv,
+                Some(&[]),
+                Some(&[0x44u8; 1088]),
+                0
+            )
+            .err(),
+            Some(ProtoError::InvalidState)
+        );
+
+        // Empty (ek, ct) with accepted_opk_id == 0 succeeds.
+        assert!(DoubleRatchetState::new_responder(&sk, &spk_priv, None, None, 0).is_ok());
+        assert!(
+            DoubleRatchetState::new_responder(&sk, &spk_priv, Some(&[]), Some(&[]), 0).is_ok()
+        );
     }
 }

@@ -77,6 +77,28 @@ function formatRemainingTime(remainingMs: number): string {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 }
 
+type PairingApprovalState =
+  | { phase: "closed" }
+  | { phase: "input_idle"; input: string }
+  | { phase: "camera_scanning"; input: string; reqId: number }
+  | { phase: "verifying_code"; input: string; reqId: number }
+  | {
+      phase: "preview_active";
+      input: string;
+      preview: PairingApprovalPreview;
+    }
+  | {
+      phase: "approving";
+      input: string;
+      preview: PairingApprovalPreview;
+      reqId: number;
+    }
+  | {
+      phase: "preview_expired";
+      input: string;
+      preview: PairingApprovalPreview;
+    };
+
 const secondaryButtonClass =
   "inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-4 py-2 text-sm font-semibold text-wk-text transition-colors hover:bg-wk-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wk-accent focus-visible:ring-offset-2 focus-visible:ring-offset-wk-bg disabled:opacity-60";
 
@@ -112,16 +134,13 @@ export function SettingsPage() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [stepUp, setStepUp] = useState<StepUpRequest | null>(null);
 
-  const [pairingPanelOpen, setPairingPanelOpen] = useState(false);
-  const [pairingInput, setPairingInput] = useState("");
-  const [pendingPairing, setPendingPairing] =
-    useState<PairingApprovalPreview | null>(null);
+  const [pairingApproval, setPairingApproval] = useState<PairingApprovalState>({
+    phase: "closed",
+  });
   const [pairingNowMs, setPairingNowMs] = useState(() => e2ee.manager.nowMs());
-  const [pairingBusy, setPairingBusy] = useState(false);
-  const [pairingScanning, setPairingScanning] = useState(false);
   const pairingVideoRef = useRef<HTMLVideoElement | null>(null);
   const pairingStreamRef = useRef<MediaStream | null>(null);
-  const scanRequestIdRef = useRef(0);
+  const pairingOpSeqRef = useRef(0);
   const [recoveryKitView, setRecoveryKitView] =
     useState<RecoveryKitBundle | null>(null);
   const [e2eeNotice, setE2eeNotice] = useState<string | null>(null);
@@ -130,68 +149,145 @@ export function SettingsPage() {
   const [confirmResetFreshness, setConfirmResetFreshness] = useState(false);
   const [resetFreshnessBusy, setResetFreshnessBusy] = useState(false);
 
-  const stopPairingScan = useCallback(() => {
-    scanRequestIdRef.current += 1;
-    setPairingScanning(false);
+  const stopCameraStream = useCallback(() => {
     if (pairingStreamRef.current) {
       for (const track of pairingStreamRef.current.getTracks()) {
         track.stop();
       }
       pairingStreamRef.current = null;
     }
+    if (pairingVideoRef.current) {
+      pairingVideoRef.current.srcObject = null;
+    }
   }, []);
 
-  useEffect(() => () => stopPairingScan(), [stopPairingScan]);
+  const stopPairingScan = useCallback(() => {
+    pairingOpSeqRef.current += 1;
+    stopCameraStream();
+    setPairingApproval((prev) =>
+      prev.phase === "camera_scanning"
+        ? { phase: "input_idle", input: prev.input }
+        : prev,
+    );
+  }, [stopCameraStream]);
+
+  useEffect(
+    () => () => {
+      pairingOpSeqRef.current += 1;
+      stopCameraStream();
+    },
+    [stopCameraStream],
+  );
+
+  // Close and clean up the pairing approval panel whenever the vault locks.
+  useEffect(() => {
+    if (e2ee.vaultState.phase !== "unlocked") {
+      pairingOpSeqRef.current += 1;
+      stopCameraStream();
+      setPairingApproval({ phase: "closed" });
+    }
+  }, [e2ee.vaultState.phase, stopCameraStream]);
 
   useEffect(() => {
-    if (!pendingPairing) {
+    if (pairingApproval.phase !== "preview_active") {
       return;
     }
-    const tick = () => {
-      setPairingNowMs(e2ee.manager.nowMs());
+    const { preview, input } = pairingApproval;
+    const checkExpiry = () => {
+      const now = e2ee.manager.nowMs();
+      setPairingNowMs(now);
+      if (now >= preview.expiresAtMs) {
+        setPairingApproval((prev) =>
+          prev.phase === "preview_active" &&
+          prev.preview.sessionId === preview.sessionId
+            ? { phase: "preview_expired", input, preview }
+            : prev,
+        );
+        return true;
+      }
+      return false;
     };
-    tick();
-    const interval = setInterval(tick, 1000);
+    if (checkExpiry()) {
+      return;
+    }
+    const interval = setInterval(() => {
+      if (checkExpiry()) {
+        clearInterval(interval);
+      }
+    }, 1000);
     return () => clearInterval(interval);
-  }, [pendingPairing, e2ee.manager]);
+  }, [pairingApproval, e2ee.manager]);
 
-  const pairingRemainingMs = pendingPairing
-    ? pendingPairing.expiresAtMs - pairingNowMs
-    : 0;
-  const pairingExpired = pendingPairing !== null && pairingRemainingMs <= 0;
+  const pairingRemainingMs =
+    pairingApproval.phase === "preview_active" ||
+    pairingApproval.phase === "approving"
+      ? pairingApproval.preview.expiresAtMs - pairingNowMs
+      : 0;
 
-  const closePairingPanel = () => {
-    stopPairingScan();
-    setPairingPanelOpen(false);
-    setPendingPairing(null);
-    setPairingInput("");
-  };
+  const closePairingPanel = useCallback(() => {
+    pairingOpSeqRef.current += 1;
+    stopCameraStream();
+    setPairingApproval({ phase: "closed" });
+  }, [stopCameraStream]);
 
   const preparePairingFromCode = async (rawCode: string) => {
+    if (e2ee.vaultState.phase !== "unlocked") {
+      return;
+    }
+    const reqId = ++pairingOpSeqRef.current;
+    stopCameraStream();
     setE2eeError(null);
     setE2eeNotice(null);
-    setPairingBusy(true);
+    setPairingApproval({ phase: "verifying_code", input: rawCode, reqId });
     try {
       const preview = await e2ee.manager.preparePairingApproval(rawCode);
-      setPendingPairing(preview);
-      setPairingNowMs(e2ee.manager.nowMs());
+      if (reqId !== pairingOpSeqRef.current) {
+        return;
+      }
+      const now = e2ee.manager.nowMs();
+      setPairingNowMs(now);
+      if (now >= preview.expiresAtMs) {
+        setPairingApproval({
+          phase: "preview_expired",
+          input: rawCode,
+          preview,
+        });
+      } else {
+        setPairingApproval({
+          phase: "preview_active",
+          input: rawCode,
+          preview,
+        });
+      }
     } catch (err) {
-      setPendingPairing(null);
+      if (reqId !== pairingOpSeqRef.current) {
+        return;
+      }
+      setPairingApproval({ phase: "input_idle", input: rawCode });
       setE2eeError(
         err instanceof Error ? err.message : "Invalid pairing code.",
       );
-    } finally {
-      setPairingBusy(false);
     }
   };
 
   const handleVerifyPairingCode = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    stopPairingScan();
-    await preparePairingFromCode(pairingInput);
+    if (
+      pairingApproval.phase !== "input_idle" &&
+      pairingApproval.phase !== "camera_scanning"
+    ) {
+      return;
+    }
+    await preparePairingFromCode(pairingApproval.input);
   };
 
   const handleStartPairingScan = async () => {
+    if (
+      e2ee.vaultState.phase !== "unlocked" ||
+      pairingApproval.phase !== "input_idle"
+    ) {
+      return;
+    }
     const Detector = getBarcodeDetector();
     if (!Detector || !navigator.mediaDevices?.getUserMedia) {
       setE2eeError(
@@ -199,15 +295,20 @@ export function SettingsPage() {
       );
       return;
     }
-    const reqId = ++scanRequestIdRef.current;
+    const reqId = ++pairingOpSeqRef.current;
+    const currentInput = pairingApproval.input;
     setE2eeError(null);
     setE2eeNotice(null);
-    setPairingScanning(true);
+    setPairingApproval({
+      phase: "camera_scanning",
+      input: currentInput,
+      reqId,
+    });
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
       });
-      if (reqId !== scanRequestIdRef.current) {
+      if (reqId !== pairingOpSeqRef.current) {
         for (const track of stream.getTracks()) {
           track.stop();
         }
@@ -218,20 +319,15 @@ export function SettingsPage() {
       if (video) {
         video.srcObject = stream;
         await video.play();
-        if (reqId !== scanRequestIdRef.current) {
-          for (const track of stream.getTracks()) {
-            track.stop();
-          }
-          if (pairingStreamRef.current === stream) {
-            pairingStreamRef.current = null;
-          }
+        if (reqId !== pairingOpSeqRef.current) {
+          stopCameraStream();
           return;
         }
       }
       const detector = new Detector({ formats: ["qr_code"] });
       const scanFrame = async () => {
         if (
-          reqId !== scanRequestIdRef.current ||
+          reqId !== pairingOpSeqRef.current ||
           !pairingStreamRef.current ||
           !pairingVideoRef.current
         ) {
@@ -244,12 +340,11 @@ export function SettingsPage() {
         } catch {
           // Keep waiting for a valid QR frame.
         }
-        if (reqId !== scanRequestIdRef.current) {
+        if (reqId !== pairingOpSeqRef.current) {
           return;
         }
         if (value) {
-          setPairingInput(value);
-          stopPairingScan();
+          stopCameraStream();
           await preparePairingFromCode(value);
           return;
         }
@@ -259,10 +354,11 @@ export function SettingsPage() {
       };
       void scanFrame();
     } catch {
-      if (reqId !== scanRequestIdRef.current) {
+      if (reqId !== pairingOpSeqRef.current) {
         return;
       }
-      stopPairingScan();
+      stopCameraStream();
+      setPairingApproval({ phase: "input_idle", input: currentInput });
       setE2eeError(
         "Could not access the camera. Paste the pairing code below.",
       );
@@ -270,26 +366,42 @@ export function SettingsPage() {
   };
 
   const handleApprovePairing = async () => {
-    if (!pendingPairing) {
+    if (
+      e2ee.vaultState.phase !== "unlocked" ||
+      pairingApproval.phase !== "preview_active"
+    ) {
       return;
     }
-    setPairingBusy(true);
+    const { preview, input } = pairingApproval;
+    const reqId = ++pairingOpSeqRef.current;
+    setPairingApproval({ phase: "approving", input, preview, reqId });
     setE2eeError(null);
     setE2eeNotice(null);
     try {
-      await e2ee.manager.approvePairingRequest(pendingPairing);
+      await e2ee.manager.approvePairingRequest(preview);
+      if (reqId !== pairingOpSeqRef.current) {
+        return;
+      }
       closePairingPanel();
       setE2eeNotice(
         "Pairing approval sent. Your new device will unlock shortly.",
       );
     } catch (err) {
+      if (reqId !== pairingOpSeqRef.current) {
+        return;
+      }
+      const now = e2ee.manager.nowMs();
+      setPairingNowMs(now);
+      setPairingApproval(
+        now >= preview.expiresAtMs
+          ? { phase: "preview_expired", input, preview }
+          : { phase: "preview_active", input, preview },
+      );
       setE2eeError(
         err instanceof Error
           ? err.message
           : "Could not approve device pairing.",
       );
-    } finally {
-      setPairingBusy(false);
     }
   };
 
@@ -1035,16 +1147,16 @@ export function SettingsPage() {
               <span className="tabular-nums">{e2ee.decryptErrorCount}</span>
             </p>
           </div>
-          {e2ee.status === "unlocked" ? (
+          {e2ee.vaultState.phase === "unlocked" ? (
             <div className="flex shrink-0 flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => {
                   setE2eeError(null);
                   setE2eeNotice(null);
-                  setPendingPairing(null);
-                  setPairingInput("");
-                  setPairingPanelOpen(true);
+                  pairingOpSeqRef.current += 1;
+                  stopCameraStream();
+                  setPairingApproval({ phase: "input_idle", input: "" });
                 }}
                 className={secondaryButtonClass}
               >
@@ -1130,7 +1242,8 @@ export function SettingsPage() {
         ) : null}
         {stepUpPrompt("encryption")}
 
-        {pairingPanelOpen ? (
+        {e2ee.vaultState.phase === "unlocked" &&
+        pairingApproval.phase !== "closed" ? (
           <div className="mt-4 space-y-3 rounded-xl border border-wk-line bg-wk-side p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-wk-text">
@@ -1138,14 +1251,17 @@ export function SettingsPage() {
               </h3>
               <button
                 type="button"
+                disabled={pairingApproval.phase === "approving"}
                 onClick={closePairingPanel}
-                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text hover:bg-wk-raised"
+                className="inline-flex min-h-11 items-center justify-center rounded-xl border border-wk-line bg-wk-bg px-3 py-1.5 text-xs font-medium text-wk-text hover:bg-wk-raised disabled:opacity-50"
               >
                 Close
               </button>
             </div>
 
-            {pendingPairing ? (
+            {pairingApproval.phase === "preview_active" ||
+            pairingApproval.phase === "approving" ||
+            pairingApproval.phase === "preview_expired" ? (
               <div className="space-y-3">
                 <div className="rounded-xl border border-wk-line bg-wk-bg px-4 py-3 text-center">
                   <p
@@ -1158,10 +1274,10 @@ export function SettingsPage() {
                     aria-labelledby="pairing-sas-label"
                     className="mt-1 block font-mono text-2xl font-semibold tracking-widest tabular-nums text-wk-text"
                   >
-                    {pendingPairing.sas}
+                    {pairingApproval.preview.sas}
                   </output>
                 </div>
-                {pairingExpired ? (
+                {pairingApproval.phase === "preview_expired" ? (
                   <p
                     role="alert"
                     className="text-xs text-red-700 dark:text-red-400"
@@ -1182,17 +1298,25 @@ export function SettingsPage() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    disabled={pairingBusy || pairingExpired}
+                    disabled={
+                      pairingApproval.phase === "approving" ||
+                      pairingApproval.phase === "preview_expired"
+                    }
                     onClick={() => void handleApprovePairing()}
                     className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-xs font-semibold text-wk-own-text transition-opacity hover:opacity-90 disabled:opacity-50"
                   >
-                    {pairingBusy ? "Sending…" : "Approve & send"}
+                    {pairingApproval.phase === "approving"
+                      ? "Sending…"
+                      : "Approve & send"}
                   </button>
                   <button
                     type="button"
-                    disabled={pairingBusy}
+                    disabled={pairingApproval.phase === "approving"}
                     onClick={() => {
-                      setPendingPairing(null);
+                      setPairingApproval({
+                        phase: "input_idle",
+                        input: pairingApproval.input,
+                      });
                       setE2eeError(null);
                     }}
                     className={secondaryButtonClass}
@@ -1212,7 +1336,7 @@ export function SettingsPage() {
                   then scan its QR code or paste its one-time pairing code
                   below.
                 </p>
-                {pairingScanning ? (
+                {pairingApproval.phase === "camera_scanning" ? (
                   <div className="space-y-2">
                     <video
                       ref={pairingVideoRef}
@@ -1238,15 +1362,24 @@ export function SettingsPage() {
                     type="text"
                     autoComplete="off"
                     spellCheck={false}
-                    value={pairingInput}
-                    onChange={(e) => setPairingInput(e.target.value)}
+                    value={pairingApproval.input}
+                    disabled={pairingApproval.phase === "verifying_code"}
+                    onChange={(e) => {
+                      const nextValue = e.target.value;
+                      setPairingApproval((prev) =>
+                        prev.phase === "input_idle" ||
+                        prev.phase === "camera_scanning"
+                          ? { ...prev, input: nextValue }
+                          : prev,
+                      );
+                    }}
                     placeholder="wicket-pair-v2:…"
                     className="min-h-11 min-w-0 flex-1 rounded-xl border border-wk-line bg-wk-bg px-3 py-2 font-mono text-xs text-wk-text placeholder:text-wk-muted"
                   />
-                  {canScanPairingQr && !pairingScanning ? (
+                  {canScanPairingQr &&
+                  pairingApproval.phase === "input_idle" ? (
                     <button
                       type="button"
-                      disabled={pairingBusy}
                       onClick={() => void handleStartPairingScan()}
                       className={secondaryButtonClass}
                     >
@@ -1255,10 +1388,15 @@ export function SettingsPage() {
                   ) : null}
                   <button
                     type="submit"
-                    disabled={pairingBusy || !pairingInput.trim()}
+                    disabled={
+                      pairingApproval.phase === "verifying_code" ||
+                      !pairingApproval.input.trim()
+                    }
                     className="inline-flex min-h-11 items-center justify-center rounded-xl bg-wk-own px-4 py-2 text-xs font-semibold text-wk-own-text disabled:opacity-50"
                   >
-                    {pairingBusy ? "Checking…" : "Verify code"}
+                    {pairingApproval.phase === "verifying_code"
+                      ? "Checking…"
+                      : "Verify code"}
                   </button>
                 </div>
               </form>

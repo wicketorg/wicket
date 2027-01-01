@@ -6,13 +6,13 @@ RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_c
 -- name: UpdateGroupConversationState :one
 UPDATE conversations
 SET encrypted_name = ?, own_role = ?, left_at = ?, updated_at = ?
-WHERE id = ?
+WHERE id = ? AND kind = 'group'
 RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name;
 
 -- name: UpdateGroupBaseSnapshot :exec
 UPDATE conversations
 SET base_snapshot_ciphertext = ?, base_snapshot_nonce = ?, base_snapshot_hash = ?, updated_at = ?
-WHERE id = ?;
+WHERE id = ? AND kind = 'group';
 
 -- name: UpsertConversationMemberRole :exec
 INSERT INTO conversation_members (conversation_id, peer_id, role, created_at)

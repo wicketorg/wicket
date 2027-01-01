@@ -2,6 +2,7 @@ package e2eeserver_test
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"sync"
 	"testing"
@@ -35,7 +36,7 @@ func TestPairingSessionLifecycleExpiryAndSingleUse(t *testing.T) {
 
 	node := newPairingTestNode(t, nowFn)
 	svc := node.app.E2EE
-	ctx := t.Context()
+	ctx := auth.WithSessionID(t.Context(), 42)
 
 	// Invalid session IDs and payloads rejected.
 	if _, err := svc.SubmitPairingPayload(ctx, &wicketv1.SubmitPairingPayloadRequest{
@@ -173,7 +174,7 @@ func TestPairingPayloadEventDelivery(t *testing.T) {
 	ch, unsub := broker.SubscribeEphemeral()
 	defer unsub()
 
-	ctx := t.Context()
+	ctx := auth.WithSessionID(t.Context(), 42)
 	created, err := node.app.E2EE.CreatePairingSession(ctx, &wicketv1.CreatePairingSessionRequest{})
 	if err != nil {
 		t.Fatalf("CreatePairingSession: %v", err)
@@ -219,7 +220,7 @@ func TestCancelPairingSession(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 	node := newPairingTestNode(t, func() time.Time { return now })
 	svc := node.app.E2EE
-	ctx := t.Context()
+	ctx := auth.WithSessionID(t.Context(), 42)
 
 	if _, err := svc.CancelPairingSession(ctx, &wicketv1.CancelPairingSessionRequest{
 		SessionId: "",
@@ -311,8 +312,8 @@ func TestPairingSessionBoundToCreatorSession(t *testing.T) {
 	}
 	if _, err = svc.ClaimPairingSession(noSessionCtx, &wicketv1.ClaimPairingSessionRequest{
 		SessionId: created.GetSessionId(),
-	}); connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("claim with no session code = %v, want PermissionDenied", connect.CodeOf(err))
+	}); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("claim with no session code = %v, want Unauthenticated", connect.CodeOf(err))
 	}
 	if _, err = svc.CancelPairingSession(otherCtx, &wicketv1.CancelPairingSessionRequest{
 		SessionId: created.GetSessionId(),
@@ -345,5 +346,76 @@ func TestPairingSessionBoundToCreatorSession(t *testing.T) {
 		SessionId: created2.GetSessionId(),
 	}); err != nil {
 		t.Fatalf("CancelPairingSession from creator session: %v", err)
+	}
+}
+
+func TestPairingSessionRejectsZeroSessionIDAndSweepsExpired(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(d)
+	}
+
+	node := newPairingTestNode(t, nowFn)
+	svc := node.app.E2EE
+
+	// Missing or zero session ID must be rejected on create, claim, and cancel.
+	if _, err := svc.CreatePairingSession(t.Context(), &wicketv1.CreatePairingSessionRequest{}); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("CreatePairingSession without session code = %v, want Unauthenticated", connect.CodeOf(err))
+	}
+	if _, err := svc.CreatePairingSession(auth.WithSessionID(t.Context(), 0), &wicketv1.CreatePairingSessionRequest{}); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("CreatePairingSession with session 0 code = %v, want Unauthenticated", connect.CodeOf(err))
+	}
+	if _, err := svc.ClaimPairingSession(auth.WithSessionID(t.Context(), 0), &wicketv1.ClaimPairingSessionRequest{SessionId: "s"}); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("ClaimPairingSession with session 0 code = %v, want Unauthenticated", connect.CodeOf(err))
+	}
+	if _, err := svc.CancelPairingSession(auth.WithSessionID(t.Context(), 0), &wicketv1.CancelPairingSessionRequest{SessionId: "s"}); connect.CodeOf(err) != connect.CodeUnauthenticated {
+		t.Fatalf("CancelPairingSession with session 0 code = %v, want Unauthenticated", connect.CodeOf(err))
+	}
+
+	// Create and submit a pairing session, then sweep after expiry.
+	creatorCtx := auth.WithSessionID(t.Context(), 77)
+	created, err := svc.CreatePairingSession(creatorCtx, &wicketv1.CreatePairingSessionRequest{})
+	if err != nil {
+		t.Fatalf("CreatePairingSession: %v", err)
+	}
+	if _, err = svc.SubmitPairingPayload(creatorCtx, &wicketv1.SubmitPairingPayloadRequest{
+		SessionId:       created.GetSessionId(),
+		SealedMkPayload: bytes.Repeat([]byte{0x99}, 93),
+	}); err != nil {
+		t.Fatalf("SubmitPairingPayload: %v", err)
+	}
+
+	if swept := svc.SweepExpiredPairingSessions(nowFn()); swept != 0 {
+		t.Fatalf("SweepExpiredPairingSessions before expiry = %d, want 0", swept)
+	}
+
+	advance(2 * time.Minute)
+	if swept := svc.SweepExpiredPairingSessions(nowFn()); swept != 1 {
+		t.Fatalf("SweepExpiredPairingSessions after expiry = %d, want 1", swept)
+	}
+	if swept := svc.SweepExpiredPairingSessions(nowFn()); swept != 0 {
+		t.Fatalf("second SweepExpiredPairingSessions = %d, want 0", swept)
+	}
+
+	// Verify RunPairingSweeper exits cleanly on context cancellation.
+	sweepCtx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		svc.RunPairingSweeper(sweepCtx, 5*time.Millisecond)
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-t.Context().Done():
+		t.Fatal("RunPairingSweeper did not exit on context cancel")
 	}
 }

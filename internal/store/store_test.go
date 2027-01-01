@@ -1449,7 +1449,7 @@ func TestPruneEventsPrunesSenderKeyDistributions(t *testing.T) {
 		}
 		if acked {
 			if _, ackErr := st.Writer().AckPendingSenderKeyDistribution(ctx, sqlcgen.AckPendingSenderKeyDistributionParams{
-				AckedAt:        sql.NullInt64{Int64: createdAt.UnixMilli(), Valid: true},
+				AckedAt:        createdAt.UnixMilli(),
 				DistributionID: id,
 			}); ackErr != nil {
 				t.Fatal(ackErr)

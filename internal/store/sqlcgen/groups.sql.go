@@ -1120,7 +1120,7 @@ func (q *Queries) ListUnexpiredConsumedInviteIDs(ctx context.Context, arg ListUn
 const updateGroupBaseSnapshot = `-- name: UpdateGroupBaseSnapshot :exec
 UPDATE conversations
 SET base_snapshot_ciphertext = ?, base_snapshot_nonce = ?, base_snapshot_hash = ?, updated_at = ?
-WHERE id = ?
+WHERE id = ? AND kind = 'group'
 `
 
 type UpdateGroupBaseSnapshotParams struct {
@@ -1145,7 +1145,7 @@ func (q *Queries) UpdateGroupBaseSnapshot(ctx context.Context, arg UpdateGroupBa
 const updateGroupConversationState = `-- name: UpdateGroupConversationState :one
 UPDATE conversations
 SET encrypted_name = ?, own_role = ?, left_at = ?, updated_at = ?
-WHERE id = ?
+WHERE id = ? AND kind = 'group'
 RETURNING id, public_id, kind, created_at, updated_at, own_role, base_snapshot_ciphertext, base_snapshot_nonce, base_snapshot_hash, left_at, encrypted_name
 `
 

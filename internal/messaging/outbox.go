@@ -1,7 +1,6 @@
 package messaging
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -334,7 +333,7 @@ func (w *OutboxWorker) deliverOne(parentCtx context.Context, row sqlcgen.Outbox)
 			"error", err,
 		)
 		if errors.Is(err, atrest.ErrDecryptFailed) {
-			return w.backoffServerKeyDecrypt(parentCtx, row, "decrypt active server key failed")
+			return w.backoffServerKeyDecrypt(parentCtx, row, msg, conv, "decrypt active server key failed")
 		}
 		return false
 	}
@@ -517,14 +516,22 @@ func (w *OutboxWorker) finalizeDelivery(
 		}
 
 		if conv.Kind == "group" {
-			if updDelivErr := q.UpdateMessageDeliveryStatus(dbCtx, sqlcgen.UpdateMessageDeliveryStatusParams{
+			affected, updDelivErr := q.UpdateMessageDeliveryStatus(dbCtx, sqlcgen.UpdateMessageDeliveryStatusParams{
 				Status:       dbStatus,
 				ErrorMessage: errMsg,
 				UpdatedAt:    nowMs,
 				MessageID:    msg.ID,
 				PeerID:       row.PeerID,
-			}); updDelivErr != nil {
+			})
+			if updDelivErr != nil {
 				return fmt.Errorf("update message delivery status: %w", updDelivErr)
+			}
+			if affected == 0 {
+				w.logger.Warn("outbox: delivery status transition rejected",
+					"message_id", msg.PublicID,
+					"peer_id", row.PeerID,
+					"target_status", dbStatus,
+				)
 			}
 
 			counts, countErr := q.CountMessageDeliveriesByStatus(dbCtx, msg.ID)
@@ -532,34 +539,22 @@ func (w *OutboxWorker) finalizeDelivery(
 				return fmt.Errorf("count message deliveries: %w", countErr)
 			}
 
-			var aggStatus string
-			var aggProto wicketv1.MessageStatus
-			var aggErr string
-			switch {
-			case counts.PendingCount > 0:
-				aggStatus = statusPending
-				aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_PENDING
-				aggErr = ""
-			case counts.FailedCount > 0 || counts.DeliveredCount == 0:
-				aggStatus = statusFailed
-				aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_FAILED
-				aggErr = cmp.Or(errMsg, current.ErrorMessage, "Delivery failed.")
-			default:
-				aggStatus = statusSent
-				aggProto = wicketv1.MessageStatus_MESSAGE_STATUS_SENT
-				aggErr = ""
-			}
+			agg := ComputeAggregateGroupStatus(counts, errMsg, current.ErrorMessage)
 
-			statusChanged := current.Status == statusPending && current.Status != aggStatus
-			if current.Status == statusPending && (statusChanged || (aggStatus == statusFailed && current.ErrorMessage != aggErr)) {
+			statusChanged := current.Status == statusPending && current.Status != agg.DBStatus
+			if current.Status == statusPending && (statusChanged || (agg.DBStatus == statusFailed && current.ErrorMessage != agg.ErrorMessage)) {
 				if _, updErr := q.UpdatePendingMessageStatus(dbCtx, sqlcgen.UpdatePendingMessageStatusParams{
-					Status:       aggStatus,
-					ErrorMessage: aggErr,
+					Status:       agg.DBStatus,
+					ErrorMessage: agg.ErrorMessage,
 					UpdatedAt:    nowMs,
 					ID:           msg.ID,
 				}); updErr != nil {
 					if errors.Is(updErr, sql.ErrNoRows) {
 						statusChanged = false
+						w.logger.Warn("outbox: aggregate group message status transition rejected",
+							"message_id", msg.PublicID,
+							"target_status", agg.DBStatus,
+						)
 					} else {
 						return fmt.Errorf("update aggregated group message status: %w", updErr)
 					}
@@ -573,7 +568,7 @@ func (w *OutboxWorker) finalizeDelivery(
 				events.MessageDeliveryChanged(
 					msg.PublicID,
 					conv.PublicID,
-					aggProto,
+					agg.ProtoStatus,
 					int32(counts.DeliveredCount), //nolint:gosec // group member count is bounded by 50
 					int32(counts.PendingCount),   //nolint:gosec // group member count is bounded by 50
 					int32(counts.FailedCount),    //nolint:gosec // group member count is bounded by 50
@@ -590,7 +585,7 @@ func (w *OutboxWorker) finalizeDelivery(
 					dbCtx,
 					w.store,
 					q,
-					events.MessageStatusChanged(msg.PublicID, conv.PublicID, aggProto, aggErr),
+					events.MessageStatusChanged(msg.PublicID, conv.PublicID, agg.ProtoStatus, agg.ErrorMessage),
 					nowMs,
 				)
 				if stErr != nil {
@@ -602,6 +597,11 @@ func (w *OutboxWorker) finalizeDelivery(
 		}
 
 		if current.Status != statusPending {
+			w.logger.Warn("outbox: dm message status transition skipped",
+				"message_id", msg.PublicID,
+				"current_status", current.Status,
+				"target_status", dbStatus,
+			)
 			return nil
 		}
 
@@ -612,6 +612,10 @@ func (w *OutboxWorker) finalizeDelivery(
 			ID:           msg.ID,
 		}); updErr != nil {
 			if errors.Is(updErr, sql.ErrNoRows) {
+				w.logger.Warn("outbox: dm message status transition rejected",
+					"message_id", msg.PublicID,
+					"target_status", dbStatus,
+				)
 				return nil
 			}
 			return fmt.Errorf("mark message %s: %w", dbStatus, updErr)
@@ -678,11 +682,22 @@ func (w *OutboxWorker) scheduleRetryOrFail(parentCtx context.Context, row sqlcge
 	return true
 }
 
-func (w *OutboxWorker) backoffServerKeyDecrypt(parentCtx context.Context, row sqlcgen.Outbox, errMsg string) bool {
+func (w *OutboxWorker) backoffServerKeyDecrypt(parentCtx context.Context, row sqlcgen.Outbox, msg sqlcgen.Message, conv sqlcgen.Conversation, errMsg string) bool {
 	nowMs := w.now().UnixMilli()
+	deadlineMs := row.CreatedAt + w.maxRetryWindow.Milliseconds()
 	nextAttempts := row.Attempts + 1
 	delay := max(w.engine.Backoff(nextAttempts), time.Second)
 	nextAttemptMs := nowMs + delay.Milliseconds()
+
+	if nowMs >= deadlineMs || nextAttemptMs > deadlineMs {
+		w.logger.Warn("outbox: server key decrypt retry window exhausted",
+			"outbox_id", row.ID,
+			"message_id", msg.PublicID,
+			"attempts", nextAttempts,
+			"error", errMsg,
+		)
+		return w.finalizeDelivery(parentCtx, row, msg, conv, statusFailed, wicketv1.MessageStatus_MESSAGE_STATUS_FAILED, errMsg, false)
+	}
 
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), finalizeDBTimeout)
 	defer cancel()

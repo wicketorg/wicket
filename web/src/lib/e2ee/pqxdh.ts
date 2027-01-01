@@ -37,7 +37,6 @@ export async function pqxdhInitiate(
   options: PqxdhInitOptions = {},
 ): Promise<PqxdhInitResult> {
   const wasm = await loadCryptoCoreWasm();
-  const hasOpk = bundle.onetimePreKeyId !== 0;
   const empty = new Uint8Array(0);
   const res = wasm.pqxdhInitiate(
     bundle.suiteId || SUITE_MLDSA65_ED25519_V1,
@@ -57,9 +56,9 @@ export async function pqxdhInitiate(
     bundle.signedPreKeyMlkem768Pub,
     bundle.signedPreKeySig,
     bundle.onetimePreKeyId,
-    hasOpk ? (bundle.onetimePreKeyX25519Pub ?? empty) : empty,
-    hasOpk ? (bundle.onetimePreKeyMlkem768Pub ?? empty) : empty,
-    hasOpk ? (bundle.onetimePreKeySig ?? empty) : empty,
+    bundle.onetimePreKeyX25519Pub ?? empty,
+    bundle.onetimePreKeyMlkem768Pub ?? empty,
+    bundle.onetimePreKeySig ?? empty,
     options.ephemeralKeyPair?.privateKey ?? empty,
   );
   try {
@@ -129,12 +128,10 @@ export async function pqxdhRespond(
     params.signedPreKeyMlkem768Seed,
     params.signedPreKeyMlkem768.publicKey,
     params.onetimePreKeyId,
-    hasOpk ? (params.onetimePreKeyX25519 as RawKeyPair).privateKey : empty,
-    hasOpk ? (params.onetimePreKeyX25519 as RawKeyPair).publicKey : empty,
-    hasOpk ? (params.onetimePreKeyMlkem768Seed as Uint8Array) : empty,
-    hasOpk
-      ? (params.onetimePreKeyMlkem768 as MlKem768KeyPair).publicKey
-      : empty,
+    params.onetimePreKeyX25519?.privateKey ?? empty,
+    params.onetimePreKeyX25519?.publicKey ?? empty,
+    params.onetimePreKeyMlkem768Seed ?? empty,
+    params.onetimePreKeyMlkem768?.publicKey ?? empty,
     params.ephemeralX25519Pub,
     params.kemCiphertext,
   );

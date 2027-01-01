@@ -263,7 +263,7 @@ letfun crypto_core_proto__DOMAIN_PAIRING_AAD() =
 (* src: crates/proto/src/lib.rs:95:0-95:67 crypto_core_proto__DOMAIN_PAIRING_SAS *)
 letfun crypto_core_proto__DOMAIN_PAIRING_SAS() =
   rust_primitives__hax__array_cons(nat_119, rust_primitives__hax__array_cons(nat_105, rust_primitives__hax__array_cons(nat_99, rust_primitives__hax__array_cons(nat_107, rust_primitives__hax__array_cons(nat_101, rust_primitives__hax__array_cons(nat_116, rust_primitives__hax__array_cons(nat_45, rust_primitives__hax__array_cons(nat_112, rust_primitives__hax__array_cons(nat_97, rust_primitives__hax__array_cons(nat_105, rust_primitives__hax__array_cons(nat_114, rust_primitives__hax__array_cons(nat_105, rust_primitives__hax__array_cons(nat_110, rust_primitives__hax__array_cons(nat_103, rust_primitives__hax__array_cons(nat_45, rust_primitives__hax__array_cons(nat_115, rust_primitives__hax__array_cons(nat_97, rust_primitives__hax__array_cons(nat_115, rust_primitives__hax__array_cons(nat_45, rust_primitives__hax__array_cons(nat_118, rust_primitives__hax__array_cons(nat_50, rust_primitives__hax__array_cons(nat_0, rust_primitives__hax__array_nil())))))))))))))))))))))).
-(* src: crates/proto/src/lib.rs:98:0-121:1 crypto_core_proto__ProtoError *)
+(* src: crates/proto/src/lib.rs:98:0-122:1 crypto_core_proto__ProtoError *)
 fun crypto_core_proto__ProtoError__UnsupportedSuite(): bitstring [data].
 fun crypto_core_proto__ProtoError__InvalidKey(): bitstring [data].
 fun crypto_core_proto__ProtoError__InvalidSignature(): bitstring [data].
@@ -286,7 +286,8 @@ fun crypto_core_proto__ProtoError__InvalidGroupMetaVersion(): bitstring [data].
 fun crypto_core_proto__ProtoError__MetaKeyConflict(): bitstring [data].
 fun crypto_core_proto__ProtoError__StaleMetaKeyVersion(): bitstring [data].
 fun crypto_core_proto__ProtoError__InvalidUtf8(): bitstring [data].
-(* src: crates/proto/src/lib.rs:98:0-121:1 crypto_core_proto__ProtoError_cast_to_repr *)
+fun crypto_core_proto__ProtoError__InvalidState(): bitstring [data].
+(* src: crates/proto/src/lib.rs:98:0-122:1 crypto_core_proto__ProtoError_cast_to_repr *)
 letfun crypto_core_proto__ProtoError_cast_to_repr(x: bitstring) =
   let crypto_core_proto__ProtoError__UnsupportedSuite() = x in nat_0
   else let crypto_core_proto__ProtoError__InvalidKey() = x in nat_1
@@ -310,6 +311,7 @@ letfun crypto_core_proto__ProtoError_cast_to_repr(x: bitstring) =
   else let crypto_core_proto__ProtoError__MetaKeyConflict() = x in nat_19
   else let crypto_core_proto__ProtoError__StaleMetaKeyVersion() = x in nat_20
   else let crypto_core_proto__ProtoError__InvalidUtf8() = x in nat_21
+  else let crypto_core_proto__ProtoError__InvalidState() = x in nat_22
   else bitstring_err().
 
 
@@ -317,7 +319,7 @@ letfun crypto_core_proto__ProtoError_cast_to_repr(x: bitstring) =
 
 
 
-(* src: crates/proto/src/lib.rs:123:0-123:43 crypto_core_proto__PQXDH_F *)
+(* src: crates/proto/src/lib.rs:124:0-124:43 crypto_core_proto__PQXDH_F *)
 letfun crypto_core_proto__PQXDH_F() = rust_primitives__hax__repeat(nat_255, nat_32).
 
 
@@ -329,16 +331,16 @@ letfun crypto_core_proto__PQXDH_F() = rust_primitives__hax__repeat(nat_255, nat_
 
 
 
-(* src: crates/proto/src/lib.rs:190:0-192:1 crypto_core_proto__protocol_version *)
+(* src: crates/proto/src/lib.rs:191:0-193:1 crypto_core_proto__protocol_version *)
 letfun crypto_core_proto__protocol_version(wildcard: bitstring) =
   crypto_core_proto__PROTOCOL_VERSION().
-(* src: crates/proto/src/lib.rs:194:0-196:1 crypto_core_proto__is_supported_version *)
+(* src: crates/proto/src/lib.rs:195:0-197:1 crypto_core_proto__is_supported_version *)
 letfun crypto_core_proto__is_supported_version(version: bitstring) =
   rust_primitives__hax__machine_int__eq(version, crypto_core_proto__PROTOCOL_VERSION()).
-(* src: crates/proto/src/lib.rs:198:0-201:1 crypto_core_proto__append_be32 *)
+(* src: crates/proto/src/lib.rs:199:0-202:1 crypto_core_proto__append_be32 *)
 letfun crypto_core_proto__append_be32(out_kw: bitstring, val: bitstring) =
   alloc__vec__Impl_2__extend_from_slice(out_kw, core__num__Impl_8__to_be_bytes(val)).
-(* src: crates/proto/src/lib.rs:203:0-206:1 crypto_core_proto__append_be64 *)
+(* src: crates/proto/src/lib.rs:204:0-207:1 crypto_core_proto__append_be64 *)
 letfun crypto_core_proto__append_be64(out_kw: bitstring, val: bitstring) =
   alloc__vec__Impl_2__extend_from_slice(
     out_kw,
@@ -346,7 +348,7 @@ letfun crypto_core_proto__append_be64(out_kw: bitstring, val: bitstring) =
       (* HAX WARNING: `as` cast modelled as the identity, although it may change the value *) val
     )
   ).
-(* src: crates/proto/src/lib.rs:208:0-211:1 crypto_core_proto__append_lp *)
+(* src: crates/proto/src/lib.rs:209:0-212:1 crypto_core_proto__append_lp *)
 letfun crypto_core_proto__append_lp(out_kw: bitstring, data: bitstring) =
   alloc__vec__Impl_2__extend_from_slice(
     crypto_core_proto__append_be32(
@@ -357,7 +359,7 @@ letfun crypto_core_proto__append_lp(out_kw: bitstring, data: bitstring) =
     ),
     data
   ).
-(* src: crates/proto/src/lib.rs:213:0-224:1 crypto_core_proto__compute_server_key_id *)
+(* src: crates/proto/src/lib.rs:214:0-225:1 crypto_core_proto__compute_server_key_id *)
 letfun crypto_core_proto__compute_server_key_id(
   crypto: bitstring,
   suite_id: bitstring,
@@ -384,7 +386,7 @@ letfun crypto_core_proto__compute_server_key_id(
       )
     )
   ).
-(* src: crates/proto/src/lib.rs:226:0-242:1 crypto_core_proto__validate_owner_identity_pubs *)
+(* src: crates/proto/src/lib.rs:227:0-243:1 crypto_core_proto__validate_owner_identity_pubs *)
 letfun crypto_core_proto__validate_owner_identity_pubs(
   ops: bitstring,
   x25519_pub: bitstring,
@@ -425,7 +427,7 @@ letfun crypto_core_proto__validate_owner_identity_pubs(
       in crypto_core_proto__ByteOps__is_all_zero(ops, ed25519_pub)
       else logical_or_opaque(hax__cond4)) in
     let (=True()) = hax__cond3 in bitstring_err() else rust_primitives__hax__Tuple0__Tuple0()).
-(* src: crates/proto/src/lib.rs:244:0-260:1 crypto_core_proto__compute_owner_identity_id *)
+(* src: crates/proto/src/lib.rs:245:0-261:1 crypto_core_proto__compute_owner_identity_id *)
 letfun crypto_core_proto__compute_owner_identity_id(
   crypto: bitstring,
   x25519_pub: bitstring,
@@ -471,7 +473,7 @@ letfun crypto_core_proto__compute_owner_identity_id(
       )
     )
   ).
-(* src: crates/proto/src/lib.rs:262:0-287:1 crypto_core_proto__build_owner_e2ee_binding_transcript *)
+(* src: crates/proto/src/lib.rs:263:0-288:1 crypto_core_proto__build_owner_e2ee_binding_transcript *)
 letfun crypto_core_proto__build_owner_e2ee_binding_transcript(
   ops: bitstring,
   signing_key_id: bitstring,
@@ -521,7 +523,7 @@ letfun crypto_core_proto__build_owner_e2ee_binding_transcript(
       ),
       ed25519_pub
     )).
-(* src: crates/proto/src/lib.rs:290:0-324:1 crypto_core_proto__verify_owner_e2ee_binding *)
+(* src: crates/proto/src/lib.rs:291:0-325:1 crypto_core_proto__verify_owner_e2ee_binding *)
 letfun crypto_core_proto__verify_owner_e2ee_binding(
   crypto: bitstring,
   suite_id: bitstring,
@@ -585,7 +587,7 @@ letfun crypto_core_proto__verify_owner_e2ee_binding(
             let (=True()) = hax__cond7
               in bitstring_err()
               else rust_primitives__hax__Tuple0__Tuple0())))).
-(* src: crates/proto/src/lib.rs:326:0-346:1 crypto_core_proto__build_signed_prekey_transcript *)
+(* src: crates/proto/src/lib.rs:327:0-347:1 crypto_core_proto__build_signed_prekey_transcript *)
 letfun crypto_core_proto__build_signed_prekey_transcript(
   ops: bitstring,
   spk_x25519_pub: bitstring,
@@ -639,7 +641,7 @@ letfun crypto_core_proto__build_signed_prekey_transcript(
         ),
         spk_mlkem768_pub
       )).
-(* src: crates/proto/src/lib.rs:348:0-368:1 crypto_core_proto__verify_signed_prekey *)
+(* src: crates/proto/src/lib.rs:349:0-369:1 crypto_core_proto__verify_signed_prekey *)
 letfun crypto_core_proto__verify_signed_prekey(
   verifier: bitstring,
   identity_ed25519_pub: bitstring,
@@ -685,7 +687,7 @@ letfun crypto_core_proto__verify_signed_prekey(
           )
         ) in
         let (=True()) = hax__cond4 in bitstring_err() else rust_primitives__hax__Tuple0__Tuple0())).
-(* src: crates/proto/src/lib.rs:370:0-395:1 crypto_core_proto__build_onetime_prekey_transcript *)
+(* src: crates/proto/src/lib.rs:371:0-396:1 crypto_core_proto__build_onetime_prekey_transcript *)
 letfun crypto_core_proto__build_onetime_prekey_transcript(
   ops: bitstring,
   prekey_id: bitstring,
@@ -746,7 +748,7 @@ letfun crypto_core_proto__build_onetime_prekey_transcript(
           ),
           opk_mlkem768_pub
         ))).
-(* src: crates/proto/src/lib.rs:397:0-410:1 crypto_core_proto__sign_onetime_prekey *)
+(* src: crates/proto/src/lib.rs:398:0-411:1 crypto_core_proto__sign_onetime_prekey *)
 letfun crypto_core_proto__sign_onetime_prekey(
   signer: bitstring,
   identity_ed25519_seed: bitstring,
@@ -771,7 +773,7 @@ letfun crypto_core_proto__sign_onetime_prekey(
     ) in
     let transcript = hax__scrut1 in
       crypto_core_proto__Ed25519Sign__sign_ed25519(signer, identity_ed25519_seed, transcript)).
-(* src: crates/proto/src/lib.rs:412:0-434:1 crypto_core_proto__verify_onetime_prekey *)
+(* src: crates/proto/src/lib.rs:413:0-435:1 crypto_core_proto__verify_onetime_prekey *)
 letfun crypto_core_proto__verify_onetime_prekey(
   verifier: bitstring,
   identity_ed25519_pub: bitstring,
@@ -819,7 +821,7 @@ letfun crypto_core_proto__verify_onetime_prekey(
           )
         ) in
         let (=True()) = hax__cond4 in bitstring_err() else rust_primitives__hax__Tuple0__Tuple0())).
-(* src: crates/proto/src/lib.rs:437:0-484:1 crypto_core_proto__build_signed_envelope_transcript *)
+(* src: crates/proto/src/lib.rs:438:0-485:1 crypto_core_proto__build_signed_envelope_transcript *)
 letfun crypto_core_proto__build_signed_envelope_transcript(
   ops: bitstring,
   procedure: bitstring,
@@ -944,7 +946,7 @@ letfun crypto_core_proto__build_signed_envelope_transcript(
             ),
             payload
           )))).
-(* src: crates/proto/src/lib.rs:487:0-531:1 crypto_core_proto__verify_signed_envelope *)
+(* src: crates/proto/src/lib.rs:488:0-532:1 crypto_core_proto__verify_signed_envelope *)
 letfun crypto_core_proto__verify_signed_envelope(
   crypto: bitstring,
   procedure: bitstring,
@@ -1014,7 +1016,7 @@ letfun crypto_core_proto__verify_signed_envelope(
               let (=True()) = hax__cond7
                 in bitstring_err()
                 else rust_primitives__hax__Tuple0__Tuple0()))))).
-(* src: crates/proto/src/lib.rs:533:0-559:1 crypto_core_proto__build_dr_aad *)
+(* src: crates/proto/src/lib.rs:534:0-560:1 crypto_core_proto__build_dr_aad *)
 letfun crypto_core_proto__build_dr_aad(
   cipher_suite: bitstring,
   sender_identity_id: bitstring,
@@ -1068,7 +1070,7 @@ letfun crypto_core_proto__build_dr_aad(
     ),
     header
   ).
-(* src: crates/proto/src/lib.rs:561:0-583:1 crypto_core_proto__build_sk_aad *)
+(* src: crates/proto/src/lib.rs:562:0-584:1 crypto_core_proto__build_sk_aad *)
 letfun crypto_core_proto__build_sk_aad(
   sender_identity_id: bitstring,
   group_id: bitstring,
@@ -1114,7 +1116,7 @@ letfun crypto_core_proto__build_sk_aad(
     ),
     core_header
   ).
-(* src: crates/proto/src/lib.rs:585:0-593:1 crypto_core_proto__build_sk_sig_transcript *)
+(* src: crates/proto/src/lib.rs:586:0-594:1 crypto_core_proto__build_sk_sig_transcript *)
 letfun crypto_core_proto__build_sk_sig_transcript(
   aad: bitstring,
   nonce: bitstring,
@@ -1147,7 +1149,7 @@ letfun crypto_core_proto__build_sk_sig_transcript(
     ),
     ciphertext
   ).
-(* src: crates/proto/src/lib.rs:595:0-601:1 crypto_core_proto__build_group_name_aad *)
+(* src: crates/proto/src/lib.rs:596:0-602:1 crypto_core_proto__build_group_name_aad *)
 letfun crypto_core_proto__build_group_name_aad(group_id: bitstring, version: bitstring) =
   crypto_core_proto__append_be32(
     crypto_core_proto__append_lp(
@@ -1167,7 +1169,7 @@ letfun crypto_core_proto__build_group_name_aad(group_id: bitstring, version: bit
     ),
     version
   ).
-(* src: crates/proto/src/lib.rs:603:0-610:1 crypto_core_proto__build_vault_aad *)
+(* src: crates/proto/src/lib.rs:604:0-611:1 crypto_core_proto__build_vault_aad *)
 letfun crypto_core_proto__build_vault_aad(conversation_id: bitstring, message_id: bitstring) =
   crypto_core_proto__append_lp(
     crypto_core_proto__append_lp(
@@ -1190,7 +1192,7 @@ letfun crypto_core_proto__build_vault_aad(conversation_id: bitstring, message_id
     ),
     message_id
   ).
-(* src: crates/proto/src/lib.rs:612:0-618:1 crypto_core_proto__build_ratchet_state_aad *)
+(* src: crates/proto/src/lib.rs:613:0-619:1 crypto_core_proto__build_ratchet_state_aad *)
 letfun crypto_core_proto__build_ratchet_state_aad(session_id: bitstring, version: bitstring) =
   crypto_core_proto__append_be64(
     crypto_core_proto__append_lp(
@@ -1210,7 +1212,7 @@ letfun crypto_core_proto__build_ratchet_state_aad(session_id: bitstring, version
     ),
     version
   ).
-(* src: crates/proto/src/lib.rs:620:0-625:1 crypto_core_proto__build_contact_nickname_aad *)
+(* src: crates/proto/src/lib.rs:621:0-626:1 crypto_core_proto__build_contact_nickname_aad *)
 letfun crypto_core_proto__build_contact_nickname_aad(peer_public_id: bitstring) =
   crypto_core_proto__append_lp(
     alloc__vec__Impl_2__extend_from_slice(
@@ -1227,7 +1229,7 @@ letfun crypto_core_proto__build_contact_nickname_aad(peer_public_id: bitstring) 
     ),
     peer_public_id
   ).
-(* src: crates/proto/src/lib.rs:627:0-632:1 crypto_core_proto__build_prf_wrap_aad *)
+(* src: crates/proto/src/lib.rs:628:0-633:1 crypto_core_proto__build_prf_wrap_aad *)
 letfun crypto_core_proto__build_prf_wrap_aad(prf_credential_id: bitstring) =
   crypto_core_proto__append_lp(
     alloc__vec__Impl_2__extend_from_slice(
@@ -1244,7 +1246,7 @@ letfun crypto_core_proto__build_prf_wrap_aad(prf_credential_id: bitstring) =
     ),
     prf_credential_id
   ).
-(* src: crates/proto/src/lib.rs:634:0-650:1 crypto_core_proto__build_pqxdh_ikm *)
+(* src: crates/proto/src/lib.rs:635:0-651:1 crypto_core_proto__build_pqxdh_ikm *)
 letfun crypto_core_proto__build_pqxdh_ikm(
   dh1: bitstring,
   dh2: bitstring,
@@ -1288,7 +1290,190 @@ letfun crypto_core_proto__build_pqxdh_ikm(
     ),
     kem_ss
   ).
-(* src: crates/proto/src/lib.rs:653:0-716:1 crypto_core_proto__build_pqxdh_info *)
+(* src: crates/proto/src/lib.rs:654:0-663:1 crypto_core_proto__PqxdhInfoMode *)
+fun crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(
+  bitstring,
+  bitstring,
+  bitstring
+): bitstring [data].
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring;
+  crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey__id(
+    crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(v_0, v_1, v_2)
+  ) = v_0.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring;
+  crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey__x25519_pub(
+    crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(v_0, v_1, v_2)
+  ) = v_1.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring;
+  crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey__mlkem768_pub(
+    crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(v_0, v_1, v_2)
+  ) = v_2.
+fun crypto_core_proto__PqxdhInfoMode__SignedPreKeyOnly(): bitstring [data].
+
+
+
+
+
+
+(* src: crates/proto/src/lib.rs:666:4-683:5 crypto_core_proto__Impl__from_wire *)
+letfun crypto_core_proto__Impl__from_wire(
+  onetime_prekey_id: bitstring,
+  bob_opk_x25519_pub: bitstring,
+  bob_opk_mlkem768_pub: bitstring
+) =
+  let hax__cond0 = rust_primitives__hax__machine_int__eq(onetime_prekey_id, nat_0) in
+  let (=True()) = hax__cond0
+    in (let hax__cond1 = (let hax__cond2 = core__ops__bit__Not__not_kw(
+      core__slice__Impl__is_empty(bob_opk_x25519_pub)
+    ) in
+    let (=True()) = hax__cond2
+      in True()
+      else let (=False()) = hax__cond2
+      in core__ops__bit__Not__not_kw(core__slice__Impl__is_empty(bob_opk_mlkem768_pub))
+      else logical_or_opaque(hax__cond2)) in
+    let (=True()) = hax__cond1
+      in bitstring_err()
+      else crypto_core_proto__PqxdhInfoMode__SignedPreKeyOnly())
+    else crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(
+      onetime_prekey_id,
+      bob_opk_x25519_pub,
+      bob_opk_mlkem768_pub
+    ).
+(* src: crates/proto/src/lib.rs:687:0-695:1 crypto_core_proto__PqxdhInitMode *)
+fun crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring
+): bitstring [data].
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring;
+  crypto_core_proto__PqxdhInitMode__WithOneTimePreKey__id(
+    crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(v_0, v_1, v_2, v_3)
+  ) = v_0.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring;
+  crypto_core_proto__PqxdhInitMode__WithOneTimePreKey__x25519_pub(
+    crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(v_0, v_1, v_2, v_3)
+  ) = v_1.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring;
+  crypto_core_proto__PqxdhInitMode__WithOneTimePreKey__mlkem768_pub(
+    crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(v_0, v_1, v_2, v_3)
+  ) = v_2.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring;
+  crypto_core_proto__PqxdhInitMode__WithOneTimePreKey__sig(
+    crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(v_0, v_1, v_2, v_3)
+  ) = v_3.
+fun crypto_core_proto__PqxdhInitMode__SignedPreKeyOnly(): bitstring [data].
+
+
+
+
+
+
+(* src: crates/proto/src/lib.rs:698:4-720:5 crypto_core_proto__Impl_1__from_wire *)
+letfun crypto_core_proto__Impl_1__from_wire(
+  onetime_prekey_id: bitstring,
+  bob_opk_x25519_pub: bitstring,
+  bob_opk_mlkem768_pub: bitstring,
+  bob_opk_sig: bitstring
+) =
+  let hax__cond0 = rust_primitives__hax__machine_int__eq(onetime_prekey_id, nat_0) in
+  let (=True()) = hax__cond0
+    in (let hax__cond1 = (let hax__cond2 = (let hax__cond3 = core__ops__bit__Not__not_kw(
+      core__slice__Impl__is_empty(bob_opk_x25519_pub)
+    ) in
+    let (=True()) = hax__cond3
+      in True()
+      else let (=False()) = hax__cond3
+      in core__ops__bit__Not__not_kw(core__slice__Impl__is_empty(bob_opk_mlkem768_pub))
+      else logical_or_opaque(hax__cond3)) in
+    let (=True()) = hax__cond2
+      in True()
+      else let (=False()) = hax__cond2
+      in core__ops__bit__Not__not_kw(core__slice__Impl__is_empty(bob_opk_sig))
+      else logical_or_opaque(hax__cond2)) in
+    let (=True()) = hax__cond1
+      in bitstring_err()
+      else crypto_core_proto__PqxdhInitMode__SignedPreKeyOnly())
+    else crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(
+      onetime_prekey_id,
+      bob_opk_x25519_pub,
+      bob_opk_mlkem768_pub,
+      bob_opk_sig
+    ).
+(* src: crates/proto/src/lib.rs:724:0-733:1 crypto_core_proto__PqxdhRespondMode *)
+fun crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring,
+  bitstring
+): bitstring [data].
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring, v_4: bitstring;
+  crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey__id(
+    crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(v_0, v_1, v_2, v_3, v_4)
+  ) = v_0.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring, v_4: bitstring;
+  crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey__x25519_priv(
+    crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(v_0, v_1, v_2, v_3, v_4)
+  ) = v_1.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring, v_4: bitstring;
+  crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey__x25519_pub(
+    crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(v_0, v_1, v_2, v_3, v_4)
+  ) = v_2.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring, v_4: bitstring;
+  crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey__mlkem768_seed(
+    crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(v_0, v_1, v_2, v_3, v_4)
+  ) = v_3.
+reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring, v_4: bitstring;
+  crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey__mlkem768_pub(
+    crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(v_0, v_1, v_2, v_3, v_4)
+  ) = v_4.
+fun crypto_core_proto__PqxdhRespondMode__SignedPreKeyOnly(): bitstring [data].
+
+
+
+
+
+
+(* src: crates/proto/src/lib.rs:736:4-761:5 crypto_core_proto__Impl_2__from_wire *)
+letfun crypto_core_proto__Impl_2__from_wire(
+  onetime_prekey_id: bitstring,
+  bob_opk_x25519_priv: bitstring,
+  bob_opk_x25519_pub: bitstring,
+  bob_opk_mlkem768_seed: bitstring,
+  bob_opk_mlkem768_pub: bitstring
+) =
+  let hax__cond0 = rust_primitives__hax__machine_int__eq(onetime_prekey_id, nat_0) in
+  let (=True()) = hax__cond0
+    in (let hax__cond1 = (let hax__cond2 = (let hax__cond3 = (let hax__cond4 = core__ops__bit__Not__not_kw(
+      core__slice__Impl__is_empty(bob_opk_x25519_priv)
+    ) in
+    let (=True()) = hax__cond4
+      in True()
+      else let (=False()) = hax__cond4
+      in core__ops__bit__Not__not_kw(core__slice__Impl__is_empty(bob_opk_x25519_pub))
+      else logical_or_opaque(hax__cond4)) in
+    let (=True()) = hax__cond3
+      in True()
+      else let (=False()) = hax__cond3
+      in core__ops__bit__Not__not_kw(core__slice__Impl__is_empty(bob_opk_mlkem768_seed))
+      else logical_or_opaque(hax__cond3)) in
+    let (=True()) = hax__cond2
+      in True()
+      else let (=False()) = hax__cond2
+      in core__ops__bit__Not__not_kw(core__slice__Impl__is_empty(bob_opk_mlkem768_pub))
+      else logical_or_opaque(hax__cond2)) in
+    let (=True()) = hax__cond1
+      in bitstring_err()
+      else crypto_core_proto__PqxdhRespondMode__SignedPreKeyOnly())
+    else crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(
+      onetime_prekey_id,
+      bob_opk_x25519_priv,
+      bob_opk_x25519_pub,
+      bob_opk_mlkem768_seed,
+      bob_opk_mlkem768_pub
+    ).
+(* src: crates/proto/src/lib.rs:765:0-824:1 crypto_core_proto__build_pqxdh_info *)
 letfun crypto_core_proto__build_pqxdh_info(
   alice_signing_key_id: bitstring,
   bob_signing_key_id: bitstring,
@@ -1300,18 +1485,23 @@ letfun crypto_core_proto__build_pqxdh_info(
   bob_id_ed25519: bitstring,
   bob_spk_x25519: bitstring,
   bob_spk_mlkem768: bitstring,
-  onetime_prekey_id: bitstring,
-  bob_opk_x25519: bitstring,
-  bob_opk_mlkem768: bitstring,
+  mode: bitstring,
   ek_a_pub: bitstring,
   kem_ct: bitstring
 ) =
   let empty_v0 = rust_primitives__hax__array_nil() in
-  let opk_x = (let hax__cond0 = rust_primitives__hax__machine_int__ne(onetime_prekey_id, nat_0) in
-  let (=True()) = hax__cond0 in bob_opk_x25519 else empty_v0) in
-  let opk_kem = (let hax__cond1 = rust_primitives__hax__machine_int__ne(onetime_prekey_id, nat_0) in
-  let (=True()) = hax__cond1 in bob_opk_mlkem768 else empty_v0) in
-  crypto_core_proto__append_lp(
+  let rust_primitives__hax__Tuple3__Tuple3(
+    onetime_prekey_id: bitstring,
+    opk_x: bitstring,
+    opk_kem: bitstring
+  ) = (let crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(
+    id: bitstring,
+    x25519_pub: bitstring,
+    mlkem768_pub: bitstring
+  ) = mode in rust_primitives__hax__Tuple3__Tuple3(id, x25519_pub, mlkem768_pub)
+  else let crypto_core_proto__PqxdhInfoMode__SignedPreKeyOnly() = mode in
+    rust_primitives__hax__Tuple3__Tuple3(nat_0, empty_v0, empty_v0)
+  else bitstring_err()) in crypto_core_proto__append_lp(
     crypto_core_proto__append_lp(
       crypto_core_proto__append_lp(
         crypto_core_proto__append_lp(
@@ -1412,8 +1602,8 @@ letfun crypto_core_proto__build_pqxdh_info(
       ek_a_pub
     ),
     kem_ct
-  ).
-(* src: crates/proto/src/lib.rs:718:0-730:1 crypto_core_proto__compute_accepted_init_fingerprint *)
+  ) else bitstring_err().
+(* src: crates/proto/src/lib.rs:826:0-838:1 crypto_core_proto__compute_accepted_init_fingerprint *)
 letfun crypto_core_proto__compute_accepted_init_fingerprint(
   crypto: bitstring,
   ek_a_pub: bitstring,
@@ -1448,11 +1638,8 @@ letfun crypto_core_proto__compute_accepted_init_fingerprint(
         kem_ct
       )
     ).
-(* src: crates/proto/src/lib.rs:732:0-755:1 crypto_core_proto__PqxdhInitParams *)
+(* src: crates/proto/src/lib.rs:840:0-860:1 crypto_core_proto__PqxdhInitParams *)
 fun crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
-  bitstring,
-  bitstring,
-  bitstring,
   bitstring,
   bitstring,
   bitstring,
@@ -1491,10 +1678,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__suite_id(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1515,10 +1699,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_0.
 reduc forall v_0: bitstring,
@@ -1539,10 +1720,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__alice_signing_key_id(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1563,10 +1741,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_1.
 reduc forall v_0: bitstring,
@@ -1587,10 +1762,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_signing_key_id(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1611,10 +1783,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_2.
 reduc forall v_0: bitstring,
@@ -1635,10 +1804,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_server_pub_key(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1659,10 +1825,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_3.
 reduc forall v_0: bitstring,
@@ -1683,10 +1846,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_binding_signing_key_id(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1707,10 +1867,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_4.
 reduc forall v_0: bitstring,
@@ -1731,10 +1888,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_binding_signature(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1755,10 +1909,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_5.
 reduc forall v_0: bitstring,
@@ -1779,10 +1930,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__alice_id_x25519_priv(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1803,10 +1951,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_6.
 reduc forall v_0: bitstring,
@@ -1827,10 +1972,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__alice_id_x25519_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1851,10 +1993,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_7.
 reduc forall v_0: bitstring,
@@ -1875,10 +2014,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__alice_id_mlkem768_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1899,10 +2035,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_8.
 reduc forall v_0: bitstring,
@@ -1923,10 +2056,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__alice_id_ed25519_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1947,10 +2077,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_9.
 reduc forall v_0: bitstring,
@@ -1971,10 +2098,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_id_x25519_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -1995,10 +2119,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_10.
 reduc forall v_0: bitstring,
@@ -2019,10 +2140,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_id_mlkem768_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2043,10 +2161,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_11.
 reduc forall v_0: bitstring,
@@ -2067,10 +2182,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_id_ed25519_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2091,10 +2203,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_12.
 reduc forall v_0: bitstring,
@@ -2115,10 +2224,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_x25519_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2139,10 +2245,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_13.
 reduc forall v_0: bitstring,
@@ -2163,10 +2266,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2187,10 +2287,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_14.
 reduc forall v_0: bitstring,
@@ -2211,10 +2308,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_sig(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2235,10 +2329,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_15.
 reduc forall v_0: bitstring,
@@ -2259,11 +2350,8 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
-  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
+  v_18: bitstring;
+  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__mode(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
       v_1,
@@ -2283,10 +2371,7 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
   ) = v_16.
 reduc forall v_0: bitstring,
@@ -2307,154 +2392,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
-  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(
-    crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
-    )
-  ) = v_17.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
-  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(
-    crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
-    )
-  ) = v_18.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
-  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_sig(
-    crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
-    )
-  ) = v_19.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_priv(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2475,12 +2413,9 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
-  ) = v_20.
+  ) = v_17.
 reduc forall v_0: bitstring,
   v_1: bitstring,
   v_2: bitstring,
@@ -2499,10 +2434,7 @@ reduc forall v_0: bitstring,
   v_15: bitstring,
   v_16: bitstring,
   v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring;
+  v_18: bitstring;
   crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_pub(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams(
       v_0,
@@ -2523,13 +2455,10 @@ reduc forall v_0: bitstring,
       v_15,
       v_16,
       v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21
+      v_18
     )
-  ) = v_21.
-(* src: crates/proto/src/lib.rs:757:0-762:1 crypto_core_proto__PqxdhInitResult *)
+  ) = v_18.
+(* src: crates/proto/src/lib.rs:862:0-867:1 crypto_core_proto__PqxdhInitResult *)
 fun crypto_core_proto__PqxdhInitResult__PqxdhInitResult(
   bitstring,
   bitstring,
@@ -2552,7 +2481,7 @@ reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring, v_3: bitstring;
   crypto_core_proto__PqxdhInitResult__PqxdhInitResult__onetime_prekey_id(
     crypto_core_proto__PqxdhInitResult__PqxdhInitResult(v_0, v_1, v_2, v_3)
   ) = v_3.
-(* src: crates/proto/src/lib.rs:764:0-860:1 crypto_core_proto__pqxdh_initiate *)
+(* src: crates/proto/src/lib.rs:869:0-992:1 crypto_core_proto__pqxdh_initiate *)
 letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
   let hax__cond0 = (let hax__cond1 = core__slice__Impl__is_empty(
     crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_binding_signing_key_id(p)
@@ -2598,18 +2527,20 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
         crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(p),
         crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_sig(p)
       ) in
-      let hax__cond6 = rust_primitives__hax__machine_int__ne(
-        crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(p),
-        nat_0
-      ) in
-      let (=True()) = hax__cond6
-        in (let hax__scrut7 = crypto_core_proto__verify_onetime_prekey(
+      let hax__scrut6 = crypto_core_proto__PqxdhInitParams__PqxdhInitParams__mode(p) in
+      let crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(
+        id: bitstring,
+        x25519_pub: bitstring,
+        mlkem768_pub: bitstring,
+        sig: bitstring
+      ) = hax__scrut6 in
+        (let hax__scrut7 = crypto_core_proto__verify_onetime_prekey(
           crypto,
           crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_id_ed25519_pub(p),
-          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(p),
-          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(p),
-          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(p),
-          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_sig(p)
+          id,
+          x25519_pub,
+          mlkem768_pub,
+          sig
         ) in
         let hax__cond8 = (let hax__cond9 = (let hax__cond10 = (let hax__cond11 = core__ops__bit__Not__not_kw(
           crypto_core_proto__ByteOps__has_len(
@@ -2668,23 +2599,33 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                 crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_x25519_pub(p)
               ) in
               let dh3 = hax__scrut14 in
-                let hax__cond15 = rust_primitives__hax__machine_int__ne(
-                  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(p),
-                  nat_0
-                ) in
-                let (=True()) = hax__cond15
-                  in (let hax__scrut16 = crypto_core_proto__X25519Dh__x25519_dh(
+                let hax__scrut15 = crypto_core_proto__PqxdhInitParams__PqxdhInitParams__mode(p) in
+                let crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(
+                  id_1: bitstring,
+                  x25519_pub_1: bitstring,
+                  mlkem768_pub_1: bitstring,
+                  wildcard: bitstring
+                ) = hax__scrut15 in
+                  (let hax__scrut16 = crypto_core_proto__X25519Dh__x25519_dh(
                     crypto,
                     crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_priv(p),
-                    crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(p)
+                    x25519_pub_1
                   ) in
                   let dh4 = hax__scrut16 in
-                    let rust_primitives__hax__Tuple2__Tuple2(
+                    let rust_primitives__hax__Tuple4__Tuple4(
                       dh4_vec: bitstring,
-                      kem_target: bitstring
-                    ) = rust_primitives__hax__Tuple2__Tuple2(
+                      kem_target: bitstring,
+                      info_mode: bitstring,
+                      out_opk_id: bitstring
+                    ) = rust_primitives__hax__Tuple4__Tuple4(
                       alloc__slice__Impl__to_vec(dh4),
-                      crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(p)
+                      mlkem768_pub_1,
+                      crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(
+                        id_1,
+                        x25519_pub_1,
+                        mlkem768_pub_1
+                      ),
+                      id_1
                     ) in (let hax__scrut17 = crypto_core_proto__MlKem768__ml_kem_encapsulate(
                       crypto,
                       kem_target
@@ -2737,15 +2678,7 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                             crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(
                               p
                             ),
-                            crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
-                              p
-                            ),
-                            crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(
-                              p
-                            ),
-                            crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(
-                              p
-                            ),
+                            info_mode,
                             crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_pub(p),
                             kem_ct
                           ),
@@ -2766,17 +2699,20 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                                 shared_secret,
                                 ephemeral_x25519_pub,
                                 kem_ct,
-                                crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
-                                  p
-                                )
+                                out_opk_id
                               )))
                     else bitstring_err()) else bitstring_err())
-                  else (let rust_primitives__hax__Tuple2__Tuple2(
+                else let crypto_core_proto__PqxdhInitMode__SignedPreKeyOnly() = hax__scrut15 in
+                  (let rust_primitives__hax__Tuple4__Tuple4(
                     dh4_vec_1: bitstring,
-                    kem_target_1: bitstring
-                  ) = rust_primitives__hax__Tuple2__Tuple2(
+                    kem_target_1: bitstring,
+                    info_mode_1: bitstring,
+                    out_opk_id_1: bitstring
+                  ) = rust_primitives__hax__Tuple4__Tuple4(
                     alloc__vec__Impl__new_kw(rust_primitives__hax__Tuple0__Tuple0),
-                    crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(p)
+                    crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(p),
+                    crypto_core_proto__PqxdhInfoMode__SignedPreKeyOnly(),
+                    nat_0
                   ) in (let hax__scrut22 = crypto_core_proto__MlKem768__ml_kem_encapsulate(
                     crypto,
                     kem_target_1
@@ -2827,13 +2763,7 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                           crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(
                             p
                           ),
-                          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(p),
-                          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(
-                            p
-                          ),
+                          info_mode_1,
                           crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_pub(p),
                           kem_ct_1
                         ),
@@ -2854,12 +2784,12 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                               shared_secret_1,
                               ephemeral_x25519_pub_1,
                               kem_ct_1,
-                              crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
-                                p
-                              )
+                              out_opk_id_1
                             )))
-                  else bitstring_err()) else bitstring_err())))
-        else (let hax__cond27 = (let hax__cond28 = (let hax__cond29 = (let hax__cond30 = core__ops__bit__Not__not_kw(
+                  else bitstring_err()) else bitstring_err())
+                else bitstring_err()))
+      else let crypto_core_proto__PqxdhInitMode__SignedPreKeyOnly() = hax__scrut6 in
+        (let hax__cond27 = (let hax__cond28 = (let hax__cond29 = (let hax__cond30 = core__ops__bit__Not__not_kw(
           crypto_core_proto__ByteOps__has_len(
             crypto,
             crypto_core_proto__PqxdhInitParams__PqxdhInitParams__alice_id_x25519_priv(p),
@@ -2916,23 +2846,33 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                 crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_x25519_pub(p)
               ) in
               let dh3_1 = hax__scrut33 in
-                let hax__cond34 = rust_primitives__hax__machine_int__ne(
-                  crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(p),
-                  nat_0
-                ) in
-                let (=True()) = hax__cond34
-                  in (let hax__scrut35 = crypto_core_proto__X25519Dh__x25519_dh(
+                let hax__scrut34 = crypto_core_proto__PqxdhInitParams__PqxdhInitParams__mode(p) in
+                let crypto_core_proto__PqxdhInitMode__WithOneTimePreKey(
+                  id_2: bitstring,
+                  x25519_pub_2: bitstring,
+                  mlkem768_pub_2: bitstring,
+                  wildcard_1: bitstring
+                ) = hax__scrut34 in
+                  (let hax__scrut35 = crypto_core_proto__X25519Dh__x25519_dh(
                     crypto,
                     crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_priv(p),
-                    crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(p)
+                    x25519_pub_2
                   ) in
                   let dh4_1 = hax__scrut35 in
-                    let rust_primitives__hax__Tuple2__Tuple2(
+                    let rust_primitives__hax__Tuple4__Tuple4(
                       dh4_vec_2: bitstring,
-                      kem_target_2: bitstring
-                    ) = rust_primitives__hax__Tuple2__Tuple2(
+                      kem_target_2: bitstring,
+                      info_mode_2: bitstring,
+                      out_opk_id_2: bitstring
+                    ) = rust_primitives__hax__Tuple4__Tuple4(
                       alloc__slice__Impl__to_vec(dh4_1),
-                      crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(p)
+                      mlkem768_pub_2,
+                      crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(
+                        id_2,
+                        x25519_pub_2,
+                        mlkem768_pub_2
+                      ),
+                      id_2
                     ) in (let hax__scrut36 = crypto_core_proto__MlKem768__ml_kem_encapsulate(
                       crypto,
                       kem_target_2
@@ -2991,15 +2931,7 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                             crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(
                               p
                             ),
-                            crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
-                              p
-                            ),
-                            crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(
-                              p
-                            ),
-                            crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(
-                              p
-                            ),
+                            info_mode_2,
                             crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_pub(p),
                             kem_ct_2
                           ),
@@ -3020,17 +2952,20 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                                 shared_secret_2,
                                 ephemeral_x25519_pub_2,
                                 kem_ct_2,
-                                crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
-                                  p
-                                )
+                                out_opk_id_2
                               )))
                     else bitstring_err()) else bitstring_err())
-                  else (let rust_primitives__hax__Tuple2__Tuple2(
+                else let crypto_core_proto__PqxdhInitMode__SignedPreKeyOnly() = hax__scrut34 in
+                  (let rust_primitives__hax__Tuple4__Tuple4(
                     dh4_vec_3: bitstring,
-                    kem_target_3: bitstring
-                  ) = rust_primitives__hax__Tuple2__Tuple2(
+                    kem_target_3: bitstring,
+                    info_mode_3: bitstring,
+                    out_opk_id_3: bitstring
+                  ) = rust_primitives__hax__Tuple4__Tuple4(
                     alloc__vec__Impl__new_kw(rust_primitives__hax__Tuple0__Tuple0),
-                    crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(p)
+                    crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(p),
+                    crypto_core_proto__PqxdhInfoMode__SignedPreKeyOnly(),
+                    nat_0
                   ) in (let hax__scrut41 = crypto_core_proto__MlKem768__ml_kem_encapsulate(
                     crypto,
                     kem_target_3
@@ -3087,13 +3022,7 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                           crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_spk_mlkem768_pub(
                             p
                           ),
-                          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(p),
-                          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_x25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhInitParams__PqxdhInitParams__bob_opk_mlkem768_pub(
-                            p
-                          ),
+                          info_mode_3,
                           crypto_core_proto__PqxdhInitParams__PqxdhInitParams__ek_a_pub(p),
                           kem_ct_3
                         ),
@@ -3114,17 +3043,13 @@ letfun crypto_core_proto__pqxdh_initiate(crypto: bitstring, p: bitstring) =
                               shared_secret_3,
                               ephemeral_x25519_pub_3,
                               kem_ct_3,
-                              crypto_core_proto__PqxdhInitParams__PqxdhInitParams__onetime_prekey_id(
-                                p
-                              )
+                              out_opk_id_3
                             )))
-                  else bitstring_err()) else bitstring_err()))))).
-(* src: crates/proto/src/lib.rs:862:0-887:1 crypto_core_proto__PqxdhRespondParams *)
+                  else bitstring_err()) else bitstring_err())
+                else bitstring_err()))
+      else bitstring_err())).
+(* src: crates/proto/src/lib.rs:994:0-1015:1 crypto_core_proto__PqxdhRespondParams *)
 fun crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
-  bitstring,
-  bitstring,
-  bitstring,
-  bitstring,
   bitstring,
   bitstring,
   bitstring,
@@ -3165,11 +3090,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__suite_id(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3191,11 +3112,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_0.
 reduc forall v_0: bitstring,
@@ -3217,11 +3134,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_signing_key_id(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3243,11 +3156,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_1.
 reduc forall v_0: bitstring,
@@ -3269,11 +3178,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_signing_key_id(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3295,11 +3200,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_2.
 reduc forall v_0: bitstring,
@@ -3321,11 +3222,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_server_pub_key(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3347,11 +3244,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_3.
 reduc forall v_0: bitstring,
@@ -3373,11 +3266,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_binding_signing_key_id(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3399,11 +3288,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_4.
 reduc forall v_0: bitstring,
@@ -3425,11 +3310,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_binding_signature(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3451,11 +3332,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_5.
 reduc forall v_0: bitstring,
@@ -3477,11 +3354,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_x25519_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3503,11 +3376,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_6.
 reduc forall v_0: bitstring,
@@ -3529,11 +3398,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_mlkem768_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3555,11 +3420,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_7.
 reduc forall v_0: bitstring,
@@ -3581,11 +3442,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_ed25519_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3607,11 +3464,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_8.
 reduc forall v_0: bitstring,
@@ -3633,11 +3486,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_x25519_priv(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3659,11 +3508,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_9.
 reduc forall v_0: bitstring,
@@ -3685,11 +3530,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_x25519_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3711,11 +3552,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_10.
 reduc forall v_0: bitstring,
@@ -3737,11 +3574,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_mlkem768_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3763,11 +3596,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_11.
 reduc forall v_0: bitstring,
@@ -3789,11 +3618,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_ed25519_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3815,11 +3640,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_12.
 reduc forall v_0: bitstring,
@@ -3841,11 +3662,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_x25519_priv(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3867,11 +3684,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_13.
 reduc forall v_0: bitstring,
@@ -3893,11 +3706,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_x25519_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3919,11 +3728,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_14.
 reduc forall v_0: bitstring,
@@ -3945,11 +3750,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_mlkem768_seed(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -3971,11 +3772,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_15.
 reduc forall v_0: bitstring,
@@ -3997,11 +3794,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_mlkem768_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -4023,11 +3816,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_16.
 reduc forall v_0: bitstring,
@@ -4049,12 +3838,8 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
-  crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__onetime_prekey_id(
+  v_19: bitstring;
+  crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__mode(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
       v_1,
@@ -4075,11 +3860,7 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
   ) = v_17.
 reduc forall v_0: bitstring,
@@ -4101,219 +3882,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
-  crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_x25519_priv(
-    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
-    )
-  ) = v_18.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
-  crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_x25519_pub(
-    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
-    )
-  ) = v_19.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
-  crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_mlkem768_seed(
-    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
-    )
-  ) = v_20.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
-  crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_mlkem768_pub(
-    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
-      v_0,
-      v_1,
-      v_2,
-      v_3,
-      v_4,
-      v_5,
-      v_6,
-      v_7,
-      v_8,
-      v_9,
-      v_10,
-      v_11,
-      v_12,
-      v_13,
-      v_14,
-      v_15,
-      v_16,
-      v_17,
-      v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
-    )
-  ) = v_21.
-reduc forall v_0: bitstring,
-  v_1: bitstring,
-  v_2: bitstring,
-  v_3: bitstring,
-  v_4: bitstring,
-  v_5: bitstring,
-  v_6: bitstring,
-  v_7: bitstring,
-  v_8: bitstring,
-  v_9: bitstring,
-  v_10: bitstring,
-  v_11: bitstring,
-  v_12: bitstring,
-  v_13: bitstring,
-  v_14: bitstring,
-  v_15: bitstring,
-  v_16: bitstring,
-  v_17: bitstring,
-  v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -4335,13 +3904,9 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
-  ) = v_22.
+  ) = v_18.
 reduc forall v_0: bitstring,
   v_1: bitstring,
   v_2: bitstring,
@@ -4361,11 +3926,7 @@ reduc forall v_0: bitstring,
   v_16: bitstring,
   v_17: bitstring,
   v_18: bitstring,
-  v_19: bitstring,
-  v_20: bitstring,
-  v_21: bitstring,
-  v_22: bitstring,
-  v_23: bitstring;
+  v_19: bitstring;
   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams(
       v_0,
@@ -4387,14 +3948,10 @@ reduc forall v_0: bitstring,
       v_16,
       v_17,
       v_18,
-      v_19,
-      v_20,
-      v_21,
-      v_22,
-      v_23
+      v_19
     )
-  ) = v_23.
-(* src: crates/proto/src/lib.rs:889:0-977:1 crypto_core_proto__pqxdh_respond *)
+  ) = v_19.
+(* src: crates/proto/src/lib.rs:1017:0-1114:1 crypto_core_proto__pqxdh_respond *)
 letfun crypto_core_proto__pqxdh_respond(crypto: bitstring, p: bitstring) =
   let hax__cond0 = (let hax__cond1 = core__slice__Impl__is_empty(
     crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_binding_signing_key_id(p)
@@ -4523,147 +4080,138 @@ letfun crypto_core_proto__pqxdh_respond(crypto: bitstring, p: bitstring) =
               crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(p)
             ) in
             let dh3 = hax__scrut14 in
-              let hax__cond15 = rust_primitives__hax__machine_int__ne(
-                crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__onetime_prekey_id(p),
-                nat_0
+              let hax__scrut15 = crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__mode(
+                p
               ) in
-              let (=True()) = hax__cond15
-                in (let hax__cond16 = (let hax__cond17 = (let hax__cond18 = core__ops__bit__Not__not_kw(
-                  crypto_core_proto__ByteOps__has_len(
-                    crypto,
-                    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_x25519_priv(
-                      p
-                    ),
-                    crypto_core_proto__X25519_PUB_SIZE()
-                  )
-                ) in
-                let (=True()) = hax__cond18
-                  in True()
-                  else let (=False()) = hax__cond18
-                  in core__ops__bit__Not__not_kw(
-                    crypto_core_proto__ByteOps__has_len(
-                      crypto,
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_x25519_pub(
-                        p
-                      ),
-                      crypto_core_proto__X25519_PUB_SIZE()
-                    )
-                  )
-                  else logical_or_opaque(hax__cond18)) in
-                let (=True()) = hax__cond17
-                  in True()
-                  else let (=False()) = hax__cond17
-                  in core__ops__bit__Not__not_kw(
-                    crypto_core_proto__ByteOps__has_len(
-                      crypto,
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_mlkem768_pub(
-                        p
-                      ),
-                      crypto_core_proto__MLKEM768_PUB_SIZE()
-                    )
-                  )
-                  else logical_or_opaque(hax__cond17)) in
+              let crypto_core_proto__PqxdhRespondMode__WithOneTimePreKey(
+                id: bitstring,
+                x25519_priv: bitstring,
+                x25519_pub: bitstring,
+                mlkem768_seed: bitstring,
+                mlkem768_pub: bitstring
+              ) = hax__scrut15 in
+                (let hax__cond16 = rust_primitives__hax__machine_int__eq(id, nat_0) in
                 let (=True()) = hax__cond16
                   in bitstring_err()
-                  else (let hax__scrut19 = crypto_core_proto__X25519Dh__x25519_dh(
-                    crypto,
-                    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_x25519_priv(
-                      p
-                    ),
-                    crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(p)
-                  ) in
-                  let dh4 = hax__scrut19 in
-                    let rust_primitives__hax__Tuple4__Tuple4(
-                      dh4_vec: bitstring,
-                      kem_seed: bitstring,
-                      opk_x_pub: bitstring,
-                      opk_kem_pub: bitstring
-                    ) = rust_primitives__hax__Tuple4__Tuple4(
-                      alloc__slice__Impl__to_vec(dh4),
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_mlkem768_seed(
-                        p
-                      ),
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_x25519_pub(
-                        p
-                      ),
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_opk_mlkem768_pub(
-                        p
-                      )
-                    ) in (let hax__scrut20 = crypto_core_proto__MlKem768__ml_kem_decapsulate(
+                  else (let hax__cond17 = (let hax__cond18 = (let hax__cond19 = core__ops__bit__Not__not_kw(
+                    crypto_core_proto__ByteOps__has_len(
                       crypto,
-                      kem_seed,
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(p)
-                    ) in
-                    let kem_ss = hax__scrut20 in
-                      let hax__scrut21 = crypto_core_proto__HkdfSha256__hkdf_sha256(
+                      x25519_priv,
+                      crypto_core_proto__X25519_PUB_SIZE()
+                    )
+                  ) in
+                  let (=True()) = hax__cond19
+                    in True()
+                    else let (=False()) = hax__cond19
+                    in core__ops__bit__Not__not_kw(
+                      crypto_core_proto__ByteOps__has_len(
                         crypto,
-                        crypto_core_proto__build_pqxdh_ikm(dh1, dh2, dh3, dh4_vec, kem_ss),
-                        rust_primitives__hax__array_nil(),
-                        crypto_core_proto__build_pqxdh_info(
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_signing_key_id(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_signing_key_id(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_x25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_mlkem768_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_ed25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_x25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_mlkem768_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_ed25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_x25519_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_mlkem768_pub(
-                            p
-                          ),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__onetime_prekey_id(
-                            p
-                          ),
-                          opk_x_pub,
-                          opk_kem_pub,
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(p),
-                          crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(p)
-                        ),
-                        crypto_core_proto__KEY_SIZE()
+                        x25519_pub,
+                        crypto_core_proto__X25519_PUB_SIZE()
+                      )
+                    )
+                    else logical_or_opaque(hax__cond19)) in
+                  let (=True()) = hax__cond18
+                    in True()
+                    else let (=False()) = hax__cond18
+                    in core__ops__bit__Not__not_kw(
+                      crypto_core_proto__ByteOps__has_len(
+                        crypto,
+                        mlkem768_pub,
+                        crypto_core_proto__MLKEM768_PUB_SIZE()
+                      )
+                    )
+                    else logical_or_opaque(hax__cond18)) in
+                  let (=True()) = hax__cond17
+                    in bitstring_err()
+                    else (let hax__scrut20 = crypto_core_proto__X25519Dh__x25519_dh(
+                      crypto,
+                      x25519_priv,
+                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(p)
+                    ) in
+                    let dh4 = hax__scrut20 in
+                      let rust_primitives__hax__Tuple3__Tuple3(
+                        dh4_vec: bitstring,
+                        kem_seed: bitstring,
+                        info_mode: bitstring
+                      ) = rust_primitives__hax__Tuple3__Tuple3(
+                        alloc__slice__Impl__to_vec(dh4),
+                        mlkem768_seed,
+                        crypto_core_proto__PqxdhInfoMode__WithOneTimePreKey(
+                          id,
+                          x25519_pub,
+                          mlkem768_pub
+                        )
+                      ) in (let hax__scrut21 = crypto_core_proto__MlKem768__ml_kem_decapsulate(
+                        crypto,
+                        kem_seed,
+                        crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(p)
                       ) in
-                      let sk_vec = hax__scrut21 in
-                        crypto_core_proto__ArrayConv__slice_to_32(
+                      let kem_ss = hax__scrut21 in
+                        let hax__scrut22 = crypto_core_proto__HkdfSha256__hkdf_sha256(
                           crypto,
-                          sk_vec
-                        )) else bitstring_err()))
-                else (let rust_primitives__hax__Tuple4__Tuple4(
+                          crypto_core_proto__build_pqxdh_ikm(dh1, dh2, dh3, dh4_vec, kem_ss),
+                          rust_primitives__hax__array_nil(),
+                          crypto_core_proto__build_pqxdh_info(
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_signing_key_id(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_signing_key_id(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_x25519_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_mlkem768_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__alice_id_ed25519_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_x25519_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_mlkem768_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_id_ed25519_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_x25519_pub(
+                              p
+                            ),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_mlkem768_pub(
+                              p
+                            ),
+                            info_mode,
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(p),
+                            crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(p)
+                          ),
+                          crypto_core_proto__KEY_SIZE()
+                        ) in
+                        let sk_vec = hax__scrut22 in
+                          crypto_core_proto__ArrayConv__slice_to_32(
+                            crypto,
+                            sk_vec
+                          )) else bitstring_err())))
+              else let crypto_core_proto__PqxdhRespondMode__SignedPreKeyOnly() = hax__scrut15 in
+                (let rust_primitives__hax__Tuple3__Tuple3(
                   dh4_vec_1: bitstring,
                   kem_seed_1: bitstring,
-                  opk_x_pub_1: bitstring,
-                  opk_kem_pub_1: bitstring
-                ) = rust_primitives__hax__Tuple4__Tuple4(
+                  info_mode_1: bitstring
+                ) = rust_primitives__hax__Tuple3__Tuple3(
                   alloc__vec__Impl__new_kw(rust_primitives__hax__Tuple0__Tuple0),
                   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_mlkem768_seed(
                     p
                   ),
-                  rust_primitives__hax__array_nil(),
-                  rust_primitives__hax__array_nil()
-                ) in (let hax__scrut22 = crypto_core_proto__MlKem768__ml_kem_decapsulate(
+                  crypto_core_proto__PqxdhInfoMode__SignedPreKeyOnly()
+                ) in (let hax__scrut23 = crypto_core_proto__MlKem768__ml_kem_decapsulate(
                   crypto,
                   kem_seed_1,
                   crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(p)
                 ) in
-                let kem_ss_1 = hax__scrut22 in
-                  let hax__scrut23 = crypto_core_proto__HkdfSha256__hkdf_sha256(
+                let kem_ss_1 = hax__scrut23 in
+                  let hax__scrut24 = crypto_core_proto__HkdfSha256__hkdf_sha256(
                     crypto,
                     crypto_core_proto__build_pqxdh_ikm(dh1, dh2, dh3, dh4_vec_1, kem_ss_1),
                     rust_primitives__hax__array_nil(),
@@ -4698,22 +4246,19 @@ letfun crypto_core_proto__pqxdh_respond(crypto: bitstring, p: bitstring) =
                       crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__bob_spk_mlkem768_pub(
                         p
                       ),
-                      crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__onetime_prekey_id(
-                        p
-                      ),
-                      opk_x_pub_1,
-                      opk_kem_pub_1,
+                      info_mode_1,
                       crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__ek_a_pub(p),
                       crypto_core_proto__PqxdhRespondParams__PqxdhRespondParams__kem_ct(p)
                     ),
                     crypto_core_proto__KEY_SIZE()
                   ) in
-                  let sk_vec_1 = hax__scrut23 in
+                  let sk_vec_1 = hax__scrut24 in
                     crypto_core_proto__ArrayConv__slice_to_32(
                       crypto,
                       sk_vec_1
-                    )) else bitstring_err())))).
-(* src: crates/proto/src/lib.rs:979:0-987:1 crypto_core_proto__validate_dr_cipher_suite *)
+                    )) else bitstring_err())
+              else bitstring_err()))).
+(* src: crates/proto/src/lib.rs:1116:0-1124:1 crypto_core_proto__validate_dr_cipher_suite *)
 letfun crypto_core_proto__validate_dr_cipher_suite(ops: bitstring, suite: bitstring) =
   let hax__cond0 = (let hax__cond1 = crypto_core_proto__ByteOps__constant_time_eq(
     ops,
@@ -4730,7 +4275,7 @@ letfun crypto_core_proto__validate_dr_cipher_suite(ops: bitstring, suite: bitstr
     )
     else logical_or_opaque(hax__cond1)) in
   let (=True()) = hax__cond0 in rust_primitives__hax__Tuple0__Tuple0() else bitstring_err().
-(* src: crates/proto/src/lib.rs:989:0-999:1 crypto_core_proto__kdf_rk *)
+(* src: crates/proto/src/lib.rs:1126:0-1136:1 crypto_core_proto__kdf_rk *)
 letfun crypto_core_proto__kdf_rk(crypto: bitstring, root_key: bitstring, dh_out: bitstring) =
   let hax__cond0 = (let hax__cond1 = core__ops__bit__Not__not_kw(
     crypto_core_proto__ByteOps__has_len(crypto, root_key, crypto_core_proto__KEY_SIZE())
@@ -4752,7 +4297,7 @@ letfun crypto_core_proto__kdf_rk(crypto: bitstring, root_key: bitstring, dh_out:
       rust_primitives__hax__machine_int__mul(crypto_core_proto__KEY_SIZE(), nat_2)
     ) in
     let out_kw = hax__scrut2 in crypto_core_proto__ArrayConv__split_two_32(crypto, out_kw)).
-(* src: crates/proto/src/lib.rs:1001:0-1013:1 crypto_core_proto__kdf_ck *)
+(* src: crates/proto/src/lib.rs:1138:0-1150:1 crypto_core_proto__kdf_ck *)
 letfun crypto_core_proto__kdf_ck(crypto: bitstring, chain_key: bitstring) =
   let hax__cond0 = core__ops__bit__Not__not_kw(
     crypto_core_proto__ByteOps__has_len(crypto, chain_key, crypto_core_proto__KEY_SIZE())
@@ -4779,7 +4324,7 @@ letfun crypto_core_proto__kdf_ck(crypto: bitstring, chain_key: bitstring) =
         let next_ck = hax__scrut3 in
           let hax__scrut4 = crypto_core_proto__ArrayConv__slice_to_32(crypto, msg_key_vec) in
           let msg_key = hax__scrut4 in rust_primitives__hax__Tuple2__Tuple2(next_ck, msg_key)).
-(* src: crates/proto/src/lib.rs:1015:0-1018:1 crypto_core_proto__DrStepOutput *)
+(* src: crates/proto/src/lib.rs:1152:0-1155:1 crypto_core_proto__DrStepOutput *)
 fun crypto_core_proto__DrStepOutput__DrStepOutput(bitstring, bitstring): bitstring [data].
 reduc forall v_0: bitstring, v_1: bitstring;
   crypto_core_proto__DrStepOutput__DrStepOutput__next_chain_key(
@@ -4789,7 +4334,7 @@ reduc forall v_0: bitstring, v_1: bitstring;
   crypto_core_proto__DrStepOutput__DrStepOutput__data(
     crypto_core_proto__DrStepOutput__DrStepOutput(v_0, v_1)
   ) = v_1.
-(* src: crates/proto/src/lib.rs:1021:0-1054:1 crypto_core_proto__ratchet_encrypt_step *)
+(* src: crates/proto/src/lib.rs:1158:0-1191:1 crypto_core_proto__ratchet_encrypt_step *)
 letfun crypto_core_proto__ratchet_encrypt_step(
   crypto: bitstring,
   cipher_suite: bitstring,
@@ -4840,7 +4385,7 @@ letfun crypto_core_proto__ratchet_encrypt_step(
         let ciphertext = hax__scrut4 in
           crypto_core_proto__DrStepOutput__DrStepOutput(next_chain_key, ciphertext))
       else bitstring_err())).
-(* src: crates/proto/src/lib.rs:1057:0-1090:1 crypto_core_proto__ratchet_decrypt_step *)
+(* src: crates/proto/src/lib.rs:1194:0-1227:1 crypto_core_proto__ratchet_decrypt_step *)
 letfun crypto_core_proto__ratchet_decrypt_step(
   crypto: bitstring,
   cipher_suite: bitstring,
@@ -4891,7 +4436,7 @@ letfun crypto_core_proto__ratchet_decrypt_step(
         let plaintext = hax__scrut4 in
           crypto_core_proto__DrStepOutput__DrStepOutput(next_chain_key, plaintext))
       else bitstring_err())).
-(* src: crates/proto/src/lib.rs:1093:0-1121:1 crypto_core_proto__ratchet_decrypt_with_msg_key *)
+(* src: crates/proto/src/lib.rs:1230:0-1258:1 crypto_core_proto__ratchet_decrypt_with_msg_key *)
 letfun crypto_core_proto__ratchet_decrypt_with_msg_key(
   crypto: bitstring,
   cipher_suite: bitstring,
@@ -4941,7 +4486,7 @@ letfun crypto_core_proto__ratchet_decrypt_with_msg_key(
         ),
         ciphertext
       )).
-(* src: crates/proto/src/lib.rs:1123:0-1135:1 crypto_core_proto__kdf_sk_chain *)
+(* src: crates/proto/src/lib.rs:1260:0-1272:1 crypto_core_proto__kdf_sk_chain *)
 letfun crypto_core_proto__kdf_sk_chain(crypto: bitstring, chain_key: bitstring) =
   let hax__cond0 = core__ops__bit__Not__not_kw(
     crypto_core_proto__ByteOps__has_len(crypto, chain_key, crypto_core_proto__KEY_SIZE())
@@ -4968,7 +4513,7 @@ letfun crypto_core_proto__kdf_sk_chain(crypto: bitstring, chain_key: bitstring) 
         let next_ck = hax__scrut3 in
           let hax__scrut4 = crypto_core_proto__ArrayConv__slice_to_32(crypto, msg_key_vec) in
           let msg_key = hax__scrut4 in rust_primitives__hax__Tuple2__Tuple2(next_ck, msg_key)).
-(* src: crates/proto/src/lib.rs:1137:0-1149:1 crypto_core_proto__build_sender_key_core_header_with_ops *)
+(* src: crates/proto/src/lib.rs:1274:0-1286:1 crypto_core_proto__build_sender_key_core_header_with_ops *)
 letfun crypto_core_proto__build_sender_key_core_header_with_ops(
   ops: bitstring,
   chain_id: bitstring,
@@ -4990,7 +4535,7 @@ letfun crypto_core_proto__build_sender_key_core_header_with_ops(
       ),
       iteration
     ).
-(* src: crates/proto/src/lib.rs:1151:0-1156:1 crypto_core_proto__should_rotate_sender_key *)
+(* src: crates/proto/src/lib.rs:1288:0-1293:1 crypto_core_proto__should_rotate_sender_key *)
 letfun crypto_core_proto__should_rotate_sender_key(
   iteration: bitstring,
   created_at_unix_ms: bitstring,
@@ -5007,7 +4552,7 @@ letfun crypto_core_proto__should_rotate_sender_key(
       core__num__Impl_3__saturating_sub(now_unix_ms, created_at_unix_ms),
       crypto_core_proto__SENDER_KEY_MAX_AGE_MS()
     ).
-(* src: crates/proto/src/lib.rs:1158:0-1162:1 crypto_core_proto__SkEncryptOutput *)
+(* src: crates/proto/src/lib.rs:1295:0-1299:1 crypto_core_proto__SkEncryptOutput *)
 fun crypto_core_proto__SkEncryptOutput__SkEncryptOutput(
   bitstring,
   bitstring,
@@ -5025,7 +4570,7 @@ reduc forall v_0: bitstring, v_1: bitstring, v_2: bitstring;
   crypto_core_proto__SkEncryptOutput__SkEncryptOutput__ciphertext(
     crypto_core_proto__SkEncryptOutput__SkEncryptOutput(v_0, v_1, v_2)
   ) = v_2.
-(* src: crates/proto/src/lib.rs:1165:0-1197:1 crypto_core_proto__sk_encrypt_step *)
+(* src: crates/proto/src/lib.rs:1302:0-1334:1 crypto_core_proto__sk_encrypt_step *)
 letfun crypto_core_proto__sk_encrypt_step(
   crypto: bitstring,
   sender_identity_id: bitstring,
@@ -5097,7 +4642,7 @@ letfun crypto_core_proto__sk_encrypt_step(
               ciphertext
             ))
       else bitstring_err()).
-(* src: crates/proto/src/lib.rs:1200:0-1228:1 crypto_core_proto__verify_sk_message_signature *)
+(* src: crates/proto/src/lib.rs:1337:0-1365:1 crypto_core_proto__verify_sk_message_signature *)
 letfun crypto_core_proto__verify_sk_message_signature(
   crypto: bitstring,
   sender_ed25519_pub: bitstring,
@@ -5163,7 +4708,7 @@ letfun crypto_core_proto__verify_sk_message_signature(
         let (=True()) = hax__cond4
           in bitstring_err()
           else rust_primitives__hax__Tuple0__Tuple0()) else bitstring_err()))).
-(* src: crates/proto/src/lib.rs:1231:0-1260:1 crypto_core_proto__sk_decrypt_step *)
+(* src: crates/proto/src/lib.rs:1368:0-1397:1 crypto_core_proto__sk_decrypt_step *)
 letfun crypto_core_proto__sk_decrypt_step(
   crypto: bitstring,
   sender_ed25519_pub: bitstring,
@@ -5207,7 +4752,7 @@ letfun crypto_core_proto__sk_decrypt_step(
     let plaintext = hax__scrut2 in
       crypto_core_proto__DrStepOutput__DrStepOutput(next_chain_key, plaintext))
   else bitstring_err()) else bitstring_err().
-(* src: crates/proto/src/lib.rs:1263:0-1290:1 crypto_core_proto__sk_decrypt_with_msg_key *)
+(* src: crates/proto/src/lib.rs:1400:0-1427:1 crypto_core_proto__sk_decrypt_with_msg_key *)
 letfun crypto_core_proto__sk_decrypt_with_msg_key(
   crypto: bitstring,
   sender_ed25519_pub: bitstring,
@@ -5248,7 +4793,7 @@ letfun crypto_core_proto__sk_decrypt_with_msg_key(
       crypto_core_proto__build_sk_aad(sender_identity_id, group_id, message_id, core_header),
       ciphertext
     ) else bitstring_err()).
-(* src: crates/proto/src/lib.rs:1292:0-1303:1 crypto_core_proto__check_meta_key_version_monotonic *)
+(* src: crates/proto/src/lib.rs:1429:0-1440:1 crypto_core_proto__check_meta_key_version_monotonic *)
 letfun crypto_core_proto__check_meta_key_version_monotonic(
   current_version: bitstring,
   incoming_version: bitstring
@@ -5259,7 +4804,7 @@ letfun crypto_core_proto__check_meta_key_version_monotonic(
     else ((* HAX WARNING: branch on an ordering comparison, which the model decides only between literals up to 16 *)
     let hax__cond1 = rust_primitives__hax__machine_int__lt(incoming_version, current_version) in
     let (=True()) = hax__cond1 in bitstring_err() else rust_primitives__hax__Tuple0__Tuple0()).
-(* src: crates/proto/src/lib.rs:1305:0-1320:1 crypto_core_proto__check_meta_key_never_overwrite *)
+(* src: crates/proto/src/lib.rs:1442:0-1457:1 crypto_core_proto__check_meta_key_never_overwrite *)
 letfun crypto_core_proto__check_meta_key_never_overwrite(
   ops: bitstring,
   has_existing: bitstring,
@@ -5286,7 +4831,7 @@ letfun crypto_core_proto__check_meta_key_never_overwrite(
       in False()
       else logical_and_opaque(has_existing)) in
     let (=True()) = hax__cond1 in bitstring_err() else rust_primitives__hax__Tuple0__Tuple0()).
-(* src: crates/proto/src/lib.rs:1322:0-1335:1 crypto_core_proto__derive_group_meta_aead_key *)
+(* src: crates/proto/src/lib.rs:1459:0-1472:1 crypto_core_proto__derive_group_meta_aead_key *)
 letfun crypto_core_proto__derive_group_meta_aead_key(
   crypto: bitstring,
   meta_key_version: bitstring,
@@ -5308,7 +4853,7 @@ letfun crypto_core_proto__derive_group_meta_aead_key(
         crypto_core_proto__KEY_SIZE()
       ) in
       let out_kw = hax__scrut2 in crypto_core_proto__ArrayConv__slice_to_32(crypto, out_kw))).
-(* src: crates/proto/src/lib.rs:1337:0-1356:1 crypto_core_proto__group_meta_encrypt_name *)
+(* src: crates/proto/src/lib.rs:1474:0-1493:1 crypto_core_proto__group_meta_encrypt_name *)
 letfun crypto_core_proto__group_meta_encrypt_name(
   crypto: bitstring,
   meta_key_version: bitstring,
@@ -5354,7 +4899,7 @@ letfun crypto_core_proto__group_meta_encrypt_name(
           ),
           ct
         )).
-(* src: crates/proto/src/lib.rs:1358:0-1376:1 crypto_core_proto__group_meta_decrypt_name *)
+(* src: crates/proto/src/lib.rs:1495:0-1513:1 crypto_core_proto__group_meta_decrypt_name *)
 letfun crypto_core_proto__group_meta_decrypt_name(
   crypto: bitstring,
   meta_key_version: bitstring,
@@ -5393,7 +4938,7 @@ letfun crypto_core_proto__group_meta_decrypt_name(
           crypto_core_proto__build_group_name_aad(group_id, blob_version),
           ciphertext
         ))).
-(* src: crates/proto/src/lib.rs:1378:0-1398:1 crypto_core_proto__compute_pairing_sas_digest *)
+(* src: crates/proto/src/lib.rs:1515:0-1535:1 crypto_core_proto__compute_pairing_sas_digest *)
 letfun crypto_core_proto__compute_pairing_sas_digest(
   crypto: bitstring,
   session_id: bitstring,
@@ -5440,7 +4985,7 @@ letfun crypto_core_proto__compute_pairing_sas_digest(
           receiver_ephemeral_pub
         )
       )).
-(* src: crates/proto/src/lib.rs:1400:0-1417:1 crypto_core_proto__build_pairing_aad *)
+(* src: crates/proto/src/lib.rs:1537:0-1554:1 crypto_core_proto__build_pairing_aad *)
 letfun crypto_core_proto__build_pairing_aad(
   session_id: bitstring,
   receiver_ephemeral_pub: bitstring,
@@ -5473,7 +5018,7 @@ letfun crypto_core_proto__build_pairing_aad(
     ),
     sender_ephemeral_pub
   ).
-(* src: crates/proto/src/lib.rs:1419:0-1435:1 crypto_core_proto__derive_pairing_key *)
+(* src: crates/proto/src/lib.rs:1556:0-1572:1 crypto_core_proto__derive_pairing_key *)
 letfun crypto_core_proto__derive_pairing_key(
   crypto: bitstring,
   own_eph_priv: bitstring,
@@ -5526,7 +5071,7 @@ letfun crypto_core_proto__derive_pairing_key(
         crypto_core_proto__KEY_SIZE()
       ) in
       let key_vec = hax__scrut5 in crypto_core_proto__ArrayConv__slice_to_32(crypto, key_vec)).
-(* src: crates/proto/src/lib.rs:1438:0-1463:1 crypto_core_proto__seal_pairing_master_key *)
+(* src: crates/proto/src/lib.rs:1575:0-1600:1 crypto_core_proto__seal_pairing_master_key *)
 letfun crypto_core_proto__seal_pairing_master_key(
   crypto: bitstring,
   sender_eph_priv: bitstring,
@@ -5592,7 +5137,7 @@ letfun crypto_core_proto__seal_pairing_master_key(
           ),
           ct
         )).
-(* src: crates/proto/src/lib.rs:1466:0-1485:1 crypto_core_proto__unseal_pairing_master_key *)
+(* src: crates/proto/src/lib.rs:1603:0-1622:1 crypto_core_proto__unseal_pairing_master_key *)
 letfun crypto_core_proto__unseal_pairing_master_key(
   crypto: bitstring,
   receiver_eph_priv: bitstring,

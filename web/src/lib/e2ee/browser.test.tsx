@@ -72,7 +72,8 @@ import {
   generatePairingEphemeralKeyPair,
   sealPairingMasterKey,
 } from "./pairing";
-import { createMemoryKeyCache } from "./storage";
+import { createMemoryKeyCache, type KeyCache } from "./storage";
+import { makeSeededRng } from "./test-helpers";
 import { encryptVaultMessage } from "./vault";
 
 function ContactNamesProbe({
@@ -112,10 +113,13 @@ function createIdGenerator(prefix: string): () => string {
 
 function StatusProbe({ label }: { label: string }) {
   const e2ee = useE2EE();
+  const hasKit =
+    e2ee.vaultState.phase === "needs_setup" &&
+    e2ee.vaultState.substate === "awaiting_kit_confirm";
   return (
     <div data-testid={`status-${label}`}>
       {e2ee.status}:{e2ee.vault?.exists ? "exists" : "none"}:
-      {e2ee.setupKit ? "kit" : "nokit"}
+      {hasKit ? "kit" : "nokit"}
     </div>
   );
 }
@@ -2549,5 +2553,377 @@ describe("E2EEManager protocol integration", () => {
     expect(mgr.isMessageUndecryptable("conv-coalesce", "m-1")).toBe(false);
     expect(mgr.isMessageUndecryptable("conv-coalesce", "m-2")).toBe(false);
     expect(mgr.isMessageUndecryptable("conv-coalesce", "m-3")).toBe(false);
+  });
+
+  it("#31: cleans up early keyCache masterKey if putKeyVault fails with a non-FailedPrecondition error", async () => {
+    const mock = createMockClients();
+    mock.client.putKeyVault.mockRejectedValueOnce(
+      new ConnectError("disk full", Code.Internal),
+    );
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      rng: makeSeededRng(5101),
+    });
+
+    await expect(mgr.initializeNewVault()).rejects.toThrow(/disk full/i);
+    expect(await cache.load()).toBeNull();
+    expect(mgr.isUnlocked()).toBe(false);
+  });
+
+  it("#31: fences in-flight boot() against signOut() so stale completion does not flip state to unlocked", async () => {
+    const mock = createMockClients();
+    const seedMgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: createMemoryKeyCache(),
+      rng: makeSeededRng(5102),
+    });
+    await seedMgr.initializeNewVault();
+    const savedVault = await mock.client.getKeyVault();
+    const cachedMk = (await seedMgr.keyCache.load()) as Uint8Array;
+
+    let resolveGetVault!: (value: typeof savedVault) => void;
+    mock.client.getKeyVault.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveGetVault = resolve;
+        }),
+    );
+
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: createMemoryKeyCache(cachedMk),
+      rng: makeSeededRng(5103),
+    });
+
+    const bootPromise = mgr.boot();
+    await mgr.signOut();
+    resolveGetVault(savedVault);
+    await bootPromise;
+
+    expect(mgr.isUnlocked()).toBe(false);
+    expect(mgr.getVaultState().phase).toBe("locked");
+  });
+
+  it("#32: deduplicates concurrent claimActivePairingSession before RPC and expires pairing eagerly", async () => {
+    let nowMs = 1_700_000_000_000;
+    const mock = createMockClients();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: createMemoryKeyCache(),
+      clock: () => nowMs,
+      rng: makeSeededRng(5104),
+    });
+    mgr.setInitialStatus("locked");
+
+    let resolveClaim!: (
+      value: ReturnType<
+        typeof create<typeof ClaimPairingSessionResponseSchema>
+      >,
+    ) => void;
+    mock.client.createPairingSession.mockResolvedValueOnce(
+      create(CreatePairingSessionResponseSchema, {
+        sessionId: "pair-dedup-1",
+        expiresAtUnixMs: BigInt(nowMs + 5000),
+      }),
+    );
+    mock.client.claimPairingSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveClaim = resolve;
+        }),
+    );
+
+    await mgr.startPairingSession();
+    expect(mgr.getPairingState().phase).toBe("active");
+
+    // Two concurrent claim calls must only issue a single claimPairingSession RPC.
+    const c1 = mgr.claimActivePairingSession();
+    const c2 = mgr.claimActivePairingSession();
+    expect(mock.client.claimPairingSession).toHaveBeenCalledTimes(1);
+    expect(mgr.getPairingState().phase).toBe("unlocking");
+
+    // Resolve with invalid/empty payload -> both promises see the same rejection.
+    resolveClaim(
+      create(ClaimPairingSessionResponseSchema, {
+        sealedMkPayload: new Uint8Array(0),
+      }),
+    );
+    await expect(c1).rejects.toThrow();
+    await expect(c2).rejects.toThrow();
+
+    // Advancing clock past expiry causes getActivePairingSession() to expire eagerly.
+    nowMs += 6000;
+    expect(mgr.getActivePairingSession()).toBeNull();
+    expect(mgr.getPairingState().phase).toBe("expired");
+  });
+
+  it("#32: completePairingWithPayload unlocks after racing claim returns FailedPrecondition, and ignores stale sessionId", async () => {
+    const nowMs = 1_700_000_000_000;
+    const mock = createMockClients();
+
+    // Initialize a real vault with an approver manager so we can seal a valid pairing payload.
+    const approver = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: createMemoryKeyCache(),
+      clock: () => nowMs,
+      rng: makeSeededRng(5201),
+    });
+    await approver.initializeNewVault();
+    const savedVault = await mock.client.getKeyVault();
+
+    const receiver = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: createMemoryKeyCache(),
+      clock: () => nowMs,
+      rng: makeSeededRng(5202),
+    });
+    receiver.setInitialStatus("locked");
+
+    mock.client.createPairingSession.mockResolvedValueOnce(
+      create(CreatePairingSessionResponseSchema, {
+        sessionId: "pair-race-1",
+        expiresAtUnixMs: BigInt(nowMs + 60_000),
+      }),
+    );
+    const session = await receiver.startPairingSession();
+
+    // Approver prepares and seals the master key payload for this session.
+    const preview = await approver.preparePairingApproval(session.uri);
+    await approver.approvePairingRequest(preview);
+    const sealedPayload =
+      mock.client.submitPairingPayload.mock.calls.at(-1)?.[0]
+        ?.sealedMkPayload ?? new Uint8Array(0);
+    expect(sealedPayload.byteLength).toBeGreaterThan(0);
+
+    // Start claimActivePairingSession and hold it in flight.
+    let rejectClaim!: (err: unknown) => void;
+    mock.client.claimPairingSession.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectClaim = reject;
+        }),
+    );
+    const claimPromise = receiver.claimActivePairingSession(
+      savedVault.identityBinding,
+    );
+
+    // A stale sessionId must return false immediately without attaching to the active claim.
+    await expect(
+      receiver.completePairingWithPayload(
+        "stale-session-id",
+        sealedPayload,
+        savedVault.identityBinding,
+      ),
+    ).resolves.toBe(false);
+
+    // Now SSE delivers the real payload for pair-race-1 while claim is still in flight.
+    const ssePromise = receiver.completePairingWithPayload(
+      "pair-race-1",
+      sealedPayload,
+      savedVault.identityBinding,
+    );
+
+    // The racing claim returns FailedPrecondition (not yet approved on the server poll).
+    rejectClaim(new ConnectError("not ready", Code.FailedPrecondition));
+
+    await expect(claimPromise).resolves.toBe(false);
+    await expect(ssePromise).resolves.toBe(true);
+    expect(receiver.isUnlocked()).toBe(true);
+    expect(receiver.getVaultState().phase).toBe("unlocked");
+  });
+
+  it("does not clobber an active unlocked session when a cancelled initializeNewVault settles after signOut + unlockWithMasterKey", async () => {
+    const mock = createMockClients();
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      clock: () => 1_700_000_000_000,
+      rng: makeSeededRng(5203),
+    });
+
+    let resolvePutVault!: (
+      resp: Awaited<ReturnType<typeof mock.client.putKeyVault>>,
+    ) => void;
+    mock.client.putKeyVault.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePutVault = resolve;
+        }),
+    );
+
+    const initPromise = mgr.initializeNewVault();
+    await waitFor(() => {
+      expect(mock.client.putKeyVault).toHaveBeenCalledTimes(1);
+    });
+
+    // Sign out and unlock with a known master key while putKeyVault is still in flight.
+    const savedVault = await mock.client.getKeyVault();
+    await mgr.signOut();
+    await mgr.unlockWithMasterKey(TEST_MASTER_KEY, savedVault.identityBinding);
+    expect(mgr.isUnlocked()).toBe(true);
+    expect(mgr.getVaultState().phase).toBe("unlocked");
+
+    // Now the stale putKeyVault settles, triggering cleanupEarlyKey().
+    resolvePutVault({} as never);
+    await expect(initPromise).rejects.toThrow(/cancelled/i);
+
+    // Active unlocked session's keys and cache must remain intact.
+    expect(mgr.isUnlocked()).toBe(true);
+    expect(mgr.getVaultState().phase).toBe("unlocked");
+    expect(await cache.load()).toEqual(TEST_MASTER_KEY);
+    const kit = await mgr.getRecoveryKit();
+    expect(kit.recoveryText).toBe(await encodeRecoveryKitText(TEST_MASTER_KEY));
+  });
+
+  it("fences inflightInit across lock() so a new initializeNewVault does not attach to a cancelled init", async () => {
+    const mock = createMockClients();
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      clock: () => 1_700_000_000_000,
+      rng: makeSeededRng(5204),
+    });
+
+    let resolveFirstPut!: (
+      resp: Awaited<ReturnType<typeof mock.client.putKeyVault>>,
+    ) => void;
+    mock.client.putKeyVault.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstPut = resolve;
+        }),
+    );
+
+    const firstInit = mgr.initializeNewVault();
+    await waitFor(() => {
+      expect(mock.client.putKeyVault).toHaveBeenCalledTimes(1);
+    });
+
+    // Lock while first initializeNewVault is still waiting on putKeyVault.
+    mgr.lock();
+
+    // Starting a new initializeNewVault must launch a fresh init rather than
+    // reusing the cancelled promise from the previous epoch.
+    const secondInit = mgr.initializeNewVault();
+    await waitFor(() => {
+      expect(mock.client.putKeyVault).toHaveBeenCalledTimes(2);
+    });
+
+    const secondKit = await secondInit;
+    expect(secondKit.recoveryText.length).toBeGreaterThan(0);
+    expect(mgr.isUnlocked()).toBe(true);
+
+    // Settling the first cancelled init must reject it without clearing or
+    // disturbing the active second session.
+    resolveFirstPut({} as never);
+    await expect(firstInit).rejects.toThrow(/cancelled/i);
+    expect(mgr.isUnlocked()).toBe(true);
+    expect(await mgr.getRecoveryKit()).toEqual(secondKit);
+  });
+
+  it("does not wipe keyCache when a cancelled unlockWithMasterKey finishes keyCache.save() after rapid lock + re-unlock", async () => {
+    const mock = createMockClients();
+    const baseCache = createMemoryKeyCache();
+    let releaseFirstSave!: () => void;
+    let saveCalls = 0;
+    let clearCalls = 0;
+    const controlledCache: KeyCache = {
+      load: () => baseCache.load(),
+      save: async (mk) => {
+        saveCalls += 1;
+        if (saveCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstSave = resolve;
+          });
+        }
+        await baseCache.save(mk);
+      },
+      clear: async () => {
+        clearCalls += 1;
+        await baseCache.clear();
+      },
+    };
+
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: controlledCache,
+      clock: () => 1_700_000_000_000,
+      rng: makeSeededRng(5205),
+    });
+
+    const savedVault = await mock.client.getKeyVault();
+
+    // Start first unlock; it will pause inside keyCache.save().
+    const firstUnlock = mgr.unlockWithMasterKey(
+      TEST_MASTER_KEY,
+      savedVault.identityBinding,
+    );
+    await waitFor(() => {
+      expect(saveCalls).toBe(1);
+    });
+
+    // Rapidly lock and re-unlock with the valid master key.
+    mgr.lock();
+    await mgr.unlockWithMasterKey(TEST_MASTER_KEY, savedVault.identityBinding);
+    expect(mgr.isUnlocked()).toBe(true);
+    expect(await baseCache.load()).toEqual(TEST_MASTER_KEY);
+
+    // Now release the first (cancelled) save; it must reject without calling keyCache.clear().
+    releaseFirstSave();
+    await expect(firstUnlock).rejects.toThrow(/cancelled/i);
+    expect(clearCalls).toBe(0);
+    expect(mgr.isUnlocked()).toBe(true);
+    expect(await baseCache.load()).toEqual(TEST_MASTER_KEY);
+  });
+
+  it("derives getPairingState() from vaultState and does not leak pairing state outside locked phase", async () => {
+    const mock = createMockClients();
+    const cache = createMemoryKeyCache();
+    const mgr = new E2EEManager({
+      client: mock.client as unknown as ClientApiClient,
+      keyCache: cache,
+      clock: () => 1_700_000_000_000,
+      rng: makeSeededRng(5206),
+    });
+
+    // Outside locked phase ("checking" / "unlocked"), pairingState is always idle.
+    expect(mgr.getVaultState().phase).toBe("checking");
+    expect(mgr.getPairingState()).toEqual({ phase: "idle" });
+
+    // Triggering a failed startPairingSession while unlocked must not leak error state.
+    const savedVault = await mock.client.getKeyVault();
+    await mgr.unlockWithMasterKey(TEST_MASTER_KEY, savedVault.identityBinding);
+    expect(mgr.getVaultState().phase).toBe("unlocked");
+    expect(mgr.getPairingState()).toEqual({ phase: "idle" });
+
+    mock.client.createPairingSession.mockRejectedValueOnce(
+      new Error("network down"),
+    );
+    await expect(mgr.startPairingSession()).rejects.toThrow("network down");
+    expect(mgr.getVaultState().phase).toBe("unlocked");
+    expect(mgr.getPairingState()).toEqual({ phase: "idle" });
+
+    // Transitioning to locked must start cleanly in idle pairing state.
+    mgr.lock();
+    expect(mgr.getVaultState()).toEqual({
+      phase: "locked",
+      pairing: { phase: "idle" },
+    });
+    expect(mgr.getPairingState()).toEqual({ phase: "idle" });
+
+    // Failing startPairingSession while locked updates vaultState.pairing and getPairingState().
+    mock.client.createPairingSession.mockRejectedValueOnce(
+      new Error("locked error"),
+    );
+    await expect(mgr.startPairingSession()).rejects.toThrow("locked error");
+    expect(mgr.getPairingState().phase).toBe("error");
+    expect(mgr.getVaultState()).toEqual({
+      phase: "locked",
+      pairing: mgr.getPairingState(),
+    });
   });
 });

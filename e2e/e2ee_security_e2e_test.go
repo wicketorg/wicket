@@ -83,10 +83,12 @@ func TestE2E_B1CompromisedServerTamperedBindingAndOPKSigRejected(t *testing.T) {
 			BobSPKX25519Pub:   b.GetSignedPrekeyX25519Pub(),
 			BobSPKMLKEM768Pub: b.GetSignedPrekeyMlkem768Pub(),
 			BobSPKSig:         bytes.Clone(b.GetSignedPrekeySig()),
-			OneTimePreKeyID:   b.GetOnetimePrekeyId(),
-			BobOPKX25519Pub:   bytes.Clone(b.GetOnetimePrekeyX25519Pub()),
-			BobOPKMLKEM768Pub: bytes.Clone(b.GetOnetimePrekeyMlkem768Pub()),
-			BobOPKSig:         bytes.Clone(b.GetOnetimePrekeySig()),
+			Mode: &e2ee.PQXDHInitWithOneTimePreKey{
+				ID:          b.GetOnetimePrekeyId(),
+				X25519Pub:   bytes.Clone(b.GetOnetimePrekeyX25519Pub()),
+				MLKEM768Pub: bytes.Clone(b.GetOnetimePrekeyMlkem768Pub()),
+				Sig:         bytes.Clone(b.GetOnetimePrekeySig()),
+			},
 		}
 	}
 
@@ -119,7 +121,7 @@ func TestE2E_B1CompromisedServerTamperedBindingAndOPKSigRejected(t *testing.T) {
 
 	// 4. Tampered OPK signature must be rejected.
 	badOPKSig := baseParams()
-	badOPKSig.BobOPKSig[0] ^= 0xFF
+	badOPKSig.Mode.(*e2ee.PQXDHInitWithOneTimePreKey).Sig[0] ^= 0xFF
 	if _, err = e2ee.PQXDHInitiate(badOPKSig); !errors.Is(err, e2ee.ErrInvalidSignature) {
 		t.Fatalf("tampered opk_sig err = %v, want ErrInvalidSignature", err)
 	}
@@ -192,10 +194,12 @@ func TestE2E_B1CompromisedServerTamperedBindingAndOPKSigRejected(t *testing.T) {
 		BobSPKX25519Pub:   tb.GetSignedPrekeyX25519Pub(),
 		BobSPKMLKEM768Pub: tb.GetSignedPrekeyMlkem768Pub(),
 		BobSPKSig:         tb.GetSignedPrekeySig(),
-		OneTimePreKeyID:   tb.GetOnetimePrekeyId(),
-		BobOPKX25519Pub:   tb.GetOnetimePrekeyX25519Pub(),
-		BobOPKMLKEM768Pub: tb.GetOnetimePrekeyMlkem768Pub(),
-		BobOPKSig:         tb.GetOnetimePrekeySig(),
+		Mode: &e2ee.PQXDHInitWithOneTimePreKey{
+			ID:          tb.GetOnetimePrekeyId(),
+			X25519Pub:   tb.GetOnetimePrekeyX25519Pub(),
+			MLKEM768Pub: tb.GetOnetimePrekeyMlkem768Pub(),
+			Sig:         tb.GetOnetimePrekeySig(),
+		},
 	})
 	if !errors.Is(err, e2ee.ErrInvalidSignature) {
 		t.Fatalf("compromised server OPK bundle err = %v, want ErrInvalidSignature", err)
